@@ -191,3 +191,37 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/failure_issue.py --title "Security rescan failed"
+
+  rebuild-fixable-findings:
+    name: Replace image with fixable findings
+    needs: [resolve, scan]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.scan.result == 'failure' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Checkout trusted remediation helpers
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.14'
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+      - name: Download platform scan evidence
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: trivy-rescan-*
+          path: reports
+          merge-multiple: true
+      - name: Validate evidence and request replacement once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCAN_MATRIX: ${{ needs.resolve.outputs.matrix }}
+          SCANNED_INDEX: ${{ needs.resolve.outputs.index_digest }}
+          IMAGE_NAME: ${{ format('{0}/wirebuddy', secrets.DOCKERHUB_USERNAME) }}
+        run: python3 .github/scripts/rebuild_from_scan.py

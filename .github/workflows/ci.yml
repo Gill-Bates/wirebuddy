@@ -97,7 +97,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
-          node --test .github/scripts/test_release_publish.cjs
+          node --test .github/scripts/test_release_publish.cjs .github/scripts/test_prune_replaced_image.cjs
       # format.js drives every browser-side date and number; the test needs only
       # Node built-ins (no npm install). A directory argument fails on Node 24, so use the glob.
       - name: Test browser formatting helpers

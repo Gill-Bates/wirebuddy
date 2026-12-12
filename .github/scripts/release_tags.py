@@ -674,6 +674,14 @@ def run_promote() -> int:
 	_docker_login(username, password)
 	try:
 		token = dockerhub_token(username, password)
+		tags = list_published_tags(username, token, allow_empty=False)
+		replaced = []
+		for old_tag in dict.fromkeys((version, "latest")):
+			if old_tag in tags:
+				old_digest, old_entries = inspect_manifest(f"{image}:{old_tag}")
+				if old_digest != index_digest:
+					replaced.append({"indexDigest": old_digest, "childDigests": sorted(set(old_entries.values()))})
+		write_outputs({"replaced_images": json.dumps(replaced, separators=(",", ":"))})
 		is_newest, latest_moved = promote_release(
 			image,
 			version,
