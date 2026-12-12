@@ -80,6 +80,19 @@ jobs:
           VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
           echo "pyproject.toml version: ${VERSION}"
           echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+      - name: Fetch pull request base for version comparison
+        if: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'renovate/') }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git fetch --no-tags --depth=1 origin "$BASE_SHA"
+      - name: Maintenance keeps the application version
+        if: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'renovate/') }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git show "${BASE_SHA}:pyproject.toml" > "$RUNNER_TEMP/base-pyproject.toml"
+          python3 .github/scripts/check_version_preserved.py "$RUNNER_TEMP/base-pyproject.toml"
       - name: Test CI helper scripts
         run: |
           set -euo pipefail
@@ -368,12 +381,8 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: python3 .github/scripts/ui_changes.py
-  # Playwright layout suite (tests/layout, `npm run test:layout`). NON-BLOCKING
-  # introduction phase: job-level continue-on-error keeps a failure visible (red job,
-  # warning annotation) while the run, and with it the release gate that
-  # docker-build.yml takes from this workflow, still succeeds. Switch to blocking
-  # (remove the continue-on-error line) after three complete green runs on GitHub
-  # Actions; until then a persistently red job must be fixed, not left red.
+  # Playwright layout suite (tests/layout, `npm run test:layout`). Blocking whenever
+  # the trusted change detector says UI behavior may have changed.
   # Chromium on every run; Firefox and WebKit additionally on pull requests.
   # A skipped layout job (no UI-relevant change) shows as skipped, never as passed; it is
   # also skipped for a cancelled run, and runs when `changes` itself failed (fail-open).
@@ -384,7 +393,6 @@ jobs:
     runs-on: ubuntu-26.04
     # The suite's globalTimeout is 25 minutes; the rest covers install steps.
     timeout-minutes: 35
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -484,7 +492,25 @@ jobs:
           path: ${{ runner.temp }}/layout-results
           retention-days: 7
           if-no-files-found: ignore
-      # continue-on-error hides the red job from the run conclusion; say so in the log.
-      - name: Report non-blocking failure
-        if: ${{ failure() }}
-        run: echo "::warning title=Layout suite failed (non-blocking phase)::A layout step failed; the run stays green until continue-on-error is removed from the layout job."
+  dependency-gate:
+    name: Dependency gate
+    if: ${{ always() }}
+    needs: [manifest, workflows, zizmor, container, stylelint, check, source-scan, changes, layout]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.14'
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+      - name: Enforce required checks
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          UI_RELEVANT: ${{ needs.changes.outputs.ui }}
+        run: python3 .github/scripts/dependency_gate.py
