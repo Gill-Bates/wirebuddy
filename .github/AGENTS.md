@@ -10,7 +10,7 @@ GitHub repository automation and assets: CI/CD workflows (PR gate, multi-arch Do
 |------|-------------|
 | `actionlint.yaml` | actionlint config declaring the `ubuntu-26.04` and `ubuntu-26.04-arm` runner labels that older actionlint releases do not know |
 | `zizmor.yml` | Configuration of the zizmor job in `ci.yml`; only reasoned ignores (`self-repository` for the `./` reusable call in `docker-build.yml`, `dangerous-triggers` for the `workflow_run` in `docs-build.yml`) |
-| `renovate.json` | Renovate: `config:best-practices`, Mondays before 6am (Europe/Berlin), max 3 open PRs. Only minor/patch GitHub Actions auto-merge (digest-pinned, 3-day release age); Docker digests are pinned; `pep621` Python deps, the `trivy` group (action and CLI) and majors need review. A regex manager bumps the `# renovate:`-marked tool versions in the workflows (`ci-tooling`, never auto-merged) but not `ACTIONLINT_SHA256`/`TRIVY_SHA256`: update the checksum by hand in the same PR, or the install fails closed |
+| `renovate.json` | Hosted Renovate app config: Mondays before 6am (Europe/Berlin), max 3 open PRs; automerge is explicitly allowlisted for stable safe update classes. App version is fixed in `pyproject.toml`; checksum-pinned security tools and majors remain reviewed. The `Dependency gate` aggregate CI job must pass on every Renovate PR. |
 
 ## Subdirectories
 | Directory | Purpose |
@@ -30,7 +30,7 @@ GitHub repository automation and assets: CI/CD workflows (PR gate, multi-arch Do
 
 ### Testing Requirements
 - Workflow lint, the `scripts/` tests and the local equivalents of every CI step are listed in `workflows/AGENTS.md`.
-- Validate `renovate.json` with `npx renovate-config-validator` when it changes.
+- Validate `renovate.json` with the hosted app's Renovate version when it changes.
 
 ### Common Patterns
 - Workflow conventions (SHA pins, permissions, runners, timeouts, `env:` instead of inline `${{ }}`) are owned by `workflows/AGENTS.md`.

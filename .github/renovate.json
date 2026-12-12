@@ -1,10 +1,11 @@
 {
+    "$schema": "https://docs.renovatebot.com/renovate-schema.json",
     "extends": [
         "config:best-practices"
     ],
     "timezone": "Europe/Berlin",
     "schedule": [
-        "before 6am on Monday"
+        "* 0-5 * * *"
     ],
     "labels": [
         "dependencies",
@@ -14,91 +15,257 @@
     "commitMessagePrefix": "chore(deps):",
     "prConcurrentLimit": 3,
     "prHourlyLimit": 2,
-    "docker": {
-        "enabled": true
-    },
     "packageRules": [
         {
-            "description": "GitHub Actions: auto-merge minor/patch with digest pinning",
-            "matchManagers": [
-                "github-actions"
+            "description": "All dependencies require review unless explicitly allowlisted below",
+            "matchPackageNames": [
+                "*"
             ],
-            "groupName": "github-actions",
-            "automerge": true,
-            "automergeType": "pr",
-            "automergeStrategy": "squash",
+            "automerge": false
+        },
+        {
+            "description": "Public Python runtime non-major updates on stable versions",
+            "matchManagers": [
+                "pep621"
+            ],
+            "matchDepTypes": [
+                "project.dependencies"
+            ],
+            "matchPackageNames": [
+                "!/^gillbates-/"
+            ],
             "matchUpdateTypes": [
                 "minor",
                 "patch"
             ],
-            "minimumReleaseAge": "3 days",
-            "pinDigests": true
-        },
-        {
-            "description": "Docker images: pin digests for reproducibility",
-            "matchManagers": [
-                "dockerfile"
-            ],
-            "groupName": "docker-images",
-            "automerge": false,
-            "pinDigests": true,
-            "labels": [
-                "docker"
-            ]
-        },
-        {
-            "description": "Python dependencies: group and review",
-            "matchManagers": [
-                "pep621"
-            ],
-            "groupName": "python-dependencies",
-            "automerge": false,
-            "labels": [
+            "matchCurrentVersion": ">=1.0.0",
+            "minimumReleaseAge": "14 days",
+            "automerge": true,
+            "addLabels": [
                 "python"
             ]
         },
         {
-            "description": "Pinned workflow tool versions (actionlint, zizmor, Trivy CLI): reviewed, never auto-merged. ACTIONLINT_SHA256 and TRIVY_SHA256 in ci.yml are not bumped by Renovate, so such a PR fails closed at sha256sum --check until a human updates the checksum from the release's checksums file",
+            "description": "Public Python development minor and patch updates on stable versions",
             "matchManagers": [
-                "custom.regex"
+                "pep621"
             ],
-            "automerge": false,
-            "labels": [
-                "ci-tooling"
+            "matchDepTypes": [
+                "project.optional-dependencies"
+            ],
+            "matchUpdateTypes": [
+                "minor",
+                "patch"
+            ],
+            "matchCurrentVersion": ">=1.0.0",
+            "minimumReleaseAge": "14 days",
+            "automerge": true,
+            "addLabels": [
+                "python"
             ]
         },
         {
-            "description": "Trivy scanner (actions and pinned CLI version): reviewed bump, never auto-merged",
+            "description": "Private Python Git tag patch updates on stable versions",
+            "matchManagers": [
+                "custom.regex"
+            ],
+            "matchDatasources": [
+                "git-tags"
+            ],
+            "matchUpdateTypes": [
+                "patch"
+            ],
+            "matchCurrentVersion": ">=1.0.0",
+            "minimumReleaseAge": "14 days",
+            "automerge": true,
+            "addLabels": [
+                "python",
+                "private-packages"
+            ]
+        },
+        {
+            "description": "GitHub Actions non-major updates with digest pinning",
+            "matchManagers": [
+                "github-actions"
+            ],
+            "matchUpdateTypes": [
+                "minor",
+                "patch",
+                "digest",
+                "pin",
+                "pinDigest"
+            ],
+            "pinDigests": true,
+            "minimumReleaseAge": "14 days",
+            "automerge": true
+        },
+        {
+            "description": "npm development tool non-major updates on stable versions",
+            "matchManagers": [
+                "npm"
+            ],
+            "matchDepTypes": [
+                "devDependencies"
+            ],
+            "matchFileNames": [
+                "package.json",
+                "package-lock.json",
+                "tools/stylelint/package.json",
+                "tools/stylelint/package-lock.json"
+            ],
+            "matchUpdateTypes": [
+                "minor",
+                "patch"
+            ],
+            "matchCurrentVersion": ">=1.0.0",
+            "minimumReleaseAge": "14 days",
+            "automerge": true,
+            "addLabels": [
+                "node"
+            ]
+        },
+        {
+            "description": "Docker patch updates within the supported Python and OS line",
+            "matchManagers": [
+                "dockerfile",
+                "docker-compose"
+            ],
+            "matchUpdateTypes": [
+                "patch"
+            ],
+            "minimumReleaseAge": "14 days",
+            "automerge": true,
+            "pinDigests": true,
+            "addLabels": [
+                "docker"
+            ],
             "matchPackageNames": [
-                "aquasecurity/trivy-action",
+                "!giiibates/wirebuddy",
+                "!docker.io/giiibates/wirebuddy",
+                "!renovate/**",
+                "!ghcr.io/renovatebot/**"
+            ]
+        },
+        {
+            "description": "Docker digest updates excluding the hosted Renovate app's image",
+            "matchManagers": [
+                "dockerfile",
+                "docker-compose"
+            ],
+            "matchUpdateTypes": [
+                "digest"
+            ],
+            "matchPackageNames": [
+                "!giiibates/wirebuddy",
+                "!docker.io/giiibates/wirebuddy",
+                "!renovate/**",
+                "!ghcr.io/renovatebot/**"
+            ],
+            "minimumReleaseAge": "14 days",
+            "automerge": true,
+            "pinDigests": true,
+            "addLabels": [
+                "docker"
+            ]
+        },
+        {
+            "description": "Pre-1.0 minor updates require review",
+            "matchCurrentVersion": "<1.0.0",
+            "matchUpdateTypes": [
+                "minor",
+                "major"
+            ],
+            "automerge": false,
+            "addLabels": [
+                "breaking-change"
+            ]
+        },
+        {
+            "description": "Docker line changes require review",
+            "matchManagers": [
+                "dockerfile",
+                "docker-compose"
+            ],
+            "matchUpdateTypes": [
+                "minor",
+                "major"
+            ],
+            "automerge": false,
+            "addLabels": [
+                "docker",
+                "breaking-change"
+            ]
+        },
+        {
+            "description": "Private GitHub packages are updated through their scoped git tag manager only",
+            "matchManagers": [
+                "pep621"
+            ],
+            "matchPackageNames": [
+                "/^gillbates-/"
+            ],
+            "enabled": false
+        },
+        {
+            "description": "Private gillbates packages use package-prefixed Git tags and preserve package subdirectories",
+            "matchManagers": [
+                "custom.regex"
+            ],
+            "matchFileNames": [
+                "pyproject.toml"
+            ],
+            "matchDatasources": [
+                "git-tags"
+            ],
+            "groupName": "gillbates-packages",
+            "addLabels": [
+                "python",
+                "private-packages"
+            ]
+        },
+        {
+            "description": "Checksum-pinned security tools require reviewed updates",
+            "matchManagers": [
+                "custom.regex"
+            ],
+            "matchPackageNames": [
+                "rhysd/actionlint",
+                "zizmor",
                 "aquasecurity/trivy"
             ],
-            "groupName": "trivy",
             "automerge": false,
-            "minimumReleaseAge": "1 day",
-            "schedule": [
-                "at any time"
-            ],
-            "labels": [
+            "addLabels": [
+                "ci-tooling",
                 "security"
             ]
         },
         {
-            "description": "Major version updates: require explicit review",
+            "description": "Trivy scanner updates remain manually reviewed",
+            "matchPackageNames": [
+                "aquasecurity/trivy-action",
+                "aquasecurity/trivy"
+            ],
+            "automerge": false,
+            "addLabels": [
+                "security"
+            ]
+        },
+        {
+            "description": "All major updates require explicit review",
             "matchUpdateTypes": [
                 "major"
             ],
             "automerge": false,
-            "labels": [
+            "addLabels": [
                 "breaking-change"
             ]
         }
     ],
     "vulnerabilityAlerts": {
         "enabled": true,
-        "labels": [
-            "security",
-            "critical"
+        "minimumReleaseAge": null,
+        "addLabels": [
+            "security"
         ]
     },
     "customManagers": [
@@ -109,8 +276,33 @@
                 "/^\\.github/workflows/[^/]+\\.ya?ml$/"
             ],
             "matchStrings": [
-                "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+[A-Za-z_]+:\\s*[\"']?(?<currentValue>[^\"'\\s]+)[\"']?"
+                "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+[A-Za-z_][A-Za-z0-9_-]*:\\s*[\"']?(?<currentValue>[^\"'\\s]+)[\"']?"
             ]
+        },
+        {
+            "description": "Private gillbates packages pinned by package-prefixed Git tags",
+            "customType": "regex",
+            "managerFilePatterns": [
+                "/^pyproject\\.toml$/"
+            ],
+            "matchStrings": [
+                "\"(?<depName>gillbates-[a-z0-9-]+) @ git\\+(?<packageName>https://github\\.com/Gill-Bates/python-libraries)\\.git@gillbates-[a-z0-9-]+-v(?<currentValue>[0-9][^#\"]*)#subdirectory=(?<subdirectory>packages/[a-z0-9-]+)\""
+            ],
+            "datasourceTemplate": "git-tags",
+            "versioningTemplate": "semver",
+            "extractVersionTemplate": "^{{{depName}}}-v(?<version>.+)$",
+            "autoReplaceStringTemplate": "\"{{{depName}}} @ git+{{{packageName}}}.git@{{{depName}}}-v{{{newValue}}}#subdirectory={{{subdirectory}}}\""
         }
-    ]
+    ],
+    "minimumReleaseAge": "14 days",
+    "automergeType": "pr",
+    "automergeStrategy": "squash",
+    "automerge": false,
+    "lockFileMaintenance": {
+        "enabled": true,
+        "automerge": false,
+        "addLabels": [
+            "lockfile"
+        ]
+    }
 }

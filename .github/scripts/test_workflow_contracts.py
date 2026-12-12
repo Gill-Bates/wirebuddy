@@ -137,6 +137,25 @@ class ReleaseJobContractTest(unittest.TestCase):
 		self.assertTrue({"meta", "ci"} <= {item.strip() for item in needs.group(1).split(",")})
 
 
+class DependencyGateWorkflowTest(unittest.TestCase):
+	def test_aggregate_gate_is_required_and_checks_layout_skip_reason(self):
+		gate = job_block("ci", "dependency-gate")
+		self.assertIn("if: ${{ always() }}", gate)
+		self.assertIn("changes, layout", gate)
+		self.assertIn("dependency_gate.py", gate)
+		self.assertIn("${{ toJSON(needs) }}", gate)
+		self.assertIn("${{ needs.changes.outputs.ui }}", gate)
+		layout = job_block("ci", "layout")
+		self.assertNotIn("continue-on-error", layout)
+
+	def test_renovate_does_not_update_application_version_and_defaults_to_review(self):
+		config = json.loads((WORKFLOWS.parent / "renovate.json").read_text(encoding="utf-8"))
+		self.assertFalse(config.get("automerge", False))
+		self.assertNotIn("bumpVersion", config)
+		self.assertFalse(config["packageRules"][0]["automerge"])
+		self.assertIn("Maintenance keeps the application version", job_block("ci", "manifest"))
+
+
 class ToolingContractTest(unittest.TestCase):
 	def test_no_trivy_result_defaults_to_zero(self):
 		for name in NAMES:
