@@ -48,8 +48,8 @@ def main() -> None:
 		return
 	repository = os.environ["GITHUB_REPOSITORY"]
 	pages = json.loads(gh("api", f"repos/{repository}/actions/workflows/docker-build.yml/runs?per_page=100", "--paginate", "--slurp"))
-	prefix = f"docker-build-{key}-"
-	if any(run.get("display_title", "").startswith(prefix) for page in pages for run in page["workflow_runs"]):
+	prefixes = (f"docker-build-{key}-", f"03-docker-build-{key}-")
+	if any(run.get("display_title", "").startswith(prefixes) for page in pages for run in page["workflow_runs"]):
 		print("Replacement for these image findings was already requested")
 		return
 	gh("workflow", "run", "docker-build.yml", "--repo", repository, "--ref", "main", "-f", "rebuild=true", "-f", f"rebuild_subject={key}")

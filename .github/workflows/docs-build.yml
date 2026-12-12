@@ -7,8 +7,8 @@
 # Related: ci.yml (gate), docker-build.yml (release, re-triggers this workflow);
 #   .github/workflows/AGENTS.md.
 #
-name: Deploy Documentation
-run-name: docs-build-${{ github.run_number }}
+name: 04 · Deploy Documentation
+run-name: 04-docs-build-${{ github.run_number }}
 on:
   push:
     branches:
@@ -34,7 +34,7 @@ on:
   # rebuilding after every successful release keeps the site in step with it.
   workflow_run:
     workflows:
-      - 'Docker Multi-Arch Build'
+      - '03 · Build & Push Docker Image'
     types:
       - completed
   schedule:

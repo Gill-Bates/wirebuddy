@@ -304,5 +304,8 @@
         "addLabels": [
             "lockfile"
         ]
+    },
+    "dependencyDashboard": {
+        "enabled": false
     }
 }

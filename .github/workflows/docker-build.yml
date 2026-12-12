@@ -11,8 +11,8 @@
 #   .github/scripts/release_tags.py, toolchain_parity.py, release_notes.py,
 #   release_publish.cjs; .github/workflows/AGENTS.md.
 #
-name: Docker Multi-Arch Build
-run-name: docker-build-${{ inputs.rebuild_subject || github.ref_name }}-${{ github.run_number }}
+name: 03 · Build & Push Docker Image
+run-name: 03-docker-build-${{ inputs.rebuild_subject || github.ref_name }}-${{ github.run_number }}
 
 on:
   push:
