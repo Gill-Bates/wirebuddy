@@ -19,6 +19,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Replace the existing released version from the current main commit
+        type: boolean
+        default: false
 
 concurrency:
   group: docker-release
@@ -105,6 +110,8 @@ jobs:
         id: meta
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          REBUILD: ${{ inputs.rebuild || false }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
@@ -131,31 +138,18 @@ jobs:
             exit 1
           fi
 
-          # A release must always run from the v<VERSION> tag, so a manual run on
-          # a branch cannot republish an existing version from a different commit
-          # and move 'latest' with it. Re-runs are still possible: pick the tag
-          # as the ref when dispatching manually.
-          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
-            echo "ERROR: This workflow must run from a tag, but ref '${GITHUB_REF_NAME}' is a ${GITHUB_REF_TYPE}."
-            echo "Push tag v${VERSION}, or re-run this workflow selecting that tag as the ref."
-            exit 1
-          fi
-
-          TAG_VERSION="${GITHUB_REF_NAME#v}"
-          if [[ "$TAG_VERSION" != "$VERSION" ]]; then
-            echo "ERROR: Git tag (${GITHUB_REF_NAME}) does not match pyproject.toml version (${VERSION})"
-            exit 1
-          fi
-
-          # The tag checks above only prove the name agrees with the manifest,
-          # not that the commit underneath ever passed anything. A tag can be
-          # pushed from any commit on any branch; without this, a v<VERSION> cut
-          # from a stale or unreviewed commit publishes to Docker Hub.
           git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "ERROR: ${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not contained in main."
-            echo "Merge the release commit into main first, then tag that commit."
-            exit 1
+          if [[ "$REBUILD" == "true" ]]; then
+            [[ "$GITHUB_REF" == "refs/heads/main" && "$GITHUB_SHA" == "$(git rev-parse origin/main)" ]] || {
+              echo "ERROR: A replacement build requires the current main commit."; exit 1;
+            }
+            git merge-base --is-ancestor "v${VERSION}" "$GITHUB_SHA"
+            gh release view "v${VERSION}" --repo "$GITHUB_REPOSITORY" >/dev/null
+          else
+            [[ "$GITHUB_REF_TYPE" == "tag" && "${GITHUB_REF_NAME#v}" == "$VERSION" ]] || {
+              echo "ERROR: Select the matching release tag or explicitly request a replacement build."; exit 1;
+            }
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main
           fi
 
           BUILD_DATE="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
@@ -625,6 +619,7 @@ jobs:
     outputs:
       is_newest: ${{ steps.promote.outputs.is_newest }}
       latest_moved: ${{ steps.promote.outputs.latest_moved }}
+      replaced_images: ${{ steps.promote.outputs.replaced_images }}
 
     steps:
       - name: Checkout release scripts
@@ -853,3 +848,31 @@ jobs:
               })),
               latestMoved: process.env.LATEST_MOVED === 'true',
             });
+
+  prune-replaced-images:
+    name: Remove replaced image objects
+    needs: [meta, promote, create-release]
+    if: ${{ !cancelled() && needs.create-release.result == 'success' && needs.promote.outputs.replaced_images != '[]' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout release helpers
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.14'
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+      - name: Delete unreferenced replaced objects
+        env:
+          IMAGE_NAME: ${{ format('{0}/wirebuddy', secrets.DOCKERHUB_USERNAME) }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          REPLACED_IMAGES_JSON: ${{ needs.promote.outputs.replaced_images }}
+        run: node .github/scripts/prune-replaced-image.cjs
