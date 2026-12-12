@@ -12,14 +12,24 @@
 #   release_publish.cjs; .github/workflows/AGENTS.md.
 #
 name: Docker Multi-Arch Build
-run-name: docker-build-${{ github.ref_name }}-${{ github.run_number }}
+run-name: docker-build-${{ inputs.rebuild_subject || github.ref_name }}-${{ github.run_number }}
 
 on:
   push:
     tags:
       - 'v*'
+    branches:
+      - main
+    paths:
+      - 'pyproject.toml'
+      - 'docker/**'
+      - 'app/**'
   workflow_dispatch:
     inputs:
+      rebuild_subject:
+        description: Stable scan finding identity for replacement retries
+        type: string
+        default: ''
       rebuild:
         description: Replace the existing released version from the current main commit
         type: boolean
@@ -110,7 +120,7 @@ jobs:
         id: meta
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          REBUILD: ${{ inputs.rebuild || false }}
+          REBUILD: ${{ inputs.rebuild || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail

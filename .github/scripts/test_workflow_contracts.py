@@ -85,6 +85,7 @@ class PermissionContractTest(unittest.TestCase):
 			("docs-build", "deploy", "id-token"),
 			("docs-build", "report-failure", "issues"),
 			("security", "report-failure", "issues"),
+			("security", "rebuild-fixable-findings", "actions"),
 		}
 	)
 
