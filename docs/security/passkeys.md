@@ -159,7 +159,7 @@ The passkey routes under `/api/passkeys` are listed in the
 Platform authenticators (Touch ID, Windows Hello) and security keys are driven by
 the browser and operating system, not by WireBuddy. If no prompt appears at all,
 confirm the authenticator works on another WebAuthn site such as
-[webauthn.io](https://webauthn.io/) before investigating WireBuddy.
+[the Auth0 WebAuthn demo](https://www.webauthn.me/) before investigating WireBuddy.
 
 If it works there but not here, the cause is on the WireBuddy side and is almost
 always one of:
@@ -194,7 +194,7 @@ Passkeys require a registered device, so register a second authenticator (see
 
 ## Resources
 
-- [WebAuthn Guide (WebAuthn.io)](https://webauthn.io/)
+- [Web Authentication API (MDN)](https://developer.mozilla.org/en-US/docs/Web/API/Web_Authentication_API)
 - [FIDO Alliance](https://fidoalliance.org/)
 - [Passkeys.dev](https://passkeys.dev/)
 
