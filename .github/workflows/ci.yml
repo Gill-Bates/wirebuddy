@@ -7,8 +7,8 @@
 #   release gate, so a release runs exactly the same checks on the tagged commit.
 # Related: docker-build.yml (release), docs-build.yml (Pages); .github/workflows/AGENTS.md.
 #
-name: CI
-run-name: ci-${{ github.run_number }}
+name: 01 · CI
+run-name: 01-ci-${{ github.run_number }}
 on:
   push:
     branches:

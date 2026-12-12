@@ -12,8 +12,8 @@
 #   secret scan); .github/scripts/release_tags.py, trivy_report.py,
 #   failure_issue.py; .github/workflows/AGENTS.md.
 #
-name: Security rescan
-run-name: security-rescan-${{ github.run_number }}
+name: 02 · Security rescan
+run-name: 02-security-rescan-${{ github.run_number }}
 
 on:
   schedule:

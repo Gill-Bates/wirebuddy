@@ -5,10 +5,13 @@
 #
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+import rebuild_from_scan
 from rebuild_from_scan import remediation_key
 from trivy_report import ScanError
 
@@ -46,3 +49,19 @@ class ScanRemediationTest(unittest.TestCase):
 		self.matrix["include"][0]["digest"] = "sha256:foreign"
 		with self.assertRaises(ScanError):
 			remediation_key(self.matrix, self.root)
+
+
+class DispatchIdempotencyTest(unittest.TestCase):
+	def test_previous_and_renamed_workflow_runs_both_prevent_duplicate_dispatch(self):
+		for prefix in ("docker-build-", "03-docker-build-"):
+			with self.subTest(prefix=prefix):
+				runs = json.dumps([{"workflow_runs": [{"display_title": prefix + "finding-1"}]}])
+				env = {"SCAN_MATRIX": "{}", "IMAGE_NAME": "example/image", "SCANNED_INDEX": "sha256:test", "GITHUB_REPOSITORY": "owner/repo"}
+				with (
+					patch.dict(os.environ, env),
+					patch.object(rebuild_from_scan, "remediation_key", return_value="finding"),
+					patch.object(rebuild_from_scan, "inspect_manifest", return_value=("sha256:test", {})),
+					patch.object(rebuild_from_scan, "gh", return_value=runs) as gh,
+				):
+					rebuild_from_scan.main()
+					self.assertEqual(gh.call_count, 1)
