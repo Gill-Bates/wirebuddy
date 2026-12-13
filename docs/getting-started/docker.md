@@ -113,9 +113,8 @@ backup and restore controls under **Settings → Backup**.
 The GUI port and localhost-only setting are normally managed under
 **Settings → General → Server Settings** and take effect after restart.
 
-Docker deployments can override them in `.env`. `WIREBUDDY_PORT` always takes
-precedence, and the supplied Compose file always sets it (default `8000`), so
-under Compose change the port here rather than in the Settings:
+Docker deployments can override them in `.env`. A value set there takes
+precedence over the Settings; without it, the port from the Settings applies:
 
 ```bash
 WIREBUDDY_HOST=0.0.0.0

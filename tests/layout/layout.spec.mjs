@@ -6,7 +6,7 @@
 // One smoke test per page x viewport x theme: renders, no horizontal overflow, no page, console or
 // CSP errors, no 429/5xx. The matrix comes from the profile (see harness.mjs).
 import http from "node:http";
-import { NAVIGATION_GRACE_MS, auditPage, auditSelfTest, collectPageErrors, contextOptions, layoutProfile, openPage, pagesFor, themesFor, viewportsFor } from "./harness.mjs";
+import { auditPage, auditSelfTest, collectPageErrors, contextOptions, layoutProfile, openPage, pagesFor, themesFor, viewportsFor } from "./harness.mjs";
 import { expect, test } from "./fixtures.mjs";
 
 const profile = layoutProfile();
@@ -28,8 +28,6 @@ test("error collector reports aborted and failed requests unless a navigation ca
     await page.route("**/__wb-selftest/*", (route) => route.abort(route.request().url().endsWith("/aborted") ? "aborted" : "failed"));
     await page.goto(`${app.url}/login`);
     await page.evaluate(() => Promise.allSettled([fetch("/__wb-selftest/aborted"), fetch("/__wb-selftest/failed")]));
-    // The abort has to age past the grace period so a later navigation cannot excuse it.
-    await page.waitForTimeout(NAVIGATION_GRACE_MS + 200);
     // A real server that never answers /hold: a Playwright route would change Firefox's event order.
     const hold = http.createServer((request, response) => {
         if (request.url === "/hold") return;

@@ -279,6 +279,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PREVIOUS_SNAPSHOT_PATH: ${{ runner.temp }}/previous-snapshot/dockerhub-snapshot.json
+          PREVIOUS_SNAPSHOT_RUN_ID: ${{ steps.previous_snapshot.outputs.run_id }}
           IMAGE_NAME: ${{ format('{0}/wirebuddy', secrets.DOCKERHUB_USERNAME) }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -295,8 +296,14 @@ jobs:
               version: process.env.SOURCE_SHA,
               log: (message) => core.info(message),
             });
-            if (fs.existsSync(process.env.PREVIOUS_SNAPSHOT_PATH)) {
+            if (process.env.PREVIOUS_SNAPSHOT_RUN_ID) {
+              // A found run whose snapshot is missing or unreadable must stop the run, or the old digests are lost.
+              if (!fs.existsSync(process.env.PREVIOUS_SNAPSHOT_PATH)) {
+                throw new Error(`Snapshot of run ${process.env.PREVIOUS_SNAPSHOT_RUN_ID} was downloaded but ${process.env.PREVIOUS_SNAPSHOT_PATH} is missing.`);
+              }
               snapshot = carryForwardDigests(snapshot, JSON.parse(fs.readFileSync(process.env.PREVIOUS_SNAPSHOT_PATH, 'utf8')));
+            } else {
+              core.info('No previous snapshot, nothing to carry forward.');
             }
             fs.writeFileSync(process.env.SNAPSHOT_PATH, JSON.stringify(snapshot));
             core.info(`Captured ${snapshot.tags.length} tags and ${snapshot.digests.length} manifest digests.`);

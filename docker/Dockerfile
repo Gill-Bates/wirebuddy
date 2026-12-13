@@ -117,7 +117,8 @@ RUN set -eux; \
     cd /tmp/dl; \
     curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -O "$base/download/v${version}/${asset}"; \
     curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -O "$base/download/v${version}/checksums.txt"; \
-    grep -F " ${asset}" checksums.txt | grep -E "^[0-9a-f]{64} [ *]?${asset}\$" > asset.sha256; \
+    # Exact file-name match, so a longer asset name that contains this one never matches.
+    awk -v name="$asset" 'NF == 2 && ($2 == name || $2 == "*" name) && length($1) == 64 && $1 ~ /^[0-9a-f]+$/' checksums.txt > asset.sha256; \
     test "$(wc -l < asset.sha256)" -eq 1; \
     sha256sum -c asset.sha256; \
     tar -xzf "$asset" -C /out/usr/local/bin librespeed-cli; \
@@ -196,6 +197,14 @@ RUN set -eux; \
 
 # librespeed-cli lands in /usr/local/bin, one of the two paths gillbates_speedtest trusts.
 COPY --from=librespeed-cli-fetcher /out/ /
+# gillbates_speedtest tries /usr/bin first, so a Debian librespeed-cli would shadow the upstream binary.
+# "deinstall ... config-files" is not installed; only an installed package or a /usr/bin binary fails.
+RUN set -eu; \
+    if dpkg-query -W -f='${Status}' librespeed-cli 2>/dev/null | grep -qx 'install ok installed'; then \
+        echo "Debian librespeed-cli must not be installed" >&2; exit 1; \
+    fi; \
+    test ! -e /usr/bin/librespeed-cli; \
+    /usr/local/bin/librespeed-cli --version >/dev/null
 # Install wg and wg-quick from the current official upstream source tree.
 COPY --from=wireguard-tools-builder /out/ /
 RUN wg --version && \

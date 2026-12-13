@@ -22,6 +22,8 @@ Container packaging for WireBuddy: a multi-stage Dockerfile (Python 3.14-slim, w
 - Dockerfile `COPY`s from the repo root (build context is `/opt/wirebuddy`, e.g. `docker/apt-no-distro-wireguard.pref`, `pyproject.toml`); do not build with `docker/` as context.
 - Dependencies come from `uv.lock` (declared in `pyproject.toml`), not `requirements.txt`; keep it that way. The image ships neither pip nor uv; keep `UV_VERSION` equal to the uv version in the workflows.
 - Never install Debian WireGuard packages; keep the APT pin and the assertion loop in the Dockerfile.
+- Never install Debian's `librespeed-cli`: the runtime stage fails when it is installed (`dpkg-query` status `install ok installed`) or `/usr/bin/librespeed-cli` exists, because `gillbates_speedtest` would pick it before the upstream binary in `/usr/local/bin`.
+- Accepted residual risk: the upstream librespeed-cli archive is verified only against `checksums.txt` of the same GitHub release. That detects corruption and a single replaced asset, not a compromised release; upstream publishes no signature or provenance to check.
 - Compose files use `${VAR:?message}` for required secrets; never put real secret values in them or in `README_Docker.md`.
 - Keep the capability set minimal; node mode intentionally has fewer capabilities than master.
 - Changes to env vars, ports or volumes must be mirrored in `docs/getting-started/docker.md` and `docs/configuration/environment.md`. Keep `README_Docker.md` short and do not copy them back into it.

@@ -121,16 +121,16 @@ async def _resolve_geo_fields_for_fqdns(fqdns: list[str | None]) -> dict[str, di
 			return None
 		return normalize_country_code(labels[-1])
 
-	resolved_ip_by_fqdn: dict[str, str | None] = {}
-	unique_ips: list[str] = []
-	for fqdn in fqdns:
-		fqdn_key = str(fqdn or "")
-		if fqdn_key in resolved_ip_by_fqdn:
-			continue
-		resolved_ip = await asyncio.to_thread(resolve_node_geo_ip, fqdn) if fqdn else None
-		resolved_ip_by_fqdn[fqdn_key] = resolved_ip
-		if resolved_ip:
-			unique_ips.append(resolved_ip)
+	async def _resolve(fqdn_key: str) -> str | None:
+		if not fqdn_key:
+			return None
+		async with _geo_lookup_semaphore:
+			return await asyncio.to_thread(resolve_node_geo_ip, fqdn_key)
+
+	fqdn_keys = list(dict.fromkeys(str(fqdn or "") for fqdn in fqdns))
+	resolved = await asyncio.gather(*(_resolve(key) for key in fqdn_keys))
+	resolved_ip_by_fqdn: dict[str, str | None] = dict(zip(fqdn_keys, resolved, strict=True))
+	unique_ips = [ip for ip in resolved if ip]
 
 	raw_geo = await _batch_geoip_lookup(list(dict.fromkeys(unique_ips)))
 	resolved_fields: dict[str, dict] = {}

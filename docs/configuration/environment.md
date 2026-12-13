@@ -108,8 +108,9 @@ WIREBUDDY_HOST=127.0.0.1
 Docker-entrypoint override for the GUI port. Valid range: `1`–`65535`.
 
 Without this override, the entrypoint uses the database setting **HTTP Port
-(GUI)**. Fresh-installation default: `8000`. The supplied Compose file always
-sets `WIREBUDDY_PORT`, so there the database setting has no effect.
+(GUI)**. Fresh-installation default: `8000`. The supplied Compose file passes
+`WIREBUDDY_PORT` through empty unless `.env` sets it, so the database setting
+applies until you set the override.
 
 ```bash
 WIREBUDDY_PORT=8080
