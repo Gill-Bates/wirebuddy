@@ -823,7 +823,7 @@ jobs:
       - name: Delete fragment tags
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_DELETE_TOKEN }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           VERSION: ${{ needs.meta.outputs.version }}
           ARCHES: ${{ needs.meta.outputs.arches }}
           CANDIDATE: ${{ needs.create-manifest.outputs.candidate }}
@@ -868,7 +868,7 @@ jobs:
       - name: Delete all non-current Docker Hub tags
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_DELETE_TOKEN }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           VERSION: ${{ needs.meta.outputs.version }}
           OVERRIDE_IMAGE: ${{ needs.meta.outputs.override }}
         run: python3 .github/scripts/release_tags.py prune
@@ -1017,7 +1017,7 @@ jobs:
         env:
           IMAGE_NAME: ${{ format('{0}/wirebuddy', secrets.DOCKERHUB_USERNAME) }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_DELETE_TOKEN }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           SNAPSHOT_PATH: snapshot/dockerhub-snapshot.json
           SOURCE_SHA: ${{ needs.meta.outputs.source_sha }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0

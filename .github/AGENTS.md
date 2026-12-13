@@ -21,7 +21,7 @@ GitHub repository automation and assets: CI/CD workflows (PR gate, multi-arch Do
 ## For AI Agents
 
 ### Working In This Directory
-- Do not commit secrets; workflows read `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`, `DOCKERHUB_DELETE_TOKEN` and `RELEASE_TOKEN` from repository secrets. The delete token is limited to cleanup jobs.
+- Do not commit secrets; workflows read `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` and `RELEASE_TOKEN` from repository secrets. `DOCKERHUB_TOKEN` needs read, write and delete access: the build jobs push with it and the cleanup jobs delete tags and manifests with it.
 - `ci.yml` is the PR gate; `docs-build.yml` also builds and scans docs-relevant PRs but deploys only from `main`. `docker-build.yml` runs on version tag pushes or manual dispatch from `main`. Keep that division when adding checks: deterministic ones belong in `ci.yml`; the Playwright layout suite (`tests/layout/`) is the one browser check that runs in `ci.yml` (job `layout`, see `workflows/AGENTS.md`); the `tools/ui-lint` audit and the `tests/e2e` drivers run only locally.
 - `scripts/` and its tests use only the Python standard library and `node:` modules: the `manifest` job runs them without a dependency install. It discovers every `test_*.py`; a new `node --test` file must be added to its command. The same job runs `npm run test:js` (`tests/js`, Node built-ins only).
 - Drop an `actionlint.yaml` runner label once the pinned actionlint knows it; every `zizmor.yml` ignore keeps its reason comment.

@@ -511,8 +511,8 @@ following a newer stable release. It snapshots all
 tagged manifests before building, removes every tag except the new version and
 `latest`, then deletes old index and child manifests that the remaining tags do
 not reference. A prerelease keeps the stable `latest` image. Docker Hub cannot
-list untagged orphan manifests. Configure `DOCKERHUB_DELETE_TOKEN` with registry
-read and delete access for cleanup jobs.
+list untagged orphan manifests. `DOCKERHUB_TOKEN` needs registry read, write and
+delete access, because the cleanup jobs use it too.
 
 `security.yml` rescans the newest published stable image every week and opens
 a tracking issue when the rescan fails.
