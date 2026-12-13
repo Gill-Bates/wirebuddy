@@ -12,7 +12,8 @@
     const POLL_INTERVAL_MS = 30000;
     const MAX_POLL_FAILURES = 3;
     const POLL_BACKOFF_MS = 60000;
-    const SPEEDTEST_STORAGE_KEY = 'wb_nodes_active_speedtests';
+    const speedtestOwner = document.querySelector('[data-speedtest-owner]')?.dataset.speedtestOwner;
+    const SPEEDTEST_STORAGE_KEY = speedtestOwner ? NODE_SPEEDTEST_STORAGE_PREFIX + speedtestOwner : null;
     const SPEEDTEST_LOCK_TIMEOUT_MS = 180000;
     const SPEEDTEST_STATUS_POLL_MS = 5000;
     const HOVER_MEDIA = window.matchMedia('(hover: hover) and (pointer: fine)');
@@ -278,9 +279,10 @@
     }
 
     function persistActiveSpeedtests() {
+        if (!SPEEDTEST_STORAGE_KEY) return;
         try {
             if (!activeSpeedtests.size) {
-                localStorage.removeItem(SPEEDTEST_STORAGE_KEY);
+                sessionStorage.removeItem(SPEEDTEST_STORAGE_KEY);
                 return;
             }
 
@@ -293,18 +295,19 @@
                     phase: entry.phase === 'starting' ? 'starting' : 'running',
                 };
             }
-            localStorage.setItem(SPEEDTEST_STORAGE_KEY, JSON.stringify(serialized));
+            sessionStorage.setItem(SPEEDTEST_STORAGE_KEY, JSON.stringify(serialized));
         } catch (err) {
-            console.warn('[nodes] localStorage write failed:', err);
+            console.warn('[nodes] sessionStorage write failed:', err);
         }
     }
 
     function loadActiveSpeedtests() {
+        if (!SPEEDTEST_STORAGE_KEY) return;
         let raw = '';
         try {
-            raw = localStorage.getItem(SPEEDTEST_STORAGE_KEY) || '';
+            raw = sessionStorage.getItem(SPEEDTEST_STORAGE_KEY) || '';
         } catch (err) {
-            console.warn('[nodes] localStorage read failed:', err);
+            console.warn('[nodes] sessionStorage read failed:', err);
             return;
         }
 
@@ -327,11 +330,11 @@
             }
             persistActiveSpeedtests();
         } catch (parseErr) {
-            console.warn('[nodes] Failed to parse speedtest state from localStorage:', parseErr);
+            console.warn('[nodes] Failed to parse speedtest state from sessionStorage:', parseErr);
             try {
-                localStorage.removeItem(SPEEDTEST_STORAGE_KEY);
+                sessionStorage.removeItem(SPEEDTEST_STORAGE_KEY);
             } catch (cleanupErr) {
-                console.warn('[nodes] localStorage cleanup failed:', cleanupErr);
+                console.warn('[nodes] sessionStorage cleanup failed:', cleanupErr);
             }
         }
     }

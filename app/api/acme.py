@@ -742,10 +742,22 @@ def _read_valid_challenges(challenge_file: PathLib) -> dict[str, dict]:
 	try:
 		content = challenge_file.read_text()
 		data = json.loads(content) if content else {}
-	except OSError, json.JSONDecodeError:
+	except OSError, UnicodeError, json.JSONDecodeError:
+		return {}
+	if not isinstance(data, dict):
 		return {}
 	now = time.time()
-	valid: dict[str, dict] = {token: entry for token, entry in data.items() if isinstance(entry, dict) and entry.get("expires", 0) > now}
+	valid: dict[str, dict] = {}
+	for token, entry in data.items():
+		if not isinstance(token, str) or not token or not isinstance(entry, dict):
+			continue
+		key_auth = entry.get("key_auth")
+		expires = entry.get("expires")
+		if not isinstance(key_auth, str) or not key_auth:
+			continue
+		if isinstance(expires, bool) or not isinstance(expires, (int, float)) or not math.isfinite(expires) or expires <= now:
+			continue
+		valid[token] = entry
 	return valid
 
 

@@ -13,7 +13,14 @@ class ApiError extends Error {
 
 const MAX_API_ERROR_MESSAGE_LENGTH = 500;
 const LOGOUT_REQUEST_TIMEOUT_MS = 5000;
+const NODE_SPEEDTEST_STORAGE_PREFIX = 'wb_nodes_active_speedtests:';
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+try {
+    localStorage.removeItem('wb_nodes_active_speedtests');
+} catch (_err) {
+    // Restricted browser modes may disable storage entirely.
+}
 
 // CSRF token helper
 function getCsrfToken() {
@@ -42,7 +49,7 @@ function clearSessionData() {
         const keysToRemove = [];
         for (let i = 0; i < sessionStorage.length; i++) {
             const key = sessionStorage.key(i);
-            if (key && key.startsWith('wb_onboarding_shown')) {
+            if (key && (key.startsWith('wb_onboarding_shown') || key.startsWith(NODE_SPEEDTEST_STORAGE_PREFIX))) {
                 keysToRemove.push(key);
             }
         }
@@ -126,6 +133,8 @@ async function api(method, url, data = null, opts = {}) {
     let timeoutAbort = false;
     let timeoutId = null;
     let onExternalAbort = null;
+    const options = { method: normalizedMethod, headers, signal: controller.signal, credentials: 'same-origin' };
+    if (data !== null && data !== undefined) options.body = JSON.stringify(data);
 
     if (externalSignal?.aborted) {
         throw new ApiError('Request cancelled', 'ABORTED');
@@ -141,13 +150,31 @@ async function api(method, url, data = null, opts = {}) {
         }, timeoutMs);
     }
 
-    const options = { method: normalizedMethod, headers, signal: controller.signal, credentials: 'same-origin' };
-    if (data !== null && data !== undefined) options.body = JSON.stringify(data);
-
     let res;
+    let payload = null;
     try {
         res = await fetch(targetUrl.toString(), options);
+        if ([502, 503, 504].includes(res.status)) {
+            window.WBReconnect?.start?.();
+            throw new ApiError('Trying to reconnect ...', 'SERVER_UNAVAILABLE');
+        }
+        if (res.status === 401 && !skipAuthRedirect) {
+            clearSessionData();
+            if (!window.location.pathname.startsWith('/login')) {
+                window.location.href = '/login';
+            }
+            throw new ApiError('Session expired', 'AUTH_EXPIRED');
+        }
+
+        const isJson = res.headers.get('content-type')?.split(';')[0].trim() === 'application/json';
+        if (res.status !== 204 && isJson) {
+            payload = await res.json().catch((err) => {
+                if (err?.name === 'SyntaxError') return null;
+                throw err;
+            });
+        }
     } catch (err) {
+        if (err instanceof ApiError) throw err;
         if (err?.name === 'AbortError' && externalSignal?.aborted && !timeoutAbort) {
             throw new ApiError('Request cancelled', 'ABORTED');
         }
@@ -159,33 +186,15 @@ async function api(method, url, data = null, opts = {}) {
         window.WBReconnect?.start?.();
         throw new ApiError('Trying to reconnect ...', 'NETWORK_ERROR');
     } finally {
-        if (timeoutId) clearTimeout(timeoutId);
+        if (timeoutId !== null) clearTimeout(timeoutId);
         if (externalSignal && onExternalAbort) {
             externalSignal.removeEventListener('abort', onExternalAbort);
         }
     }
 
-    if ([502, 503, 504].includes(res.status)) {
-        window.WBReconnect?.start?.();
-        throw new ApiError('Trying to reconnect ...', 'SERVER_UNAVAILABLE');
-    } else if (res.ok) {
-        if (window.WBReconnect?.isActive?.()) {
-            window.WBReconnect?.stop?.();
-        }
+    if (res.ok && window.WBReconnect?.isActive?.()) {
+        window.WBReconnect?.stop?.();
     }
-
-    // Auto-redirect on 401 Unauthorized
-    if (res.status === 401 && !skipAuthRedirect) {
-        clearSessionData();
-        if (!window.location.pathname.startsWith('/login')) {
-            window.location.href = '/login';
-        }
-        throw new ApiError('Session expired', 'AUTH_EXPIRED');
-    }
-
-    // Robust content-type check for application/json including character encoding variations
-    const isJson = res.headers.get('content-type')?.split(';')[0].trim() === 'application/json';
-    const payload = isJson ? await res.json().catch(() => null) : null;
 
     if (!res.ok) {
         let msg = 'Request failed';
