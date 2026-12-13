@@ -28,13 +28,13 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from gillbates_country_flags import normalize_country_code
-from pydantic import BaseModel, Field, JsonValue
+from pydantic import BaseModel, Field, JsonValue, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from ..api.auth import _is_https, _is_loopback_peer
@@ -1231,7 +1231,7 @@ async def ack_node_command_endpoint(
 class SpeedtestSubmission(BaseModel):
 	"""Speedtest result submitted by a node."""
 
-	status: str = Field(..., max_length=16, description="Result status: ok | error")
+	status: Literal["ok", "error"] = Field(..., description="Result status")
 	server: str | None = Field(None, max_length=256, description="Speedtest server name")
 	server_url: str | None = Field(
 		None,
@@ -1249,6 +1249,17 @@ class SpeedtestSubmission(BaseModel):
 	tls_version: str | None = Field(None, max_length=32, description="TLS version of the measurement connection")
 	tls_cipher: str | None = Field(None, max_length=128, description="TLS cipher of the measurement connection")
 	reason: str | None = Field(None, max_length=512, description="Error reason if status=error")
+
+	@model_validator(mode="after")
+	def validate_success_result(self) -> SpeedtestSubmission:
+		if self.status == "ok":
+			if self.download_mbit is None or self.download_mbit <= 0:
+				raise ValueError("Successful speedtests require positive download_mbit")
+			if self.upload_mbit is None or self.upload_mbit <= 0:
+				raise ValueError("Successful speedtests require positive upload_mbit")
+			if self.rtt_ms is None or self.jitter_ms is None:
+				raise ValueError("Successful speedtests require rtt_ms and jitter_ms")
+		return self
 
 
 @router.post("/speedtest", dependencies=[Depends(rate_limit(_NODE_RATE_LIMIT_POLL))])

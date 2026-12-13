@@ -398,7 +398,11 @@ class ManualOverrideBuildContractTest(unittest.TestCase):
 		self.assertIn("run-id: ${{ steps.previous_snapshot.outputs.run_id }}", meta)
 		self.assertIn("PREVIOUS_SNAPSHOT_RUN_ID: ${{ steps.previous_snapshot.outputs.run_id }}", meta)
 		self.assertIn("if (process.env.PREVIOUS_SNAPSHOT_RUN_ID) {", meta)
-		self.assertRegex(meta, r"PREVIOUS_SNAPSHOT_RUN_ID\) \{\s+//[^\n]*\n\s+if \(!fs\.existsSync\(process\.env\.PREVIOUS_SNAPSHOT_PATH\)\) \{\s+throw new Error")
+		self.assertRegex(
+			meta,
+			r"PREVIOUS_SNAPSHOT_RUN_ID\) \{\s+//[^\n]*\n\s+"
+			r"if \(!fs\.existsSync\(process\.env\.PREVIOUS_SNAPSHOT_PATH\)\) \{\s+throw new Error",
+		)
 		self.assertIn("actions: read", meta)
 		self.assertIn("needs.meta.outputs.override == 'true'", job_block("docker-build", "cleanup-dockerhub-tags"))
 

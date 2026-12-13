@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from app.api import nodes_sync
-from app.api.nodes_sync import HeartbeatRequest, MetricEntry, MetricsBatch, _process_heartbeat
+from app.api.nodes_sync import HeartbeatRequest, MetricEntry, MetricsBatch, SpeedtestSubmission, _process_heartbeat
 from app.db import tsdb
 from app.db.sqlite_interfaces import create_interface
 from app.db.sqlite_nodes import (
@@ -53,6 +53,25 @@ def _batch(metrics: list[MetricEntry], *, seq_from: int | None = None, seq_to: i
 
 def _now_iso() -> str:
 	return datetime.now(UTC).isoformat()
+
+
+def test_node_speedtest_success_requires_complete_measurements():
+	valid = {"status": "ok", "download_mbit": 1.0, "upload_mbit": 1.0, "rtt_ms": 0.0, "jitter_ms": 0.0}
+	assert SpeedtestSubmission.model_validate(valid).status == "ok"
+
+	for field in ("download_mbit", "upload_mbit", "rtt_ms", "jitter_ms"):
+		partial = {**valid, field: None}
+		with pytest.raises(ValueError):
+			SpeedtestSubmission.model_validate(partial)
+
+	for field in ("download_mbit", "upload_mbit"):
+		partial = {**valid, field: 0.0}
+		with pytest.raises(ValueError):
+			SpeedtestSubmission.model_validate(partial)
+
+	assert SpeedtestSubmission.model_validate({"status": "error", "reason": "timeout"}).status == "error"
+	with pytest.raises(ValueError):
+		SpeedtestSubmission.model_validate({**valid, "status": "SUCCESS"})
 
 
 # ─── P2.2 sequence-gap handling ──────────────────────────────────────────────

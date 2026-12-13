@@ -219,7 +219,7 @@
         if ((phase === 'download' || phase === 'upload') && typeof mbps === 'number' && Number.isFinite(mbps) && elements.liveRate) {
             elements.liveRate.textContent = formatBandwidthMetric(mbps, 2);
             elements.liveRate.classList.remove('d-none');
-        } else if (phase !== 'download' && phase !== 'upload') {
+        } else {
             clearLiveRate();
         }
     }
