@@ -388,7 +388,7 @@ async def _acquire_speedtest_lease(
 		raise HTTPException(status_code=429, detail=str(exc)) from None
 
 
-async def _store_speedtest_result(tsdb_dir: Path, result: dict[str, Any]) -> bool:
+async def _store_speedtest_result(tsdb_dir: Path, result: dict[str, Any], *, at: datetime | None = None) -> bool:
 	"""Persist a successful speedtest result to TSDB."""
 	# Write, not read: see the note in _persist_speedtest_state. A bounded
 	# deadline here could report "not stored" while the append still lands
@@ -400,6 +400,7 @@ async def _store_speedtest_result(tsdb_dir: Path, result: dict[str, Any]) -> boo
 			peer_key=SPEEDTEST_TSDB_KEY,
 			metric=SPEEDTEST_TSDB_METRIC,
 			value=result,
+			at=at,
 		)
 		return True
 	except Exception as exc:
@@ -417,6 +418,7 @@ async def _run_speedtest_core(
 	run_completed = False
 	result: dict[str, Any] | None = None
 	persisted_result: dict[str, Any] | None = None
+	measured_at: datetime | None = None
 	try:
 		result = await asyncio.wait_for(
 			run_speedtest(progress_callback=progress_callback, country_resolver=resolve_speedtest_server_country),
@@ -424,6 +426,8 @@ async def _run_speedtest_core(
 		)
 		run_completed = True
 		if result.get("status") != "error":
+			measured_at = utcnow()
+			result = {**result, "ts": measured_at.isoformat()}
 			persisted_result = result
 	except TimeoutError:
 		_log.error("SPEEDTEST_TIMEOUT: test exceeded %ss", SPEEDTEST_RUN_TIMEOUT_SECONDS)
@@ -438,7 +442,8 @@ async def _run_speedtest_core(
 
 	stored = False
 	if result is not None and result.get("status") != "error":
-		stored = await _store_speedtest_result(cfg.tsdb_dir, result)
+		# The point's own timestamp is the TSDB's ts; the value stays without a duplicate.
+		stored = await _store_speedtest_result(cfg.tsdb_dir, {k: v for k, v in result.items() if k != "ts"}, at=measured_at)
 
 	return result or {"status": "error", "reason": "Invalid result type"}, stored
 

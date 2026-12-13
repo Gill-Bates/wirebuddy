@@ -42,6 +42,10 @@
         return 0;
     }
 
+    function isReleaseVersion(version) {
+        return typeof version === 'string' && /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(version);
+    }
+
     async function checkForUpdates(force = false, isManualCheck = false) {
         const loadingEl = document.getElementById('update-check-loading');
         const resultEl = document.getElementById('update-check-result');
@@ -86,15 +90,26 @@
             // Status badge
             const currentVersion = res.current_version || '';
             const latestVersion = res.latest_version || '';
-            const currentIsHigher = latestVersion && compareVersions(currentVersion, latestVersion) > 0;
+            const latestVersionIsValid = isReleaseVersion(latestVersion);
+            const currentIsHigher = latestVersionIsValid && isReleaseVersion(currentVersion) &&
+                compareVersions(currentVersion, latestVersion) > 0;
 
-            if (currentIsHigher) {
+            if (res.error || !latestVersionIsValid || !isReleaseVersion(currentVersion)) {
+                setUpdateStatusBadge(
+                    statusBadge,
+                    'warning',
+                    'error_outline',
+                    null,
+                    'Could not verify the latest version.'
+                );
+                availableSectionEl.classList.add('d-none');
+            } else if (currentIsHigher) {
                 setUpdateStatusBadge(
                     statusBadge,
                     'warning',
                     'warning_amber',
                     null,
-                    'You are currently using a pre-release. This is not recommended for production!'
+                    'This version is newer than the latest published release.'
                 );
                 availableSectionEl.classList.add('d-none');
             } else if (res.update_available) {
@@ -132,7 +147,7 @@
                     res.error.includes('Connection timeout') ||
                     res.error.includes('No address associated');
 
-                if (isManualCheck || !isNetworkError) {
+                if (isManualCheck || !isNetworkError || !latestVersion) {
                     errorEl.classList.remove('d-none');
                     errorTextEl.textContent = res.error;
                 } else {
@@ -146,6 +161,10 @@
             loadingEl.classList.add('d-none');
             resultEl.classList.remove('d-none');
             statusBadge.replaceChildren();
+            availableSectionEl.classList.add('d-none');
+            publishedRow.classList.add('d-none');
+            currentVersionEl.textContent = '–';
+            latestVersionEl.textContent = '–';
 
             // Only show fetch errors on manual check
             if (isManualCheck) {

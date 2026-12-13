@@ -62,6 +62,8 @@ def test_successful_manual_run_starts_cooldown(monkeypatch, tmp_path):
 	assert session.result_payload is not None
 	assert session.result_payload["status"] == "ok"
 	assert follow_up_status == 429
+	# The finished run reports when it was measured, so the result card is not left without a time.
+	assert datetime.fromisoformat(session.result_payload["ts"]).tzinfo is not None
 
 
 def test_result_event_carries_server_network_and_tls(monkeypatch, tmp_path):

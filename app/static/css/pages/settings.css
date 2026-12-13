@@ -12,6 +12,13 @@
     opacity: 0.65;
 }
 
+/* An auto-width column must not grow past a readable width for long server names. */
+@media (width >=992px) {
+    .speedtest-result-server-col {
+        max-width: 28rem;
+    }
+}
+
 .speedtest-result-server {
     display: flex;
     align-items: flex-start;
