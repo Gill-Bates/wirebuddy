@@ -11,6 +11,9 @@
  * - xl: 1200px
  * - xxl: 1400px
  *
+ * Layout exception: the Settings General grid adds 1600px (four cards in one
+ * row need that width next to the sidebar; xxl leaves them under 260px).
+ *
  * Mobile-first approach: base styles are mobile, add complexity upward.
  */
 

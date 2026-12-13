@@ -79,7 +79,7 @@
     }
 }
 
-/* Wide desktops: all four cards, Server Settings spans both rows. */
+/* Wide desktops (1600px, a documented exception in foundations/breakpoints.css): Server Settings spans both rows. */
 @media (width >= 1600px) {
     .settings-general-grid {
         grid-template-columns: repeat(4, minmax(0, 1fr));
