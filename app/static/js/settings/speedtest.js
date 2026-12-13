@@ -51,6 +51,42 @@
     const SPEEDTEST_RETENTION_VALUES = [0, 7, 30, 90, 180, 365];
     const VALID_COUNTRY_CODE = /^[a-z]{2}$/;
 
+    function activeStreamStorageKey() {
+        const userId = document.getElementById('wb-page-config')?.dataset.userId;
+        return userId ? `wb_settings_speedtest_stream:${userId}` : null;
+    }
+
+    function storedStreamId() {
+        const key = activeStreamStorageKey();
+        if (!key) return null;
+        try {
+            const value = sessionStorage.getItem(key);
+            return typeof value === 'string' && /^[a-f0-9]{32}$/i.test(value) ? value : null;
+        } catch (_error) {
+            return null;
+        }
+    }
+
+    function saveStreamId(streamId) {
+        const key = activeStreamStorageKey();
+        if (!key) return;
+        try {
+            sessionStorage.setItem(key, streamId);
+        } catch (error) {
+            console.warn('[speedtest] Could not retain the active stream ID:', error);
+        }
+    }
+
+    function clearStoredStreamId(streamId) {
+        const key = activeStreamStorageKey();
+        if (!key) return;
+        try {
+            if (!streamId || sessionStorage.getItem(key) === streamId) sessionStorage.removeItem(key);
+        } catch (_error) {
+            // Restricted browser modes may disable storage entirely.
+        }
+    }
+
     function getRequestController() {
         if (!state.requestController || state.requestController.signal.aborted) {
             state.requestController = new AbortController();
@@ -403,7 +439,10 @@
                 });
             }
 
-            if (data.last_result && typeof data.last_result === 'object') {
+            const streamId = String(data.active_stream_id || storedStreamId() || '').trim();
+            if (/^[a-f0-9]{32}$/i.test(streamId)) {
+                resumeSpeedtestStream(streamId);
+            } else if (data.last_result && typeof data.last_result === 'object') {
                 showSpeedtestResult(data.last_result);
             } else {
                 await loadLastSpeedtest();
@@ -479,7 +518,29 @@
         }
     }
 
-    function runSpeedtestWithSSE(statusEl, progressEl) {
+    function resumeSpeedtestStream(streamId) {
+        state.running = true;
+        const runId = ++state.runId;
+        refreshElements();
+        const { runBtn, running, result, status, progress } = elements;
+        if (runBtn) runBtn.disabled = true;
+        if (running) running.classList.remove('d-none');
+        if (result) result.classList.add('d-none');
+        if (status) status.textContent = 'Reconnecting to speed test…';
+        clearLiveRate();
+
+        void runSpeedtestWithSSE(status, progress, streamId).catch((error) => {
+            if (!error?.speedtestReported && !error?.speedtestCancelled) reportSpeedtestError(error.message);
+        }).finally(() => {
+            if (runId === state.runId) {
+                state.running = false;
+                if (runBtn) runBtn.disabled = false;
+                if (running) running.classList.add('d-none');
+            }
+        });
+    }
+
+    function runSpeedtestWithSSE(statusEl, progressEl, existingStreamId = null) {
         return new Promise(async (resolve, reject) => {
             let completed = false;
             let safetyTimer = null;
@@ -510,12 +571,16 @@
             state.cancelRun = cancel;
 
             try {
-                const startData = await api('POST', '/api/wireguard/speedtest/run');
-                const streamId = String(startData?.stream_id || '').trim();
+                let streamId = existingStreamId;
+                if (!streamId) {
+                    const startData = await api('POST', '/api/wireguard/speedtest/run');
+                    streamId = String(startData?.stream_id || '').trim();
+                }
                 if (!streamId) {
                     throw new Error('Speedtest stream could not be started');
                 }
                 if (completed) return;
+                saveStreamId(streamId);
                 es = new EventSource(`/api/wireguard/speedtest/run/stream/${encodeURIComponent(streamId)}`);
                 state.activeEventSource = es;
             } catch (error) {
@@ -537,6 +602,7 @@
                     try {
                         const data = JSON.parse(e.data);
                         handleSpeedtestResult(data);
+                        clearStoredStreamId(existingStreamId || es.url.split('/').pop());
                         resolve(data);
                     } catch (error) {
                         reject(error);
@@ -550,6 +616,7 @@
                     try {
                         const data = JSON.parse(e.data);
                         reportSpeedtestError(data.reason || 'Unknown error');
+                        clearStoredStreamId(existingStreamId || es.url.split('/').pop());
                         reject(createReportedError(data.reason || 'Unknown error'));
                     } catch (error) {
                         reject(error);
@@ -559,7 +626,10 @@
 
             es.onerror = () => {
                 if (completed || state.activeEventSource !== es) return;
-                finish(() => reject(new Error('SSE connection lost')));
+                if (es.readyState === EventSource.CLOSED) {
+                    clearStoredStreamId(existingStreamId || es.url.split('/').pop());
+                    finish(() => reject(new Error('Speedtest stream expired')));
+                }
             };
 
             safetyTimer = window.setTimeout(() => {
@@ -675,6 +745,9 @@
     }
 
     window.addEventListener('pagehide', cleanup);
+    window.addEventListener('pageshow', (event) => {
+        if (event.persisted && document.getElementById('speedtest-enabled')) void loadSettings();
+    });
 
     window.WB = window.WB || {};
     window.WB.settingsSpeedtest = {

@@ -85,6 +85,27 @@ def test_failed_manual_run_leaves_no_cooldown(monkeypatch, tmp_path):
 	assert follow_up_status is None
 
 
+def test_settings_report_the_running_stream_to_admins_only(tmp_path):
+	app = SimpleNamespace(state=SimpleNamespace())
+	request = SimpleNamespace(app=app)
+	sessions = speedtest_api._get_speedtest_stream_sessions(request)
+	now = datetime.now(UTC)
+	sessions["done"] = speedtest_api._SpeedtestStreamSession(stream_id="done", created_at=now, finished_at=now)
+	sessions["live"] = speedtest_api._SpeedtestStreamSession(stream_id="live", created_at=now)
+	cfg = SimpleNamespace(tsdb_dir=tmp_path)
+
+	def read(is_admin):
+		with pytest.MonkeyPatch.context() as mp:
+			mp.setattr(speedtest_api, "get_config", lambda _request: cfg)
+			mp.setattr(speedtest_api, "_get_latest_speedtest_result_sync", lambda *_a: None)
+			mp.setattr(speedtest_api, "get_speedtest_enabled", lambda _conn: True)
+			response = asyncio.run(speedtest_api.get_speedtest_settings(request, {"is_admin": is_admin}, None))
+		return response["data"]["active_stream_id"]
+
+	assert read(1) == "live"
+	assert read(0) is None
+
+
 # ─── nightly window scheduling (02:00-04:00 UTC) ─────────────────────────────
 _PROCESS_ZONES = ["UTC", "Europe/Berlin", "America/New_York", "Pacific/Auckland"]
 

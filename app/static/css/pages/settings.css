@@ -478,7 +478,8 @@
 }
 
 @media (width <= 767.98px) {
-    #settingsTabContent>.tab-pane>.row {
+    #settingsTabContent>.tab-pane>.row,
+    .settings-general-left-grid {
         --bs-gutter-x: 0;
     }
 
@@ -610,8 +611,8 @@
         margin-bottom: 1.5rem !important;
     }
 
-    /* Left side: Profile card stretches to full column height */
-    :where(.settings-general-col-left)>.card {
+    /* Left side: the nested card grid fills the column so its rows share the free height */
+    .settings-general-left-grid {
         flex: 1 1 auto;
     }
 

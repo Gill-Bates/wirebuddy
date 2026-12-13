@@ -44,6 +44,7 @@ from ..db.sqlite_settings import (
 	set_speedtest_last_run_at,
 	set_speedtest_retention_days,
 )
+from ..utils.coerce import coerce_db_bool
 from ..utils.config import Config
 from ..utils.deps import get_config, get_conn
 from ..utils.geoip import resolve_speedtest_server_country
@@ -321,7 +322,7 @@ def _matches_node_filter(val: Any, node_id: str | None) -> bool:
 @router.get("/speedtest/settings")
 async def get_speedtest_settings(
 	request: Request,
-	_: sqlite3.Row = Depends(get_current_user),
+	user: sqlite3.Row = Depends(get_current_user),
 	conn: sqlite3.Connection = Depends(get_conn),
 ):
 	"""Get speedtest configuration."""
@@ -336,10 +337,19 @@ async def get_speedtest_settings(
 	except TimeoutError:
 		_log.warning("SPEEDTEST_SETTINGS_READ_TIMEOUT")
 		raise HTTPException(status_code=504, detail="Timed out reading speedtest settings") from None
+	active_stream_id = None
+	if coerce_db_bool(user["is_admin"]):
+		# The stream endpoint is admin-only, so only admins are pointed at a running test.
+		sessions = _get_speedtest_stream_sessions(request)
+		_prune_speedtest_stream_sessions(sessions)
+		running = [s for s in sessions.values() if s.finished_at is None]
+		if running:
+			active_stream_id = max(running, key=lambda s: s.created_at).stream_id
 	return ok_response(
 		data={
 			"enabled": get_speedtest_enabled(conn),
 			"last_result": last_result,
+			"active_stream_id": active_stream_id,
 		}
 	)
 
