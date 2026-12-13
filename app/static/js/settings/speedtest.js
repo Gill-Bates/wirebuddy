@@ -34,10 +34,13 @@
         result: null,
         status: null,
         progress: null,
+        liveRate: null,
         download: null,
         upload: null,
         rtt: null,
         server: null,
+        serverNet: null,
+        tls: null,
         date: null,
         inlineDate: null,
         retentionSlider: null,
@@ -77,10 +80,13 @@
         elements.result = document.getElementById('speedtest-result');
         elements.status = document.getElementById('speedtest-status');
         elements.progress = document.getElementById('speedtest-progress');
+        elements.liveRate = document.getElementById('speedtest-live-rate');
         elements.download = document.getElementById('speedtest-result-dl');
         elements.upload = document.getElementById('speedtest-result-ul');
         elements.rtt = document.getElementById('speedtest-result-rtt');
         elements.server = document.getElementById('speedtest-result-server');
+        elements.serverNet = document.getElementById('speedtest-result-server-net');
+        elements.tls = document.getElementById('speedtest-result-tls');
         elements.date = document.getElementById('speedtest-result-date');
         elements.inlineDate = document.getElementById('speedtest-result-date-inline');
         elements.retentionSlider = document.getElementById('speedtest-retention-slider');
@@ -168,6 +174,56 @@
         }
     }
 
+    const PHASE_STATUS = {
+        ping: 'Measuring latency…',
+        download: 'Measuring download…',
+        upload: 'Measuring upload…',
+    };
+
+    function formatServerNetwork(data) {
+        const city = typeof data.server_city === 'string' ? data.server_city.trim() : '';
+        const asn = Number(data.server_asn);
+        const org = typeof data.server_as_org === 'string' ? data.server_as_org.trim() : '';
+        const network = [Number.isInteger(asn) && asn > 0 ? `AS${asn}` : '', org].filter(Boolean).join(' ');
+        return [city, network].filter(Boolean).join(' · ');
+    }
+
+    function formatTlsDetails(data) {
+        const version = typeof data.tls_version === 'string' ? data.tls_version.trim() : '';
+        if (!version) return { text: '–', title: '' };
+        const cipher = typeof data.tls_cipher === 'string' ? data.tls_cipher.trim() : '';
+        return { text: version, title: cipher ? `${version} · ${cipher}` : version };
+    }
+
+    function clearLiveRate() {
+        const rateEl = elements.liveRate;
+        if (!rateEl) return;
+        rateEl.textContent = '';
+        rateEl.classList.add('d-none');
+    }
+
+    function updateSpeedtestProgress(data, statusEl, progressEl) {
+        const phase = String(data.phase || '');
+        const phaseStatus = PHASE_STATUS[phase];
+        if (phaseStatus && statusEl) {
+            statusEl.textContent = phaseStatus;
+        } else {
+            setSpeedtestStatusMessage(statusEl, data.message);
+        }
+        const progress = Number(data.progress);
+        if (progressEl && Number.isFinite(progress)) {
+            const percent = Math.max(0, Math.min(100, Math.round(progress * 100)));
+            progressEl.textContent = `${percent}%`;
+        }
+        const mbps = data.detail?.mbps;
+        if ((phase === 'download' || phase === 'upload') && typeof mbps === 'number' && Number.isFinite(mbps) && elements.liveRate) {
+            elements.liveRate.textContent = formatBandwidthMetric(mbps, 2);
+            elements.liveRate.classList.remove('d-none');
+        } else if (phase !== 'download' && phase !== 'upload') {
+            clearLiveRate();
+        }
+    }
+
     function reportSpeedtestError(message) {
         wbToast(`Speed test failed: ${message || 'Unknown error'}`, 'danger');
     }
@@ -222,6 +278,8 @@
             upload: ulEl,
             rtt: rttEl,
             server: serverEl,
+            serverNet: serverNetEl,
+            tls: tlsEl,
             date: dateEl,
             inlineDate: inlineDateEl,
         } = elements;
@@ -250,6 +308,17 @@
             }
             fragment.appendChild(label);
             serverEl.replaceChildren(fragment);
+        }
+        if (serverNetEl) {
+            const network = formatServerNetwork(data);
+            serverNetEl.textContent = network;
+            serverNetEl.title = network;
+            serverNetEl.classList.toggle('d-none', !network);
+        }
+        if (tlsEl) {
+            const tls = formatTlsDetails(data);
+            tlsEl.textContent = tls.text;
+            tlsEl.title = tls.title;
         }
 
         if (inlineDateEl) {
@@ -392,6 +461,7 @@
         if (result) result.classList.add('d-none');
         if (status) status.textContent = 'Initializing…';
         if (progress) progress.textContent = '0%';
+        clearLiveRate();
 
         try {
             await runSpeedtestWithSSE(status, progress);
@@ -456,13 +526,7 @@
 
             es.addEventListener('progress', (e) => {
                 try {
-                    const data = JSON.parse(e.data);
-                    setSpeedtestStatusMessage(statusEl, data.message);
-                    const progress = Number(data.progress);
-                    if (progressEl && Number.isFinite(progress)) {
-                        const percent = Math.max(0, Math.min(100, Math.round(progress * 100)));
-                        progressEl.textContent = `${percent}%`;
-                    }
+                    updateSpeedtestProgress(JSON.parse(e.data), statusEl, progressEl);
                 } catch (error) {
                     console.warn('Failed to parse progress event:', error);
                 }

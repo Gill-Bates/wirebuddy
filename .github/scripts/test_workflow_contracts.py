@@ -359,6 +359,15 @@ class ManualOverrideBuildContractTest(unittest.TestCase):
 		self.assertIn("dockerhub-before-override", job)
 		self.assertIn("prune-replaced-image.cjs", job)
 		self.assertIn("sparse-checkout: .github/scripts", job)
+
+	def test_release_requires_arch_cleanup_and_only_skips_unneeded_tag_pruning(self):
+		job = job_block("docker-build", "create-release")
+		self.assertIn("needs: [meta, create-manifest, promote, cleanup-arch-tags, cleanup-dockerhub-tags]", job)
+		self.assertIn("needs.cleanup-arch-tags.result == 'success'", job)
+		self.assertIn("needs.cleanup-dockerhub-tags.result == 'success'", job)
+		self.assertIn("needs.cleanup-dockerhub-tags.result == 'skipped'", job)
+		self.assertIn("needs.promote.outputs.is_newest != 'true'", job)
+		self.assertIn("needs.meta.outputs.override != 'true'", job)
 		meta = job_block("docker-build", "meta")
 		self.assertIn("snapshotDockerHub", meta)
 		self.assertIn("carryForwardDigests", meta)
@@ -369,7 +378,6 @@ class ManualOverrideBuildContractTest(unittest.TestCase):
 		self.assertRegex(meta, r"PREVIOUS_SNAPSHOT_RUN_ID\) \{\s+//[^\n]*\n\s+if \(!fs\.existsSync\(process\.env\.PREVIOUS_SNAPSHOT_PATH\)\) \{\s+throw new Error")
 		self.assertIn("actions: read", meta)
 		self.assertIn("needs.meta.outputs.override == 'true'", job_block("docker-build", "cleanup-dockerhub-tags"))
-		self.assertIn("sparse-checkout: .github/scripts", job)
 
 
 	def test_docs_rebuild_follows_every_publishing_release_run(self):

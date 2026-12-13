@@ -1243,6 +1243,11 @@ class SpeedtestSubmission(BaseModel):
 	upload_mbit: float | None = Field(None, ge=0, le=100000, description="Upload speed in Mbit/s")
 	rtt_ms: float | None = Field(None, ge=0, le=10000, description="Round-trip time in ms")
 	jitter_ms: float | None = Field(None, ge=0, le=10000, description="Jitter in ms")
+	server_city: str | None = Field(None, max_length=128, description="Server city (GeoIP)")
+	server_asn: int | None = Field(None, ge=1, le=4294967295, description="Server autonomous system number")
+	server_as_org: str | None = Field(None, max_length=256, description="Server AS organization")
+	tls_version: str | None = Field(None, max_length=32, description="TLS version of the measurement connection")
+	tls_cipher: str | None = Field(None, max_length=128, description="TLS cipher of the measurement connection")
 	reason: str | None = Field(None, max_length=512, description="Error reason if status=error")
 
 
@@ -1288,6 +1293,10 @@ def submit_node_speedtest(
 		result["jitter_ms"] = round(body.jitter_ms, 2)
 	if body.server:
 		result["server"] = body.server
+	for key in ("server_city", "server_asn", "server_as_org", "tls_version", "tls_cipher"):
+		value = getattr(body, key)
+		if value is not None:
+			result[key] = value
 
 	# Resolve country_code: prefer submitted value, otherwise use a hostname ccTLD hint.
 	# Needed: nodes load no GeoIP data and older nodes send no code at all.

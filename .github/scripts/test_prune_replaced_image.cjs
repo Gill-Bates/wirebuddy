@@ -86,15 +86,17 @@ test('only the newest snapshot from this release workflow and a trusted source i
     { expired: false, created_at: '2026-01-07T00:00:00Z', workflow_run: { id: 7 } },
     { expired: false, created_at: '2026-01-08T00:00:00Z', workflow_run: { id: 8 } },
     { expired: false, created_at: '2026-01-09T00:00:00Z', workflow_run: { id: 9 } },
+    { expired: false, created_at: '2026-01-10T00:00:00Z', workflow_run: { id: 10 } },
   ];
   const runs = {
-    99: { workflow_id: 10, repository: { id: 20 }, event: 'push', head_branch: 'v2.0.2' },
-    1: { workflow_id: 10, repository: { id: 20 }, event: 'push', head_branch: 'v2.0.1' },
-    3: { workflow_id: 10, repository: { id: 20 }, event: 'workflow_dispatch', head_branch: 'main' },
-    6: { workflow_id: 11, repository: { id: 20 }, event: 'push', head_branch: 'v2.0.3' },
-    7: { workflow_id: 10, repository: { id: 21 }, event: 'push', head_branch: 'v2.0.4' },
-    8: { workflow_id: 10, repository: { id: 20 }, event: 'push', head_branch: 'feature/test' },
-    9: { workflow_id: 10, repository: { id: 20 }, event: 'workflow_dispatch', head_branch: 'feature/test' },
+    99: { workflow_id: 10, repository: { id: 20 }, head_repository: { id: 20 }, event: 'push', head_branch: 'v2.0.2' },
+    1: { workflow_id: 10, repository: { id: 20 }, head_repository: { id: 20 }, event: 'push', head_branch: 'v2.0.1' },
+    3: { workflow_id: 10, repository: { id: 20 }, head_repository: { id: 20 }, event: 'workflow_dispatch', head_branch: 'main' },
+    6: { workflow_id: 11, repository: { id: 20 }, head_repository: { id: 20 }, event: 'push', head_branch: 'v2.0.3' },
+    7: { workflow_id: 10, repository: { id: 21 }, head_repository: { id: 21 }, event: 'push', head_branch: 'v2.0.4' },
+    8: { workflow_id: 10, repository: { id: 20 }, head_repository: { id: 20 }, event: 'push', head_branch: 'feature/test' },
+    9: { workflow_id: 10, repository: { id: 20 }, head_repository: { id: 20 }, event: 'workflow_dispatch', head_branch: 'feature/test' },
+    10: { workflow_id: 10, repository: { id: 20 }, head_repository: { id: 21 }, event: 'push', head_branch: 'v2.0.5' },
   };
   const github = { paginate: async (_method, params) => { assert.equal(params.name, 'n'); return artifacts; }, rest: { actions: {
     listArtifactsForRepo: async () => ({ data: {} }),
@@ -106,7 +108,7 @@ test('only the newest snapshot from this release workflow and a trusted source i
 });
 
 test('snapshot discovery fails closed on malformed metadata and GitHub API errors', async () => {
-  const current = { workflow_id: 10, repository: { id: 20 }, event: 'workflow_dispatch', head_branch: 'main' };
+  const current = { workflow_id: 10, repository: { id: 20 }, head_repository: { id: 20 }, event: 'workflow_dispatch', head_branch: 'main' };
   const github = { paginate: async () => [{ expired: false, created_at: 'bad-date', workflow_run: { id: 1 } }], rest: { actions: {
     listArtifactsForRepo: async () => ({ data: {} }),
     getWorkflowRun: async () => ({ data: current }),
@@ -115,7 +117,7 @@ test('snapshot discovery fails closed on malformed metadata and GitHub API error
   github.paginate = async () => { throw new Error('GitHub API unavailable'); };
   await assert.rejects(findPreviousSnapshotRunId({ github, owner: 'o', repo: 'r', name: 'n', currentRunId: 99 }), /GitHub API unavailable/);
   github.paginate = async () => [];
-  github.rest.actions.getWorkflowRun = async () => ({ data: { workflow_id: 10, repository: { id: 20 }, event: 'push', head_branch: 'feature/test' } });
+  github.rest.actions.getWorkflowRun = async () => ({ data: { workflow_id: 10, repository: { id: 20 }, head_repository: { id: 20 }, event: 'push', head_branch: 'feature/test' } });
   await assert.rejects(findPreviousSnapshotRunId({ github, owner: 'o', repo: 'r', name: 'n', currentRunId: 99 }), /not a trusted release source/);
   github.rest.actions.getWorkflowRun = async ({ run_id }) => {
     if (run_id === 99) return { data: current };
@@ -123,4 +125,7 @@ test('snapshot discovery fails closed on malformed metadata and GitHub API error
   };
   github.paginate = async () => [{ expired: false, created_at: '2026-01-01T00:00:00Z', workflow_run: { id: 1 } }];
   await assert.rejects(findPreviousSnapshotRunId({ github, owner: 'o', repo: 'r', name: 'n', currentRunId: 99 }), /Workflow run lookup unavailable/);
+  github.paginate = async () => [];
+  github.rest.actions.getWorkflowRun = async () => ({ data: { ...current, head_repository: { id: 21 } } });
+  await assert.rejects(findPreviousSnapshotRunId({ github, owner: 'o', repo: 'r', name: 'n', currentRunId: 99 }), /metadata is incomplete/);
 });

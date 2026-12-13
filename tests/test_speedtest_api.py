@@ -64,6 +64,18 @@ def test_successful_manual_run_starts_cooldown(monkeypatch, tmp_path):
 	assert follow_up_status == 429
 
 
+def test_result_event_carries_server_network_and_tls(monkeypatch, tmp_path):
+	extra = {
+		"server_city": "Frankfurt am Main",
+		"server_asn": 62240,
+		"server_as_org": "Clouvider Limited",
+		"tls_version": "TLS 1.3",
+		"tls_cipher": "TLS_AES_128_GCM_SHA256",
+	}
+	session, _ = _run_manual(monkeypatch, tmp_path, {**_OK_RESULT, **extra})
+	assert {key: session.result_payload[key] for key in extra} == extra
+
+
 def test_failed_manual_run_leaves_no_cooldown(monkeypatch, tmp_path):
 	session, follow_up_status = _run_manual(monkeypatch, tmp_path, {"status": "error", "reason": "librespeed-cli not found"})
 	assert session.result_payload is not None

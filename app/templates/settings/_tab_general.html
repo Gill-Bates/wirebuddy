@@ -141,6 +141,11 @@
                                 <div class="col-6 col-lg">
                                     <div class="text-muted small">Server</div>
                                     <div class="fw-semibold speedtest-result-server" id="speedtest-result-server" title="">&ndash;</div>
+                                    <div class="text-muted small text-truncate d-none" id="speedtest-result-server-net"></div>
+                                </div>
+                                <div class="col-6 col-lg-auto">
+                                    <div class="text-muted small">TLS</div>
+                                    <div class="fw-semibold" id="speedtest-result-tls">&ndash;</div>
                                 </div>
                                 <div class="col-12 col-lg-auto">
                                     <div class="text-muted small d-flex align-items-center gap-1 flex-wrap">
@@ -160,6 +165,7 @@
                                 </div>
                                 <span id="speedtest-status" class="text-muted" aria-live="polite" aria-atomic="true">Initializing&hellip;</span>
                                 <span id="speedtest-progress" class="ms-2 badge bg-primary" aria-live="polite" aria-atomic="true">0%</span>
+                                <span id="speedtest-live-rate" class="badge text-bg-secondary d-none"></span>
                             </div>
                         </div>
                     </div>

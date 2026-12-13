@@ -961,11 +961,10 @@ jobs:
 
   create-release:
     name: Create GitHub Release
-    needs: [meta, create-manifest, promote, cleanup-dockerhub-tags]
+    needs: [meta, create-manifest, promote, cleanup-arch-tags, cleanup-dockerhub-tags]
     # A promoted index is what a release documents. The pruning job is skipped
-    # for an older re-run (see is_newest), and a skipped result must not
-    # suppress the release for a version that really was republished - only an
-    # outright pruning failure should.
+    # for an older re-run (see is_newest). Both cleanup jobs must succeed unless
+    # Docker Hub pruning is not required for this version.
     #
     # !cancelled() is what makes that work: without a status function in this
     # expression GitHub adds an implicit success() over every entry in needs,
@@ -974,7 +973,15 @@ jobs:
     if: >-
       !cancelled() &&
       needs.promote.result == 'success' &&
-      needs.cleanup-dockerhub-tags.result != 'failure' &&
+      needs.cleanup-arch-tags.result == 'success' &&
+      (
+        needs.cleanup-dockerhub-tags.result == 'success' ||
+        (
+          needs.cleanup-dockerhub-tags.result == 'skipped' &&
+          needs.promote.outputs.is_newest != 'true' &&
+          needs.meta.outputs.override != 'true'
+        )
+      ) &&
       needs.meta.outputs.mode == 'release'
     runs-on: ubuntu-26.04
     timeout-minutes: 10

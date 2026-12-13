@@ -143,12 +143,13 @@ async function findPreviousSnapshotRunId({ github, owner, repo, name, currentRun
     if (
       !Number.isSafeInteger(previous.workflow_id) ||
       !Number.isSafeInteger(previous.repository?.id) ||
-      previous.head_repository?.id !== previous.repository.id
+      !Number.isSafeInteger(previous.head_repository?.id)
     ) {
       throw new Error(`Snapshot workflow run ${runId} metadata is incomplete`);
     }
     if (
       previous.repository.id === current.repository.id &&
+      previous.head_repository.id === previous.repository.id &&
       previous.workflow_id === current.workflow_id &&
       trustedSnapshotRun(previous)
     ) {
