@@ -1,5 +1,13 @@
 ## [2.0.2] - 2027-xx-xx
-- ``New`` The Docker image ships the newest stable upstream `librespeed-cli` (Go client) for amd64 and arm64 instead of the Debian package, and the About page shows its version.
+- ``New`` The Docker image ships the newest stable upstream `librespeed-cli` (Go client) for amd64 and arm64 instead of the Debian package.
+- ``New`` Speed tests show real progress instead of an estimate (best-effort): a latency phase, and the current download and upload rate while each phase runs.
+- ``New`` Speed test results show the server's city and network operator (ASN) and the TLS version of the measurement; results from remote nodes carry the TLS details too.
+- ``Fix`` Speed test servers with both IPv4 and IPv6 addresses show the correct country flag; a server in Frankfurt no longer shows a UK flag.
+- ``Fix`` Under Docker Compose the GUI port set in Settings is used again; `WIREBUDDY_PORT` in `.env` still overrides it. If you changed the port in Settings earlier, WireBuddy listens on that port after the update.
+- ``Fix`` The container health check works when WireBuddy listens on an IPv6 address such as `::1`, and ignores proxy variables of the environment.
+- ``Fix`` Let's Encrypt certificate and key are replaced together after both are validated, so a failed renewal keeps the previous working pair.
+- ``Fix`` Speed tests that stay running on the Nodes page are tracked per signed-in user and browser tab, so another account no longer sees them.
+- ``Security`` Pending Let's Encrypt HTTP challenges are accepted only with a valid token format and a bounded expiry; malformed entries are ignored.
 
 
 <details markdown="1">
