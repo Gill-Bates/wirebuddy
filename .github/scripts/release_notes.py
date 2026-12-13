@@ -82,8 +82,6 @@ def compose_release_notes(
 	if section is None:
 		log("warning", f"No matching CHANGELOG section for {version}; the release notes carry a hint instead.")
 	lines = [
-		f"## WireBuddy {version}",
-		"",
 		"### Available Tags",
 		*tags,
 		"",

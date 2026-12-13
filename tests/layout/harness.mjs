@@ -290,6 +290,11 @@ const WEBKIT_CSP_CONSOLE = /^Refused to apply a stylesheet because its hash, its
 const WEBKIT_ABORTED_REQUEST = /127\.0\.0\.1:\d+\/(api\/\S+|health|ui\/events\S*) due to access control checks\.?$/;
 const WEBKIT_RECONNECT_LINE = /^Network stats error: ApiError: Trying to reconnect/;
 
+// A request still in flight when the test navigates away is cancelled by the browser, which is not an
+// app error. Only that case is tolerated: the abort text of the engine and a main-frame navigation
+// that started after the request. Any other failure, or an abort without such a navigation, counts.
+const NAVIGATION_ABORT = /^(net::ERR_ABORTED|NS_BINDING_ABORTED|cancelled|Load request cancelled)$/;
+
 // Records page errors, console errors, failed same-origin requests, 429/5xx responses and CSP
 // violations into `sink`. Call the returned function before asserting; it appends the violations the
 // page saw and returns the sink.
@@ -316,8 +321,18 @@ export async function collectPageErrors(page, sink, pageId, origin, browserName 
         if (browserName === "webkit" && WEBKIT_CSP_CONSOLE.test(text)) webkitStyleConsole.push(text);
         else if (!isExpected(pageId, text)) sink.push(`console.error: ${text}`);
     });
+    let navigations = 0;
+    const navigationsAtStart = new WeakMap();
+    page.on("request", (request) => {
+        navigationsAtStart.set(request, navigations);
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigations += 1;
+    });
     page.on("requestfailed", (request) => {
-        if (request.url().startsWith(origin)) sink.push(`requestfailed: ${request.method()} ${request.url()} ${request.failure()?.errorText ?? ""}`);
+        if (!request.url().startsWith(origin)) return;
+        const errorText = request.failure()?.errorText ?? "";
+        const navigatedAway = navigations > (navigationsAtStart.get(request) ?? navigations);
+        if (NAVIGATION_ABORT.test(errorText) && navigatedAway && !request.isNavigationRequest()) return;
+        sink.push(`requestfailed: ${request.method()} ${request.url()} ${errorText}`);
     });
     page.on("response", (response) => {
         const status = response.status();

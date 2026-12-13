@@ -17,6 +17,27 @@ test("layout audit detects injected defects @audit-self-test @mobile", async ({ 
     expect(control, "the audit must stay silent on a clean page").toEqual([]);
 });
 
+// The error collector tolerates only a request that a later navigation cancelled.
+test("error collector reports aborted and failed requests unless a navigation cancelled them @audit-self-test @mobile", async ({ app, openContext, browserName }) => {
+    const context = await openContext({}, { admin: false });
+    const page = await context.newPage();
+    const errors = [];
+    const readErrors = await collectPageErrors(page, errors, "login", app.url, browserName);
+    await page.route("**/__wb-selftest/*", (route) => route.abort(route.request().url().endsWith("/aborted") ? "aborted" : "failed"));
+    await page.goto(`${app.url}/login`);
+    await page.evaluate(() => Promise.allSettled([fetch("/__wb-selftest/aborted"), fetch("/__wb-selftest/failed")]));
+    await page.route("**/__wb-selftest/hold", () => {});
+    await page.evaluate(() => {
+        fetch("/__wb-selftest/hold").catch(() => {});
+    });
+    await page.waitForRequest("**/__wb-selftest/hold");
+    await page.goto(`${app.url}/login`);
+    const reported = (await readErrors()).filter((entry) => entry.includes("/__wb-selftest/"));
+    expect(reported.some((entry) => entry.includes("/__wb-selftest/aborted")), "an abort without navigation is reported").toBe(true);
+    expect(reported.some((entry) => entry.includes("/__wb-selftest/failed")), "a failed request is reported").toBe(true);
+    expect(reported.some((entry) => entry.includes("/__wb-selftest/hold")), "a request cancelled by navigation is tolerated").toBe(false);
+});
+
 for (const viewport of viewportsFor(profile)) {
     for (const theme of themesFor(profile, viewport)) {
         for (const pageSpec of pagesFor()) {
