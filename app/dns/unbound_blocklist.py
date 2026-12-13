@@ -23,9 +23,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 try:
-	import httpx
+	import httpx2
 except ImportError:
-	httpx = None  # type: ignore[assignment]  # optional import, callers check for None
+	httpx2 = None  # type: ignore[assignment]  # optional import, callers check for None
 
 try:
 	import idna
@@ -261,7 +261,7 @@ def _extract_domains_from_hosts_line(line: str) -> list[str]:
 
 
 async def _download_hosts_domains(
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	url: str,
 	existing_domains: AbstractSet[str],
 ) -> _DownloadResult:
@@ -336,7 +336,7 @@ async def _download_hosts_domains(
 	return _DownloadResult(line_count=line_count, domains=parsed_domains)
 
 
-async def _iter_response_lines(resp: httpx.Response):
+async def _iter_response_lines(resp: httpx2.Response):
 	"""Yield decoded lines with a per-line cap and an overall streaming deadline."""
 	deadline = time.monotonic() + _BLOCKLIST_DOWNLOAD_DEADLINE
 	buffer = bytearray()
@@ -373,7 +373,7 @@ async def _iter_response_lines(resp: httpx.Response):
 def _is_safe_url(url: str) -> bool:
 	"""Validate URL and reject SSRF targets (private IPs, localhost, etc.).
 
-	Note: This check is subject to DNS rebinding (TOCTOU) since httpx resolves
+	Note: This check is subject to DNS rebinding (TOCTOU) since httpx2 resolves
 	the hostname again. Mitigated by only allowing URLs from BLOCKLIST_REGISTRY.
 	"""
 	parsed = urllib.parse.urlparse(url)
@@ -431,11 +431,11 @@ def _parse_custom_rules(custom_rules_text: str) -> list[ParsedRule]:
 
 
 async def _open_safe_stream(
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	url: str,
 	*,
 	max_redirects: int = _MAX_REDIRECTS,
-) -> httpx.Response:
+) -> httpx2.Response:
 	"""Open a streaming GET and validate every redirect hop against SSRF rules."""
 	current_url = url
 
@@ -512,8 +512,8 @@ async def update_blocklists(
 	Returns:
 		(count_of_blocked_domains, status_message)
 	"""
-	if httpx is None:
-		raise RuntimeError("httpx required for blocklist updates: pip install httpx")
+	if httpx2 is None:
+		raise RuntimeError("httpx2 required for blocklist updates: pip install httpx2")
 
 	# Only use default if urls is None (not provided).
 	# An empty list [] means user explicitly disabled all blocklists.
@@ -597,7 +597,7 @@ async def update_blocklists(
 	loaded_any = False
 	failed_sources: list[str] = []
 
-	async with httpx.AsyncClient(
+	async with httpx2.AsyncClient(
 		timeout=30,
 		follow_redirects=False,
 		verify=True,

@@ -292,7 +292,7 @@ const WEBKIT_RECONNECT_LINE = /^Network stats error: ApiError: Trying to reconne
 
 // A request still in flight when the test navigates away is cancelled by the browser, which is not an
 // app error. Only that case is tolerated: the abort text of the engine and a main-frame navigation
-// that started after the request or, in WebKit only, within NAVIGATION_GRACE_MS after the abort.
+// that started after the request, is still loading, or (WebKit only) arrives within NAVIGATION_GRACE_MS.
 // Any other failure, or an abort without such a navigation, counts.
 export const NAVIGATION_GRACE_MS = 300;
 const NAVIGATION_ABORT = /^(net::ERR_ABORTED|NS_BINDING_ABORTED|cancelled|Load request cancelled)$/;
@@ -330,6 +330,9 @@ export async function collectPageErrors(page, sink, pageId, origin, browserName 
     let navigations = 0;
     const navigationTimes = [];
     const navigationsAtStart = new WeakMap();
+    // Main-frame navigation requests that have not finished yet: the old document's requests are
+    // cancelled when such a navigation commits, also those the old page started after it began.
+    const navigationsInFlight = new Set();
     // Only WebKit reports the abort before the navigation request that caused it, so there an abort is
     // held back for a short grace period and dropped if a main-frame navigation request arrives in it.
     const pendingAborts = new Set();
@@ -338,6 +341,7 @@ export async function collectPageErrors(page, sink, pageId, origin, browserName 
         navigationsAtStart.set(request, navigations);
         if (!request.isNavigationRequest() || request.frame() !== page.mainFrame()) return;
         navigations += 1;
+        navigationsInFlight.add(request);
         navigationTimes.push(Date.now());
         for (const pending of pendingAborts) {
             clearTimeout(pending.timer);
@@ -345,11 +349,14 @@ export async function collectPageErrors(page, sink, pageId, origin, browserName 
             excusedAborts += 1;
         }
     });
+    page.on("requestfinished", (request) => navigationsInFlight.delete(request));
     page.on("requestfailed", (request) => {
+        const navigationActive = navigationsInFlight.size > 0;
+        navigationsInFlight.delete(request);
         if (!request.url().startsWith(origin)) return;
         const errorText = request.failure()?.errorText ?? "";
         if (!NAVIGATION_ABORT.test(errorText) || request.isNavigationRequest()) return reportFailure(request, errorText);
-        if (navigations > (navigationsAtStart.get(request) ?? navigations)) return void (excusedAborts += 1);
+        if (navigationActive || navigations > (navigationsAtStart.get(request) ?? navigations)) return void (excusedAborts += 1);
         if (browserName !== "webkit") return reportFailure(request, errorText);
         const pending = { request, errorText };
         pending.timer = setTimeout(() => {

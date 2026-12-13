@@ -170,10 +170,10 @@ def check_for_updates(force: bool = False) -> UpdateInfo:
 			_UPDATE_CHECK_TIME = time.monotonic()
 		return result
 
-	import httpx
+	import httpx2
 
 	try:
-		with httpx.Client(timeout=httpx.Timeout(_TIMEOUT)) as client:
+		with httpx2.Client(timeout=httpx2.Timeout(_TIMEOUT)) as client:
 			response = client.get(
 				GITHUB_API_URL,
 				headers={
@@ -198,13 +198,13 @@ def check_for_updates(force: bool = False) -> UpdateInfo:
 		else:
 			_log.debug("No update available (current: %s, latest: %s)", current_version, latest_tag)
 
-	except httpx.HTTPStatusError as e:
+	except httpx2.HTTPStatusError as e:
 		result["error"] = f"GitHub API error: {e.response.status_code}"
 		_log.warning("Update check failed: %s", e)
-	except httpx.TimeoutException:
+	except httpx2.TimeoutException:
 		result["error"] = "Connection timeout"
 		_log.debug("Update check timed out after %.1fs", _TIMEOUT)
-	except httpx.RequestError as e:
+	except httpx2.RequestError as e:
 		result["error"] = f"Network error: {e}"
 		_log.debug("Update check failed (network error): %s", e)
 	except json.JSONDecodeError as e:

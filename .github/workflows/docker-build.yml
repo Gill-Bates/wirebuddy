@@ -261,6 +261,7 @@ jobs:
               owner: context.repo.owner,
               repo: context.repo.repo,
               name: 'dockerhub-before-override',
+              currentRunId: context.runId,
             });
             core.info(runId ? `Carrying forward the snapshot of run ${runId}.` : 'No earlier snapshot to carry forward.');
             core.setOutput('run_id', runId ? String(runId) : '');

@@ -232,7 +232,7 @@ def _is_valid_hostname_or_ip(value: str) -> bool:
 # Key packages to display in about page
 _KEY_PACKAGES = [
 	"fastapi",
-	"httpx",
+	"httpx2",
 	"jinja2",
 	"markdown",
 	"Pillow",

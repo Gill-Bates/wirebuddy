@@ -45,6 +45,6 @@ Integrated Unbound DNS ad-blocker: Unbound configuration and process supervision
 - `app/db` (settings, tsdb), `app/utils` (binaries, config, network, subprocess); consumed by `app/api/dns.py`.
 
 ### External
-- Unbound, httpx for downloads, stdlib asyncio.
+- Unbound, httpx2 for downloads, stdlib asyncio.
 
 <!-- MANUAL: Any manually added notes below this line are preserved on regeneration -->

@@ -27,7 +27,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path as PathLib
 from urllib.parse import urlsplit
 
-import httpx
+import httpx2
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
@@ -210,7 +210,7 @@ def _sha256(data: bytes) -> bytes:
 	return hashlib.sha256(data).digest()
 
 
-def _parse_acme_error(resp: httpx.Response) -> str:
+def _parse_acme_error(resp: httpx2.Response) -> str:
 	"""Parse ACME error response to extract detailed message."""
 	try:
 		error = resp.json()
@@ -235,7 +235,7 @@ def _clamp_retry_after(seconds: float) -> float:
 	return max(0.0, min(seconds, _MAX_RETRY_AFTER_SECONDS))
 
 
-def _parse_retry_after(resp: httpx.Response, fallback_delay: float) -> float:
+def _parse_retry_after(resp: httpx2.Response, fallback_delay: float) -> float:
 	"""Parse Retry-After header as seconds, falling back to the provided delay.
 
 	The result is clamped to _MAX_RETRY_AFTER_SECONDS: the value is server
@@ -328,7 +328,7 @@ class ACMEClient:
 		self.nonce: str | None = None
 		self.account_key: ec.EllipticCurvePrivateKey | None = None
 		self.account_url: str | None = None
-		self.http_client: httpx.AsyncClient | None = None
+		self.http_client: httpx2.AsyncClient | None = None
 		self._cached_thumbprint: str | None = None
 
 		# Paths
@@ -339,8 +339,8 @@ class ACMEClient:
 		self.account_thumbprint_path = certs_dir / f"account_thumbprint{suffix}.txt"
 
 	async def __aenter__(self):
-		limits = httpx.Limits(max_connections=20, max_keepalive_connections=10)
-		self.http_client = httpx.AsyncClient(timeout=30.0, limits=limits)
+		limits = httpx2.Limits(max_connections=20, max_keepalive_connections=10)
+		self.http_client = httpx2.AsyncClient(timeout=30.0, limits=limits)
 		return self
 
 	async def __aexit__(self, *args):
@@ -465,7 +465,7 @@ class ACMEClient:
 		# ES256 signature is r || s, each 32 bytes
 		return r.to_bytes(32, "big") + s.to_bytes(32, "big")
 
-	async def _signed_request(self, url: str, payload: dict | None) -> httpx.Response:
+	async def _signed_request(self, url: str, payload: dict | None) -> httpx2.Response:
 		"""Make a signed JWS request to ACME server."""
 		if not self.http_client:
 			raise RuntimeError("HTTP client not initialized")

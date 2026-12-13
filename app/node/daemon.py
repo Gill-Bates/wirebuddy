@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-import httpx
+import httpx2
 from gillbates_shutdown_handler import install_loop_handlers
 
 from ..utils.async_utils import cancel_tasks as _cancel_tasks
@@ -144,7 +144,7 @@ def _build_request_headers(api_secret: str, cert_fingerprint: str) -> dict[str, 
 	}
 
 
-def _extract_error_detail(response: httpx.Response) -> str:
+def _extract_error_detail(response: httpx2.Response) -> str:
 	"""Extract error detail from HTTP response for logging.
 
 	Safely handles both complete and streaming responses.
@@ -336,7 +336,7 @@ def _create_ssl_context(ca_file: str | None = None) -> tuple[ssl.SSLContext, str
 	"""Create a fresh SSLContext with TLS 1.2 minimum.
 
 	Creates a new context instance to avoid sharing contexts between
-	httpx clients (contexts may have internal state).
+	httpx2 clients (contexts may have internal state).
 	"""
 	# Create SSL context with TLS 1.2 minimum (prevents downgrade attacks)
 	ssl_ctx = ssl.create_default_context()
@@ -424,7 +424,7 @@ def _write_last_speedtest_run(ts: float) -> None:
 
 
 async def _send_speedtest_progress(
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	master_url: str,
 	api_secret: str,
 	cert_fingerprint: str,
@@ -448,7 +448,7 @@ async def _send_speedtest_progress(
 
 
 async def _ack_node_command(
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	master_url: str,
 	api_secret: str,
 	cert_fingerprint: str,
@@ -488,7 +488,7 @@ def _extract_command_id(data: str) -> int | None:
 
 
 async def _run_node_speedtest(
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	master_url: str,
 	api_secret: str,
 	cert_fingerprint: str,
@@ -584,13 +584,13 @@ async def _run_node_speedtest(
 			result.get("upload_mbit", 0),
 		)
 		return True
-	except httpx.HTTPError as exc:
+	except httpx2.HTTPError as exc:
 		_log.warning("NODE_SPEEDTEST failed to submit to master: %s", exc)
 		return False
 
 
 async def _speedtest_scheduler(
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	master_url: str,
 	api_secret: str,
 	cert_fingerprint: str,
@@ -653,7 +653,7 @@ async def _speedtest_scheduler(
 
 async def _ack_pending_command_ids(
 	command_ids: deque[int],
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	master_url: str,
 	api_secret: str,
 	cert_fingerprint: str,
@@ -667,7 +667,7 @@ async def _ack_pending_command_ids(
 
 
 async def _speedtest_on_demand_handler(
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	master_url: str,
 	api_secret: str,
 	cert_fingerprint: str,
@@ -727,7 +727,7 @@ class EnrollResult:
 	fatal: bool = False  # Permanent error — do not retry
 
 
-async def _read_limited_response(response: httpx.Response, limit: int) -> bytes:
+async def _read_limited_response(response: httpx2.Response, limit: int) -> bytes:
 	"""Read a streamed HTTP response while enforcing a hard byte limit."""
 	content_length = response.headers.get("content-length")
 	if content_length is not None:
@@ -888,7 +888,7 @@ async def main() -> None:
 
 	remove_enrollment_state = False
 	try:
-		async with httpx.AsyncClient(
+		async with httpx2.AsyncClient(
 			timeout=30.0,
 			verify=tls_verify,
 		) as client:
@@ -976,7 +976,7 @@ async def main() -> None:
 									cert_fingerprint,
 								)
 								break
-							except httpx.HTTPStatusError as exc:
+							except httpx2.HTTPStatusError as exc:
 								if attempt == 0 and exc.response.status_code == 401 and session_secret:
 									_log.info("Session secret not ready yet; retrying config pull once")
 									await asyncio.sleep(SESSION_PROPAGATION_DELAY)
@@ -1136,7 +1136,7 @@ async def main() -> None:
 						)
 						_log.debug("Sync loop: heartbeat OK")
 						consecutive_401_failures = 0  # Reset on success
-					except httpx.HTTPStatusError as exc:
+					except httpx2.HTTPStatusError as exc:
 						detail = _extract_error_detail(exc.response)
 						_log.warning("Heartbeat failed: HTTP %d (detail: %s)", exc.response.status_code, detail)
 						heartbeat_failed = True
@@ -1155,7 +1155,7 @@ async def main() -> None:
 								shutdown_event.set()
 						else:
 							consecutive_401_failures = 0  # Reset on non-auth errors
-					except httpx.HTTPError as exc:
+					except httpx2.HTTPError as exc:
 						_log.warning("Heartbeat failed: %s", exc)
 						heartbeat_failed = True
 					except Exception as exc:
@@ -1194,11 +1194,11 @@ async def main() -> None:
 								cert_fingerprint,
 							)
 
-					except httpx.HTTPStatusError as exc:
+					except httpx2.HTTPStatusError as exc:
 						detail = _extract_error_detail(exc.response)
 						_log.warning("Config sync error: HTTP %d (detail: %s)", exc.response.status_code, detail)
 						config_failed = True
-					except httpx.HTTPError as exc:
+					except httpx2.HTTPError as exc:
 						_log.warning("Config sync error: %s", exc)
 						config_failed = True
 					except Exception as exc:
@@ -1269,7 +1269,7 @@ async def main() -> None:
 
 
 async def _enroll(
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	master_url: str,
 	enrollment_token: str,
 	cert_pem: bytes,
@@ -1306,7 +1306,7 @@ async def _enroll(
 		if session_secret:
 			_log.info("Received session secret from master (enrollment token is now invalidated)")
 		return EnrollResult(success=True, config=config or None, config_version=version, session_secret=session_secret)
-	except httpx.HTTPStatusError as exc:
+	except httpx2.HTTPStatusError as exc:
 		status_code = exc.response.status_code
 		detail = _extract_error_detail(exc.response)
 		# 401 = invalid/expired token, 404 = node deleted on master — both permanent
@@ -1319,10 +1319,10 @@ async def _enroll(
 			return EnrollResult(success=False, config=None, config_version=None, session_secret=None, fatal=True)
 		_log.error("Enrollment HTTP error %d: %s", status_code, detail or exc.response.text[:200])
 		return EnrollResult(success=False, config=None, config_version=None, session_secret=None)
-	except (httpx.ConnectTimeout, httpx.ReadTimeout, httpx.WriteTimeout) as exc:
+	except (httpx2.ConnectTimeout, httpx2.ReadTimeout, httpx2.WriteTimeout) as exc:
 		_log.error("Enrollment timeout: %s", type(exc).__name__)
 		return EnrollResult(success=False, config=None, config_version=None, session_secret=None)
-	except httpx.ConnectError:
+	except httpx2.ConnectError:
 		_log.error("Enrollment connection failed: master unreachable")
 		return EnrollResult(success=False, config=None, config_version=None, session_secret=None)
 	except Exception as exc:
@@ -1331,7 +1331,7 @@ async def _enroll(
 
 
 async def _push_heartbeat(
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	master_url: str,
 	api_secret: str,
 	cert_fingerprint: str,
@@ -1397,10 +1397,10 @@ async def _push_heartbeat(
 		_log.warning("Failed to process heartbeat ACK: %s", exc)
 
 
-async def _aiter_bounded_lines(response: httpx.Response, max_line_size: int):
+async def _aiter_bounded_lines(response: httpx2.Response, max_line_size: int):
 	"""Yield decoded text lines from a streaming response with a bounded buffer.
 
-	httpx's aiter_lines() buffers a full line in memory before yielding it,
+	httpx2's aiter_lines() buffers a full line in memory before yielding it,
 	so a line with no newline could grow unboundedly before any size check
 	runs. This reads raw bytes instead and enforces max_line_size on the
 	in-progress buffer as data arrives. Lines end with CRLF, LF or CR, as
@@ -1481,10 +1481,10 @@ async def _sse_listener(
 	try:
 		# Create fresh SSL context for this client (avoid sharing state)
 		sse_tls_context, _ = _create_ssl_context(master_ca_file)
-		sse_timeout = httpx.Timeout(connect=10.0, read=None, write=10.0, pool=10.0)
+		sse_timeout = httpx2.Timeout(connect=10.0, read=None, write=10.0, pool=10.0)
 
 		# Create client outside loop to reuse connections and avoid TLS overhead
-		async with httpx.AsyncClient(
+		async with httpx2.AsyncClient(
 			timeout=sse_timeout,
 			verify=sse_tls_context,  # Use fresh context
 		) as sse_client:
@@ -1498,7 +1498,7 @@ async def _sse_listener(
 					) as response:
 						if response.status_code != 200:
 							_log.warning("SSE connection failed: HTTP %d", response.status_code)
-							raise httpx.HTTPStatusError(
+							raise httpx2.HTTPStatusError(
 								f"SSE failed with {response.status_code}",
 								request=response.request,
 								response=response,
@@ -1577,7 +1577,7 @@ async def _sse_listener(
 							if sse_connected_event is not None:
 								sse_connected_event.clear()
 
-				except httpx.HTTPStatusError as exc:
+				except httpx2.HTTPStatusError as exc:
 					# Signal SSE disconnected so sync loop switches to fast polling
 					if sse_connected_event is not None:
 						sse_connected_event.clear()
@@ -1598,11 +1598,11 @@ async def _sse_listener(
 						detail_msg = f" - {detail}" if detail else ""
 						_log.warning("SSE HTTP error: %d%s", exc.response.status_code, detail_msg)
 				except (
-					httpx.ConnectError,
-					httpx.ReadError,
-					httpx.ReadTimeout,
-					httpx.WriteTimeout,
-					httpx.RemoteProtocolError,
+					httpx2.ConnectError,
+					httpx2.ReadError,
+					httpx2.ReadTimeout,
+					httpx2.WriteTimeout,
+					httpx2.RemoteProtocolError,
 				) as exc:
 					_log.warning("SSE connection error: %s", exc)
 					# Signal SSE disconnected so sync loop switches to fast polling
@@ -1632,7 +1632,7 @@ async def _sse_listener(
 
 
 async def _pull_config(
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	master_url: str,
 	current_version: str | None,
 	api_secret: str,

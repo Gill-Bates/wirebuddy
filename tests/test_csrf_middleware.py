@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-import httpx
+import httpx2
 import pytest
 from fastapi import FastAPI, Request
 
@@ -40,10 +40,10 @@ def _build_app(monkeypatch: pytest.MonkeyPatch, *, public_origin: str | None = N
 	return app
 
 
-def _send(app: FastAPI, method: str, path: str, *, cookies=None, headers=None, content=None) -> httpx.Response:
+def _send(app: FastAPI, method: str, path: str, *, cookies=None, headers=None, content=None) -> httpx2.Response:
 	async def run():
-		transport = httpx.ASGITransport(app=app)
-		async with httpx.AsyncClient(transport=transport, base_url=BASE, cookies=cookies or {}) as client:
+		transport = httpx2.ASGITransport(app=app)
+		async with httpx2.AsyncClient(transport=transport, base_url=BASE, cookies=cookies or {}) as client:
 			return await client.request(method, path, headers=headers or {}, content=content)
 
 	return asyncio.run(run())

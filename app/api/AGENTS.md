@@ -62,6 +62,6 @@ FastAPI routers for every HTTP surface of WireBuddy: authentication (password, T
 - `app/db`, `app/models`, `app/dns`, `app/node`, `app/utils`, `app/tasks`, `app/templates`, `app/middleware`.
 
 ### External
-- FastAPI, Pydantic, Jinja2, WireGuard tools (`wg`), iptables, `webauthn`, pyotp, qrcode, cryptography, httpx, `gillbates-country-flags`, `gillbates-public-ip`, `gillbates-speedtest`, GeoLite2 data (via `app/utils/geoip.py`).
+- FastAPI, Pydantic, Jinja2, WireGuard tools (`wg`), iptables, `webauthn`, pyotp, qrcode, cryptography, httpx2, `gillbates-country-flags`, `gillbates-public-ip`, `gillbates-speedtest`, GeoLite2 data (via `app/utils/geoip.py`).
 
 <!-- MANUAL: Any manually added notes below this line are preserved on regeneration -->

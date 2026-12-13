@@ -70,7 +70,7 @@ Six runtime dependencies are `gillbates-*` packages from the private
 read access to that repository, for example through `gh auth setup-git`.
 
 ```bash
-# Creates .venv and installs the locked runtime and dev dependencies (pytest, pytest-asyncio, pytest-cov, httpx2, questionary, ruff)
+# Creates .venv and installs the locked runtime and dev dependencies (pytest, pytest-asyncio, pytest-cov, questionary, ruff)
 uv sync
 ```
 

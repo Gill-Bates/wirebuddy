@@ -18,7 +18,7 @@ import logging
 import os
 from pathlib import Path
 from threading import Lock
-from typing import Required, TypedDict
+from typing import Any, Required, TypedDict
 
 from gillbates_geoip import DEFAULT_ALLOWED_HOSTS, GeoIPConfig, GeoIPDatabases, GeoIPUnavailableError, LogSink
 
@@ -168,6 +168,7 @@ def eager_init() -> None:
 	_get_db().open()
 
 
-def resolve_speedtest_server_country(url: str) -> str | None:
-	"""Blocking: lowercase ISO country of the first public address the URL host resolves to, within 3 s."""
-	return _get_db().lookup_country_from_url(url, timeout=_ASYNC_DNS_TIMEOUT)
+def resolve_speedtest_server_country(url: str) -> dict[str, Any] | None:
+	"""Blocking: country, city and network of the best public address the URL host resolves to, within 3 s."""
+	server = _get_db().lookup_server_from_url(url, timeout=_ASYNC_DNS_TIMEOUT)
+	return dict(server) if server else None

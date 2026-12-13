@@ -39,17 +39,17 @@ classifiers = [
 # so reproducible installs go through `uv sync --locked`.
 dependencies = [
     "gillbates-country-flags @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-country-flags-v0.1.0#subdirectory=packages/country-flags",
-    "gillbates-geoip @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-geoip-v0.10.0#subdirectory=packages/geoip",
+    "gillbates-geoip @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-geoip-v0.11.0#subdirectory=packages/geoip",
     "gillbates-logging @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-logging-v0.10.0#subdirectory=packages/logging",
     "gillbates-public-ip @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-public-ip-v0.10.0#subdirectory=packages/public-ip",
     "gillbates-shutdown-handler @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-shutdown-handler-v0.10.0#subdirectory=packages/shutdown-handler",
-    "gillbates-speedtest @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-speedtest-v0.10.0#subdirectory=packages/speedtest",
+    "gillbates-speedtest @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-speedtest-v0.12.0#subdirectory=packages/speedtest",
     "aiosqlite==0.22.1",
     "cbor2==6.3.0",
     "cryptography==51.0.1",
     "email-validator==2.4.0",
     "fastapi==0.168.0",
-    "httpx[http2]==0.29.0",
+    "httpx2[http2]==2.18.1",
     "jinja2==3.1.6",
     "markdown==3.11.4",
     "nh3==0.3.8",
@@ -70,7 +70,6 @@ dependencies = [
 # installs `docs` alone, without the private runtime dependencies or a token.
 [dependency-groups]
 dev = [
-    "httpx2==2.18.1",
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
     "pytest-cov==7.1.0",

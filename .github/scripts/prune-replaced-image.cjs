@@ -110,15 +110,57 @@ function carryForwardDigests(snapshot, previous) {
 }
 
 /**
- * @param {object} input `{github, owner, repo, name}`; `github` is the github-script Octokit client.
+ * @param {object} input `{github, owner, repo, name, currentRunId}`; currentRunId is the release run.
  * @returns {Promise<number|null>} run id of the newest unexpired artifact called `name`, or null
  */
-async function findPreviousSnapshotRunId({ github, owner, repo, name }) {
-  const { data } = await github.rest.actions.listArtifactsForRepo({ owner, repo, name, per_page: 100 });
-  const artifact = data.artifacts
-    .filter((item) => !item.expired && item.workflow_run && item.workflow_run.id)
-    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
-  return artifact ? artifact.workflow_run.id : null;
+async function findPreviousSnapshotRunId({ github, owner, repo, name, currentRunId }) {
+  if (!Number.isSafeInteger(currentRunId) || currentRunId <= 0) throw new Error('Current workflow run id is invalid');
+  const { data: currentResponse } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: currentRunId });
+  const current = currentResponse.workflow_run || currentResponse;
+  if (
+    !Number.isSafeInteger(current.workflow_id) ||
+    !Number.isSafeInteger(current.repository?.id) ||
+    current.head_repository?.id !== current.repository.id
+  ) {
+    throw new Error('Current workflow run metadata is incomplete');
+  }
+  if (!trustedSnapshotRun(current)) throw new Error('Current workflow run is not a trusted release source');
+
+  const artifacts = await github.paginate(github.rest.actions.listArtifactsForRepo, { owner, repo, name, per_page: 100 });
+  if (!Array.isArray(artifacts)) throw new Error('Snapshot artifact listing is malformed');
+  const candidates = artifacts.filter((item) => !item.expired).map((artifact) => {
+    const runId = artifact.workflow_run?.id;
+    const createdAt = Date.parse(artifact.created_at);
+    if (!Number.isSafeInteger(runId) || runId <= 0 || !Number.isFinite(createdAt)) {
+      throw new Error('Snapshot artifact metadata is malformed');
+    }
+    return { runId, createdAt };
+  }).filter((artifact) => artifact.runId !== currentRunId).sort((a, b) => b.createdAt - a.createdAt);
+  for (const artifact of candidates) {
+    const { runId } = artifact;
+    const { data: previousResponse } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: runId });
+    const previous = previousResponse.workflow_run || previousResponse;
+    if (
+      !Number.isSafeInteger(previous.workflow_id) ||
+      !Number.isSafeInteger(previous.repository?.id) ||
+      previous.head_repository?.id !== previous.repository.id
+    ) {
+      throw new Error(`Snapshot workflow run ${runId} metadata is incomplete`);
+    }
+    if (
+      previous.repository.id === current.repository.id &&
+      previous.workflow_id === current.workflow_id &&
+      trustedSnapshotRun(previous)
+    ) {
+      return runId;
+    }
+  }
+  return null;
+}
+
+function trustedSnapshotRun(run) {
+  if (run.event === 'workflow_dispatch') return run.head_branch === 'main';
+  return run.event === 'push' && /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(run.head_branch || '');
 }
 
 function printHeader(log, version) {
