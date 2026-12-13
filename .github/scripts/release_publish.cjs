@@ -106,29 +106,36 @@ async function publishRelease({ github, context, core, version, releaseNotesFile
   // listReleases also returns drafts (getReleaseByTag does not), so a draft left
   // behind by an interrupted run is reused instead of duplicated.
   const releases = await github.paginate(github.rest.repos.listReleases, { owner, repo, per_page: 100 });
-  let release = releases.find((candidate) => candidate.tag_name === tagName);
-  const existingRelease = Boolean(release);
+  const original = releases.find((candidate) => candidate.tag_name === tagName);
+  // A replacement is staged as a draft under its own tag name until it is verified.
+  const stagedTagName = `${tagName}-rebuild`;
+  const staged = releases.find((candidate) => candidate.tag_name === stagedTagName);
+  if (staged && !staged.draft) throw new Error(`replacement release ${stagedTagName} is already published; clean up manually`);
+  let release = original;
   const listAssets = async () =>
     github.paginate(github.rest.repos.listReleaseAssets, { owner, repo, release_id: release.id, per_page: 100 });
   const assetProblem = async () => verifyAssets({ github, owner, repo, assets: await listAssets(), files });
 
-  const published = Boolean(release && !release.draft);
+  const published = Boolean(original && !original.draft);
   if (published) {
     if (!overrideExisting) throw new Error(`release ${tagName} already exists; enable override to replace it`);
-    // A rerun republishes :<version> onto a new digest, so a published release whose body
-    // differs (index digest, rollback target, Trivy verdicts) is brought up to date below.
     const problem = await assetProblem();
-    if (!problem && (release.body || "") === body) {
+    if (!problem && (original.body || "") === body) {
       await moveReleaseTag({ github, owner, repo, tagName, sourceSha });
       core.info(`Release ${tagName} is already published with these notes and the expected assets`);
       return;
     }
-    core.info(`Updating published release ${tagName} to this run's image and reports`);
+    // Replaced, not edited in place: a new release shows this run's date and commit.
+    core.info(`Replacing published release ${tagName} with this run's image and reports`);
   }
+  const replaced = published ? original : null;
+  // A staged draft also covers a run interrupted after the old release was deleted.
+  if (published || !original) release = staged;
   if (!release) {
     // target_commitish pins the tag to the commit this run built, not the default branch.
-    ({ data: release } = await github.rest.repos.createRelease({ ...fields, target_commitish: sourceSha, draft: true }));
-    core.info(`Created draft release ${tagName}`);
+    const draftTagName = published ? stagedTagName : tagName;
+    ({ data: release } = await github.rest.repos.createRelease({ ...fields, tag_name: draftTagName, target_commitish: sourceSha, draft: true }));
+    core.info(`Created draft release ${draftTagName}`);
   }
 
   // Run artifacts expire; release assets keep the links in the body valid. Each report is
@@ -157,22 +164,22 @@ async function publishRelease({ github, context, core, version, releaseNotesFile
 
   const problem = await assetProblem();
   if (problem) throw new Error(`Release ${tagName} is not ready to publish: ${problem}`);
-  if (existingRelease || overrideExisting) await moveReleaseTag({ github, owner, repo, tagName, sourceSha });
-  if (published) {
-    await github.rest.repos.updateRelease({ ...fields, release_id: release.id, draft: false, make_latest: makeLatest });
-  } else {
-    await github.rest.repos.updateRelease({
-      ...fields,
-      release_id: release.id,
-      target_commitish: sourceSha,
-      draft: false,
-      make_latest: makeLatest,
-    });
+  if (original || staged || overrideExisting) await moveReleaseTag({ github, owner, repo, tagName, sourceSha });
+  if (replaced) {
+    await github.rest.repos.deleteRelease({ owner, repo, release_id: replaced.id });
+    core.info(`Deleted the replaced release ${tagName} after the new draft was verified`);
   }
+  await github.rest.repos.updateRelease({
+    ...fields,
+    release_id: release.id,
+    target_commitish: sourceSha,
+    draft: false,
+    make_latest: makeLatest,
+  });
   // Read back after publishing: what the release now carries is what users download.
   const finalProblem = await assetProblem();
   if (finalProblem) throw new Error(`Release ${tagName} was published but its assets differ: ${finalProblem}`);
-  core.info(`${published ? "Updated published" : "Published"} release ${tagName} (make_latest=${makeLatest})`);
+  core.info(`${replaced ? "Replaced" : "Published"} release ${tagName} (make_latest=${makeLatest})`);
 }
 
 const BUILD_ID_RE = /^[1-9][0-9]{0,8}$/;
