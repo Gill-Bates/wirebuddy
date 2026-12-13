@@ -168,13 +168,13 @@ curl -X DELETE https://vpn.example.com/api/wireguard/speedtest/storage \
 
 ### "librespeed-cli not found in trusted locations"
 
-Check that `librespeed-cli` is installed:
+The Docker image ships the upstream [librespeed-cli](https://github.com/librespeed/speedtest-cli) release in `/usr/local/bin/librespeed-cli`. Check the binary and its version:
 
 ```bash
-apt-get install librespeed-cli
+docker exec wirebuddy librespeed-cli --version
 ```
 
-WireBuddy only runs the binary from `/usr/bin/librespeed-cli` or `/usr/local/bin/librespeed-cli`, not from elsewhere in `$PATH`, and ignores a binary that is group- or world-writable. Check both conditions:
+The version also appears as "LibreSpeed CLI" under Application Details on the About page. WireBuddy only runs the binary from `/usr/bin/librespeed-cli` or `/usr/local/bin/librespeed-cli`, not from elsewhere in `$PATH`, and ignores a binary that is group- or world-writable. Check both conditions:
 
 ```bash
 ls -l /usr/bin/librespeed-cli /usr/local/bin/librespeed-cli

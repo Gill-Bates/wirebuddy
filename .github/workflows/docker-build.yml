@@ -86,6 +86,7 @@ jobs:
       is_newest: ${{ steps.newest.outputs.is_newest }}
       python_base: ${{ steps.rolling.outputs.python_base }}
       wireguard_tools_ref: ${{ steps.rolling.outputs.wireguard_tools_ref }}
+      librespeed_cli_version: ${{ steps.rolling.outputs.librespeed_cli_version }}
       matrix: ${{ steps.matrix.outputs.matrix }}
       arches: ${{ steps.matrix.outputs.arches }}
 
@@ -317,6 +318,8 @@ jobs:
       # in the two halves of one manifest.
       - name: Resolve rolling toolchain versions
         id: rolling
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
@@ -339,14 +342,49 @@ jobs:
             exit 1
           fi
 
+          # librespeed-cli: the newest stable upstream release (the API's
+          # releases/latest skips drafts and prereleases). The build fails here,
+          # before any image work, unless both architecture archives and
+          # checksums.txt exist and checksums.txt lists both archives.
+          release_json="$RUNNER_TEMP/librespeed-release.json"
+          curl -fsS --retry 3 --max-time 30 \
+            --header "Authorization: Bearer ${GITHUB_TOKEN}" \
+            --header "Accept: application/vnd.github+json" \
+            --output "$release_json" \
+            https://api.github.com/repos/librespeed/speedtest-cli/releases/latest
+          librespeed_tag="$(jq -r 'select(.draft == false and .prerelease == false) | .tag_name' "$release_json")"
+          if [[ ! "$librespeed_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: could not resolve a stable librespeed-cli release (got '${librespeed_tag}')"
+            exit 1
+          fi
+          librespeed_cli_version="${librespeed_tag#v}"
+          for asset in "librespeed-cli_${librespeed_cli_version}_linux_amd64.tar.gz" \
+                       "librespeed-cli_${librespeed_cli_version}_linux_arm64.tar.gz" \
+                       checksums.txt; do
+            if ! jq -e --arg name "$asset" '.assets | any(.name == $name)' "$release_json" > /dev/null; then
+              echo "ERROR: librespeed-cli ${librespeed_tag} has no release asset ${asset}"
+              exit 1
+            fi
+          done
+          curl -fsSL --retry 3 --max-time 30 --output "$RUNNER_TEMP/librespeed-checksums.txt" \
+            "https://github.com/librespeed/speedtest-cli/releases/download/${librespeed_tag}/checksums.txt"
+          for arch in amd64 arm64; do
+            if ! grep -Eq "^[0-9a-f]{64}[[:space:]]+\*?librespeed-cli_${librespeed_cli_version}_linux_${arch}\.tar\.gz$" \
+              "$RUNNER_TEMP/librespeed-checksums.txt"; then
+              echo "ERROR: checksums.txt of librespeed-cli ${librespeed_tag} lists no sha256 for linux_${arch}"
+              exit 1
+            fi
+          done
           {
             echo "python_base=${python_base}"
             echo "wireguard_tools_ref=${wireguard_tools_ref}"
+            echo "librespeed_cli_version=${librespeed_cli_version}"
           } >> "$GITHUB_OUTPUT"
 
           echo "Resolved once for every architecture:"
           echo "  python base      : ${python_base}"
           echo "  wireguard-tools  : ${wireguard_tools_ref}"
+          echo "  librespeed-cli   : ${librespeed_cli_version}"
 
       # The only place architectures are declared. Both run on native runners -
       # no QEMU - because both compile wireguard-tools from source. Both runners
@@ -435,7 +473,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # PYTHON_BASE, WIREGUARD_TOOLS_REF and APT_CACHE_DATE are the rolling
+      # PYTHON_BASE, WIREGUARD_TOOLS_REF, LIBRESPEED_CLI_VERSION and APT_CACHE_DATE are the rolling
       # inputs the meta job resolved once; passing them here keeps the two
       # architectures' toolchains and layer caches identical. The parity gate
       # in create-manifest checks that it worked. The gha cache is scoped per
@@ -447,6 +485,7 @@ jobs:
         env:
           PYTHON_BASE: ${{ needs.meta.outputs.python_base }}
           WIREGUARD_TOOLS_REF: ${{ needs.meta.outputs.wireguard_tools_ref }}
+          LIBRESPEED_CLI_VERSION: ${{ needs.meta.outputs.librespeed_cli_version }}
           APT_CACHE_DATE: ${{ needs.meta.outputs.apt_cache_date }}
           APP_VERSION: ${{ needs.meta.outputs.tag }}
           BUILD_DATE: ${{ needs.meta.outputs.build_date }}
@@ -468,6 +507,7 @@ jobs:
             --secret id=python_libraries_token,env=RELEASE_TOKEN \
             --build-arg "PYTHON_BASE=${PYTHON_BASE}" \
             --build-arg "WIREGUARD_TOOLS_REF=${WIREGUARD_TOOLS_REF}" \
+            --build-arg "LIBRESPEED_CLI_VERSION=${LIBRESPEED_CLI_VERSION}" \
             --build-arg "APT_CACHE_DATE=${APT_CACHE_DATE}" \
             --build-arg "APP_VERSION=${APP_VERSION}" \
             --build-arg "BUILD_DATE=${BUILD_DATE}" \
@@ -572,6 +612,7 @@ jobs:
               printf "python=%s\n" "$(python -c "import platform; print(platform.python_version())")"
               printf "wireguard_tools=%s\n" "$(wg --version | awk "{print \$2}")"
               printf "unbound=%s\n" "$(unbound -V 2>&1 | awk "/^Version/ {print \$2}")"
+              printf "librespeed_cli=%s\n" "$(librespeed-cli --version | awk "{print \$2}")"
               printf "sqlite3=%s\n" "$(sqlite3 --version | awk "{print \$1}")"
               printf "iptables=%s\n" "$(iptables --version | awk "{print \$2}")"
               printf "openssl=%s\n" "$(openssl version | awk "{print \$2}")"

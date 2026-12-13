@@ -15,6 +15,7 @@ import toolchain_parity
 RECORD = """python=3.14.1
 wireguard_tools=v1.0.20250521
 unbound=1.22.0
+librespeed_cli=v1.0.15
 sqlite3=3.46.1
 iptables=v1.8.11
 openssl=3.5.1

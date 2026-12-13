@@ -402,12 +402,15 @@ function per chart so re-rendering on filter changes does not leak canvases;
 
 ### Docker Container
 
-`docker/Dockerfile` is a multi-stage build with three stages:
+`docker/Dockerfile` is a multi-stage build with four stages:
 
 - A wheel builder that reads the dependency list from `pyproject.toml`.
 - A stage that compiles `wireguard-tools` from upstream source. Debian's
   WireGuard packages are pinned out on purpose.
-- A runtime stage with Unbound, iptables, conntrack, and `librespeed-cli`.
+- A stage that downloads the upstream `librespeed-cli` release for the target
+  architecture and verifies it against the release's `checksums.txt`.
+- A runtime stage with Unbound, iptables, conntrack, and that `librespeed-cli`
+  binary in `/usr/local/bin`.
 
 The image starts through `ENTRYPOINT ["/entrypoint.sh"]`, which branches on
 `SERVER_MODE`:

@@ -1,4 +1,5 @@
 ## [2.0.2] - 2027-xx-xx
+- ``New`` The Docker image ships the newest stable upstream `librespeed-cli` (Go client) for amd64 and arm64 instead of the Debian package, and the About page shows its version.
 
 
 <details markdown="1">

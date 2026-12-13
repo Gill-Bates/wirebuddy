@@ -82,6 +82,48 @@ RUN set -eux; \
     /out/usr/bin/wg --version; \
     test -x /out/usr/bin/wg-quick
 
+# Fetch the upstream librespeed-cli Go client (librespeed/speedtest-cli), which
+# replaces the Debian package. The binary is verified against the release's
+# checksums.txt before it is extracted; nothing unverified reaches the image.
+FROM ${PYTHON_BASE} AS librespeed-cli-fetcher
+# "latest" is the right default for a local build: it resolves to the newest
+# stable release (GitHub's /releases/latest skips drafts and prereleases) when
+# this layer is built, and a cached layer keeps that version until the cache is
+# dropped (--no-cache-filter librespeed-cli-fetcher). A release must not leave
+# it at "latest": the amd64 and arm64 jobs run minutes apart, so the meta job of
+# docker-build.yml resolves the version once and passes it as e.g. "1.0.15".
+ARG LIBRESPEED_CLI_VERSION=latest
+# Resolved once per release in the meta job, like in runtime-base; it also keys
+# this layer on a new date so a "latest" build does not reuse a stale download.
+ARG APT_CACHE_DATE
+ARG TARGETARCH
+RUN set -eux; \
+    echo "cache date: ${APT_CACHE_DATE:-unset}"; \
+    apt-get update; \
+    apt-get upgrade -y; \
+    apt-get install -y --no-install-recommends ca-certificates curl; \
+    rm -rf /var/lib/apt/lists/*; \
+    base=https://github.com/librespeed/speedtest-cli/releases; \
+    version="${LIBRESPEED_CLI_VERSION#v}"; \
+    if [ "$version" = latest ]; then \
+        tag="$(curl -fsSI --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -o /dev/null -w '%{redirect_url}' "$base/latest")"; \
+        tag="${tag##*/}"; \
+        version="${tag#v}"; \
+    fi; \
+    printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; \
+    case "$TARGETARCH" in amd64|arm64) ;; *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; esac; \
+    asset="librespeed-cli_${version}_linux_${TARGETARCH}.tar.gz"; \
+    mkdir -p /tmp/dl /out/usr/local/bin; \
+    cd /tmp/dl; \
+    curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -O "$base/download/v${version}/${asset}"; \
+    curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -O "$base/download/v${version}/checksums.txt"; \
+    grep -F " ${asset}" checksums.txt | grep -E "^[0-9a-f]{64} [ *]?${asset}\$" > asset.sha256; \
+    test "$(wc -l < asset.sha256)" -eq 1; \
+    sha256sum -c asset.sha256; \
+    tar -xzf "$asset" -C /out/usr/local/bin librespeed-cli; \
+    chmod 0755 /out/usr/local/bin/librespeed-cli; \
+    chown 0:0 /out/usr/local/bin/librespeed-cli; \
+    if [ "$TARGETARCH" = amd64 ]; then /out/usr/local/bin/librespeed-cli --version; fi
 # ─────────────────────────────────────────────────────────────
 # PYTHON_BASE is only pinned to a digest when docker-build.yml's meta job
 # resolves it and passes it as a build arg (see the ARG PYTHON_BASE comment
@@ -125,7 +167,8 @@ COPY docker/apt-no-distro-wireguard.pref /etc/apt/preferences.d/no-distro-wiregu
 
 # Install runtime dependencies and assert that the APT pin is effective.
 RUN set -eux; \
-    apt-get update && apt-get upgrade -y; \
+    apt-get update; \
+    apt-get upgrade -y; \
     for package in wireguard wireguard-tools wireguard-dkms; do \
         candidate="$(apt-cache policy "$package" | awk '/Candidate:/ { print $2 }')"; \
         test "$candidate" = "(none)"; \
@@ -147,11 +190,12 @@ RUN set -eux; \
         curl \
         ca-certificates \
         sqlite3 \
-        tzdata \
-        librespeed-cli; \
+        tzdata; \
     apt-get clean; \
     rm -rf /var/lib/apt/lists/*
 
+# librespeed-cli lands in /usr/local/bin, one of the two paths gillbates_speedtest trusts.
+COPY --from=librespeed-cli-fetcher /out/ /
 # Install wg and wg-quick from the current official upstream source tree.
 COPY --from=wireguard-tools-builder /out/ /
 RUN wg --version && \

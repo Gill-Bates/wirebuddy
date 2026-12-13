@@ -199,6 +199,7 @@ class SystemStatusResponse(BaseModel):
 # Absolute paths for system tools (avoids PATH manipulation attacks)
 _UNBOUND_PATH = "/usr/sbin/unbound"
 _WG_PATH = "/usr/bin/wg"
+_LIBRESPEED_CLI_PATH = "/usr/local/bin/librespeed-cli"
 
 # FQDN validation pattern (RFC 1123 hostname)
 _FQDN_RE = re.compile(r"^(?:[a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z]{2,63}$")
@@ -430,6 +431,7 @@ def _get_about_data() -> dict:
 		"timezone": "UTC",
 		"wireguard_version": _get_system_tool_version(_WG_PATH, r"v([\d.]+)", "--version"),
 		"unbound_version": _get_system_tool_version(_UNBOUND_PATH, r"(\d+\.\d+(?:\.\d+)?)", "-V"),
+		"librespeed_cli_version": _get_system_tool_version(_LIBRESPEED_CLI_PATH, r"v(\d+\.\d+(?:\.\d+)?)", "--version"),
 		"dependencies": _resolve_dependencies(requirements_versions),
 		"license_text": _read_license(),
 		"changelog_html": _render_changelog(),

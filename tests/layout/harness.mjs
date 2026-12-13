@@ -311,7 +311,11 @@ export async function collectPageErrors(page, sink, pageId, origin, browserName 
         });
     });
     const webkitStyleConsole = [];
+    // The app logs the reconnect line for a poll the navigation cancelled, and WebKit does not always
+    // report that cancellation as an abort, so the line is judged once the collector is read.
+    const webkitReconnect = [];
     let abortedRequests = 0;
+    let excusedAborts = 0;
     page.on("pageerror", (error) => {
         if (browserName === "webkit" && WEBKIT_ABORTED_REQUEST.test(error.message)) abortedRequests += 1;
         else sink.push(`pageerror: ${error.message}`);
@@ -319,11 +323,12 @@ export async function collectPageErrors(page, sink, pageId, origin, browserName 
     page.on("console", (message) => {
         if (message.type() !== "error") return;
         const text = message.text();
-        if (browserName === "webkit" && WEBKIT_RECONNECT_LINE.test(text) && abortedRequests > 0) return;
+        if (browserName === "webkit" && WEBKIT_RECONNECT_LINE.test(text)) return void webkitReconnect.push({ text, at: Date.now() });
         if (browserName === "webkit" && WEBKIT_CSP_CONSOLE.test(text)) webkitStyleConsole.push(text);
         else if (!isExpected(pageId, text)) sink.push(`console.error: ${text}`);
     });
     let navigations = 0;
+    const navigationTimes = [];
     const navigationsAtStart = new WeakMap();
     // Only WebKit reports the abort before the navigation request that caused it, so there an abort is
     // held back for a short grace period and dropped if a main-frame navigation request arrives in it.
@@ -333,16 +338,18 @@ export async function collectPageErrors(page, sink, pageId, origin, browserName 
         navigationsAtStart.set(request, navigations);
         if (!request.isNavigationRequest() || request.frame() !== page.mainFrame()) return;
         navigations += 1;
+        navigationTimes.push(Date.now());
         for (const pending of pendingAborts) {
             clearTimeout(pending.timer);
             pendingAborts.delete(pending);
+            excusedAborts += 1;
         }
     });
     page.on("requestfailed", (request) => {
         if (!request.url().startsWith(origin)) return;
         const errorText = request.failure()?.errorText ?? "";
         if (!NAVIGATION_ABORT.test(errorText) || request.isNavigationRequest()) return reportFailure(request, errorText);
-        if (navigations > (navigationsAtStart.get(request) ?? navigations)) return;
+        if (navigations > (navigationsAtStart.get(request) ?? navigations)) return void (excusedAborts += 1);
         if (browserName !== "webkit") return reportFailure(request, errorText);
         const pending = { request, errorText };
         pending.timer = setTimeout(() => {
@@ -361,6 +368,10 @@ export async function collectPageErrors(page, sink, pageId, origin, browserName 
             reportFailure(pending.request, pending.errorText);
         }
         pendingAborts.clear();
+        for (const { text, at } of webkitReconnect) {
+            const cancelledByNavigation = navigationTimes.some((time) => Math.abs(time - at) <= NAVIGATION_GRACE_MS);
+            if (abortedRequests + excusedAborts === 0 && !cancelledByNavigation) sink.push(`console.error: ${text}`);
+        }
         let tolerated = 0;
         for (const violation of violations) {
             if (browserName === "webkit" && violation.directive === "style-src-attr" && violation.target === "SELECT") tolerated += 1;
