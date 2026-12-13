@@ -292,7 +292,7 @@ const WEBKIT_RECONNECT_LINE = /^Network stats error: ApiError: Trying to reconne
 
 // A request still in flight when the test navigates away is cancelled by the browser, which is not an
 // app error. Only that case is tolerated: the abort text of the engine and a main-frame navigation
-// that started after the request or, as WebKit orders it, within NAVIGATION_GRACE_MS after the abort.
+// that started after the request or, in WebKit only, within NAVIGATION_GRACE_MS after the abort.
 // Any other failure, or an abort without such a navigation, counts.
 export const NAVIGATION_GRACE_MS = 300;
 const NAVIGATION_ABORT = /^(net::ERR_ABORTED|NS_BINDING_ABORTED|cancelled|Load request cancelled)$/;
@@ -325,8 +325,8 @@ export async function collectPageErrors(page, sink, pageId, origin, browserName 
     });
     let navigations = 0;
     const navigationsAtStart = new WeakMap();
-    // WebKit reports the abort before the navigation request that caused it, so an abort is held back
-    // for a short grace period and dropped only if a main-frame navigation request arrives in it.
+    // Only WebKit reports the abort before the navigation request that caused it, so there an abort is
+    // held back for a short grace period and dropped if a main-frame navigation request arrives in it.
     const pendingAborts = new Set();
     const reportFailure = (request, errorText) => sink.push(`requestfailed: ${request.method()} ${request.url()} ${errorText}`);
     page.on("request", (request) => {
@@ -343,6 +343,7 @@ export async function collectPageErrors(page, sink, pageId, origin, browserName 
         const errorText = request.failure()?.errorText ?? "";
         if (!NAVIGATION_ABORT.test(errorText) || request.isNavigationRequest()) return reportFailure(request, errorText);
         if (navigations > (navigationsAtStart.get(request) ?? navigations)) return;
+        if (browserName !== "webkit") return reportFailure(request, errorText);
         const pending = { request, errorText };
         pending.timer = setTimeout(() => {
             pendingAborts.delete(pending);
