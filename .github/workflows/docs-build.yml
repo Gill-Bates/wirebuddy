@@ -50,17 +50,25 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build:
-    # workflow_run fires on every conclusion of the release workflow, including
-    # manual dispatches. Only a successful tag push (v*) publishes, so only that
-    # rebuilds the docs; other triggers are unaffected.
+    # workflow_run fires on every conclusion of the release workflow. Only a
+    # successful v* tag push or a manual dispatch (which runs from main and
+    # publishes too) rebuilds the docs; other triggers are unaffected.
     if: >-
       github.event_name != 'workflow_run' ||
       (
         github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.repository.full_name == github.repository &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
-        startsWith(github.event.workflow_run.head_branch, 'v')
+        (
+          (
+            github.event.workflow_run.event == 'push' &&
+            startsWith(github.event.workflow_run.head_branch, 'v')
+          ) ||
+          (
+            github.event.workflow_run.event == 'workflow_dispatch' &&
+            github.event.workflow_run.head_branch == 'main'
+          )
+        )
       )
     runs-on: ubuntu-26.04
     timeout-minutes: 15

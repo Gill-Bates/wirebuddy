@@ -292,7 +292,9 @@ const WEBKIT_RECONNECT_LINE = /^Network stats error: ApiError: Trying to reconne
 
 // A request still in flight when the test navigates away is cancelled by the browser, which is not an
 // app error. Only that case is tolerated: the abort text of the engine and a main-frame navigation
-// that started after the request. Any other failure, or an abort without such a navigation, counts.
+// that started after the request or, as WebKit orders it, within NAVIGATION_GRACE_MS after the abort.
+// Any other failure, or an abort without such a navigation, counts.
+export const NAVIGATION_GRACE_MS = 300;
 const NAVIGATION_ABORT = /^(net::ERR_ABORTED|NS_BINDING_ABORTED|cancelled|Load request cancelled)$/;
 
 // Records page errors, console errors, failed same-origin requests, 429/5xx responses and CSP
@@ -323,22 +325,41 @@ export async function collectPageErrors(page, sink, pageId, origin, browserName 
     });
     let navigations = 0;
     const navigationsAtStart = new WeakMap();
+    // WebKit reports the abort before the navigation request that caused it, so an abort is held back
+    // for a short grace period and dropped only if a main-frame navigation request arrives in it.
+    const pendingAborts = new Set();
+    const reportFailure = (request, errorText) => sink.push(`requestfailed: ${request.method()} ${request.url()} ${errorText}`);
     page.on("request", (request) => {
         navigationsAtStart.set(request, navigations);
-        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigations += 1;
+        if (!request.isNavigationRequest() || request.frame() !== page.mainFrame()) return;
+        navigations += 1;
+        for (const pending of pendingAborts) {
+            clearTimeout(pending.timer);
+            pendingAborts.delete(pending);
+        }
     });
     page.on("requestfailed", (request) => {
         if (!request.url().startsWith(origin)) return;
         const errorText = request.failure()?.errorText ?? "";
-        const navigatedAway = navigations > (navigationsAtStart.get(request) ?? navigations);
-        if (NAVIGATION_ABORT.test(errorText) && navigatedAway && !request.isNavigationRequest()) return;
-        sink.push(`requestfailed: ${request.method()} ${request.url()} ${errorText}`);
+        if (!NAVIGATION_ABORT.test(errorText) || request.isNavigationRequest()) return reportFailure(request, errorText);
+        if (navigations > (navigationsAtStart.get(request) ?? navigations)) return;
+        const pending = { request, errorText };
+        pending.timer = setTimeout(() => {
+            pendingAborts.delete(pending);
+            reportFailure(request, errorText);
+        }, NAVIGATION_GRACE_MS);
+        pendingAborts.add(pending);
     });
     page.on("response", (response) => {
         const status = response.status();
         if (status === 429 || status >= 500) sink.push(`HTTP ${status}: ${response.request().method()} ${response.url()}`);
     });
     return async () => {
+        for (const pending of pendingAborts) {
+            clearTimeout(pending.timer);
+            reportFailure(pending.request, pending.errorText);
+        }
+        pendingAborts.clear();
         let tolerated = 0;
         for (const violation of violations) {
             if (browserName === "webkit" && violation.directive === "style-src-attr" && violation.target === "SELECT") tolerated += 1;
