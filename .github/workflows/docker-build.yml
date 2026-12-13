@@ -71,8 +71,9 @@ jobs:
       contents: read
     env:
       SOURCE_BRANCH: ${{ inputs.branch || '' }}
-      # A force-pushed v* tag (moved onto a new commit) replaces the release like override.
-      OVERRIDE_IMAGE: ${{ inputs.override || (github.event_name == 'push' && github.event.forced) || 'false' }}
+      # A push that moves an existing v* tag (created=false) replaces the release like override;
+      # `forced` is unusable here, GitHub reports it false when the moved tag fast-forwards.
+      OVERRIDE_IMAGE: ${{ inputs.override || (github.event_name == 'push' && !github.event.created) || 'false' }}
     outputs:
       mode: ${{ steps.meta.outputs.mode }}
       source_sha: ${{ steps.meta.outputs.source_sha }}
