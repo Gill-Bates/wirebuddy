@@ -84,8 +84,6 @@ def compose_release_notes(
 	lines = [
 		f"## WireBuddy {version}",
 		"",
-		f"**Docker Image:** `docker pull {image}:{version}`",
-		"",
 		"### Available Tags",
 		*tags,
 		"",
