@@ -27,11 +27,16 @@ test("error collector reports aborted and failed requests unless a navigation ca
     await page.goto(`${app.url}/login`);
     await page.evaluate(() => Promise.allSettled([fetch("/__wb-selftest/aborted"), fetch("/__wb-selftest/failed")]));
     await page.route("**/__wb-selftest/hold", () => {});
-    await page.evaluate(() => {
-        fetch("/__wb-selftest/hold").catch(() => {});
-    });
-    await page.waitForRequest("**/__wb-selftest/hold");
-    await page.goto(`${app.url}/login`);
+    const [heldRequest] = await Promise.all([
+        page.waitForRequest("**/__wb-selftest/hold"),
+        page.evaluate(() => {
+            fetch("/__wb-selftest/hold").catch(() => {});
+        }),
+    ]);
+    await Promise.all([
+        page.waitForEvent("requestfailed", (request) => request === heldRequest),
+        page.goto(`${app.url}/login`),
+    ]);
     const reported = (await readErrors()).filter((entry) => entry.includes("/__wb-selftest/"));
     expect(reported.some((entry) => entry.includes("/__wb-selftest/aborted")), "an abort without navigation is reported").toBe(true);
     expect(reported.some((entry) => entry.includes("/__wb-selftest/failed")), "a failed request is reported").toBe(true);

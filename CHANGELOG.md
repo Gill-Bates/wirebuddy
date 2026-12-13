@@ -1,3 +1,9 @@
+## [2.0.2] - 2027-xx-xx
+
+
+<details markdown="1">
+<summary>Previous versions...</summary>
+
 ## [2.0.1] - 2026-12-13
 
 - ``New`` Optional host updater (`tools/host-updater/`): replaces the WireBuddy container on enrolled hosts with the image digest of a tracked tag, snapshots the data first and rolls back automatically if the new version fails its checks.
@@ -14,10 +20,6 @@
 - ``Fix`` Nodes tear down interfaces with the hooks that were applied at start, like the master, so a changed default route no longer leaves stale firewall rules.
 - ``Security`` Custom `PostUp`/`PostDown` hooks can no longer load commands from a file through `ip -batch` or `nft -f`/`--file` (including short-option bundles such as `-nf`).
 - ``Security`` The temporary preshared-key file used when a peer is added is removed even if the request is cancelled while it is written.
-
-
-<details markdown="1">
-<summary>Previous versions...</summary>
 
 ## [2.0.0] - 2026-11-22
 

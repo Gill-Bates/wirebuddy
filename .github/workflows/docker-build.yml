@@ -570,6 +570,9 @@ jobs:
         # tags to a credential-stealing commit; this step runs between the two
         # Docker Hub logins, so a compromised action sees no credentials.
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          # A 404 from the default Google mirror stops Trivy before it can fall back.
+          TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2,public.ecr.aws/aquasecurity/trivy-db:2
         with:
           cache: 'false'
           image-ref: ${{ format('wirebuddy:test-{0}', matrix.arch) }}

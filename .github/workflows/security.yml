@@ -149,6 +149,8 @@ jobs:
         id: trivy
         # Pinned to an immutable commit SHA, see GHSA-69fq-xp46-6x23.
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2,public.ecr.aws/aquasecurity/trivy-db:2
         with:
           cache: 'true'
           image-ref: ${{ format('docker.io/{0}/wirebuddy@{1}', secrets.DOCKERHUB_USERNAME, matrix.digest) }}
