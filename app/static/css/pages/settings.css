@@ -19,6 +19,112 @@
     }
 }
 
+/* General tab: four cards on named areas; the order and column count follow the available width. */
+.settings-general-grid {
+    display: grid;
+    gap: 1rem;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+        "status"
+        "api"
+        "server"
+        "speed";
+}
+
+.settings-general-grid>.card {
+    min-width: 0;
+}
+
+.settings-card-status {
+    grid-area: status;
+}
+
+.settings-card-api {
+    grid-area: api;
+}
+
+.settings-card-speed {
+    grid-area: speed;
+}
+
+.settings-card-server {
+    grid-area: server;
+}
+
+
+/* Long URLs wrap inside narrow cards; the copy button keeps its size. */
+.settings-general-grid .wb-monospace-value {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
+
+/* Medium desktops: Server Settings next to Speedtest keeps the top cards wide enough. */
+@media (992px <= width < 1600px) {
+    .settings-general-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-areas:
+            "status api"
+            "speed server";
+    }
+
+    .settings-card-speed {
+        align-self: start;
+    }
+}
+
+@media (width >= 992px) {
+    .settings-general-grid {
+        gap: 1.5rem;
+    }
+}
+
+/* Wide desktops: all four cards, Server Settings spans both rows. */
+@media (width >= 1600px) {
+    .settings-general-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        grid-template-areas:
+            "status api server server"
+            "speed speed server server";
+    }
+}
+
+/* Mobile: compact two-column metric grid, the server spans the full width below it. */
+@media (width <= 767.98px) {
+    .row.speedtest-result-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.75rem;
+        margin: 0;
+    }
+
+    .speedtest-result-grid>* {
+        width: auto;
+        max-width: none;
+        margin: 0;
+        padding: 0;
+    }
+
+    .speedtest-result-grid>.speedtest-result-server-col {
+        grid-column: 1 / -1;
+        order: 1;
+        padding-top: 0.75rem;
+        border-top: 1px solid var(--bs-border-color);
+    }
+
+    #speedtest-result-server-net {
+        overflow: visible;
+        text-overflow: clip;
+        white-space: normal;
+    }
+
+    .speedtest-result-server .speedtest-result-server-label {
+        display: block;
+        max-height: none;
+        overflow: visible;
+    }
+}
+
 .speedtest-result-server {
     display: flex;
     align-items: flex-start;
@@ -383,6 +489,7 @@
 }
 
 .settings-copy-btn {
+    flex-shrink: 0;
     border: 0 !important;
     background: transparent !important;
     box-shadow: none !important;
@@ -478,8 +585,7 @@
 }
 
 @media (width <= 767.98px) {
-    #settingsTabContent>.tab-pane>.row,
-    .settings-general-left-grid {
+    #settingsTabContent>.tab-pane>.row {
         --bs-gutter-x: 0;
     }
 
@@ -611,8 +717,8 @@
         margin-bottom: 1.5rem !important;
     }
 
-    /* Left side: the nested card grid fills the column so its rows share the free height */
-    .settings-general-left-grid {
+    /* Left side: Profile card stretches to full column height */
+    :where(.settings-general-col-left)>.card {
         flex: 1 1 auto;
     }
 
