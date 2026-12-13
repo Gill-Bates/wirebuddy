@@ -95,6 +95,11 @@ Staging files use the `_staging` suffix. Certificate and chain files use mode
 `0644`; private keys use `0600`. With the supplied Compose file, the matching
 host path is `docker/data/certs/DOMAIN/`.
 
+Each renewal prepares and validates the certificate and key together, then switches
+one directory pointer to the new pair. The filenames above stay stable for reverse
+proxies. Prior generations remain in private directories until the certificate is
+deleted in WireBuddy.
+
 ## Use the certificate
 
 Apart from the [built-in HTTPS listener](#with-the-built-in-https-listener),

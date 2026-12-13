@@ -18,7 +18,9 @@ import logging
 import math
 import os
 import re
+import shutil
 import sqlite3
+import ssl
 import tempfile
 import threading
 import time
@@ -40,6 +42,7 @@ from ..api.auth import get_current_user, require_admin
 from ..utils.async_utils import spawn_tracked_task
 from ..utils.config import Config, get_config
 from ..utils.rate_limit import RATE_LIMIT_HEAVY, rate_limit
+from ..utils.tls import acme_certificate_directory, acme_certificate_pointer, acme_generation_prefix
 from .response import OkResponse
 
 _log = logging.getLogger(__name__)
@@ -306,6 +309,64 @@ def _atomic_write_bytes(path: PathLib, data: bytes, mode: int) -> None:
 def _atomic_write_text(path: PathLib, data: str, mode: int) -> None:
 	"""Write text atomically and apply mode."""
 	_atomic_write_bytes(path, data.encode("utf-8"), mode)
+
+
+def _certificate_filenames(suffix: str) -> tuple[str, ...]:
+	return tuple(f"{name}{suffix}.pem" for name in ("fullchain", "privkey", "cert", "chain"))
+
+
+def _sync_directory(path: PathLib) -> None:
+	fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY)
+	try:
+		os.fsync(fd)
+	finally:
+		os.close(fd)
+
+
+def _stage_certificate_generation(domain_dir: PathLib, suffix: str, files: dict[str, bytes]) -> PathLib:
+	generation = PathLib(tempfile.mkdtemp(prefix=acme_generation_prefix(suffix), dir=domain_dir))
+	try:
+		for filename, data in files.items():
+			_atomic_write_bytes(generation / filename, data, 0o600 if filename.startswith("privkey") else 0o644)
+		_sync_directory(generation)
+	except Exception:
+		shutil.rmtree(generation)
+		raise
+	return generation
+
+
+def _publish_certificate_generation(domain_dir: PathLib, suffix: str, generation: PathLib) -> None:
+	pending = generation / ".activate"
+	pending.symlink_to(generation.name)
+	_sync_directory(domain_dir)
+	pending.replace(acme_certificate_pointer(domain_dir, suffix))
+	try:
+		_sync_directory(domain_dir)
+	except OSError:
+		_log.warning("Could not sync the published ACME certificate pointer for %s", domain_dir.name, exc_info=True)
+
+
+def _link_certificate_aliases(domain_dir: PathLib, suffix: str, generation: PathLib) -> None:
+	filenames = _certificate_filenames(suffix)
+	if acme_certificate_directory(domain_dir, suffix) == domain_dir:
+		# Preserve legacy paths while redirecting them to the single generation pointer.
+		legacy = {name: (domain_dir / name).read_bytes() for name in filenames if (domain_dir / name).is_file()}
+		if legacy:
+			previous = _stage_certificate_generation(domain_dir, suffix, legacy)
+			try:
+				_publish_certificate_generation(domain_dir, suffix, previous)
+			except Exception:
+				shutil.rmtree(previous)
+				raise
+	for name in filenames:
+		alias = domain_dir / name
+		target = PathLib(acme_certificate_pointer(domain_dir, suffix).name) / name
+		if alias.is_symlink() and alias.readlink() == target:
+			continue
+		if (generation / name).exists() or alias.exists():
+			pending = generation / f".link-{name}"
+			pending.symlink_to(target)
+			pending.replace(alias)
 
 
 class ACMEDirectory(BaseModel):
@@ -682,38 +743,25 @@ class ACMEClient:
 		return cert_pem, key_pem
 
 	def save_certificate(self, domain: str, cert_pem: bytes, key_pem: bytes, is_staging: bool = False) -> PathLib:
-		"""Save certificate, chain, and key to disk."""
+		"""Validate the certificate and key together, then publish the whole generation."""
 		domain_dir = self.certs_dir / domain
 		domain_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
 
 		suffix = "_staging" if is_staging else ""
 
-		# Parse certificates from PEM bundle
-		certs = []
-		pem_data = cert_pem
-		while b"-----BEGIN CERTIFICATE-----" in pem_data:
-			start = pem_data.find(b"-----BEGIN CERTIFICATE-----")
-			end = pem_data.find(b"-----END CERTIFICATE-----") + len(b"-----END CERTIFICATE-----")
-			cert_block = pem_data[start:end]
-			certs.append(cert_block)
-			pem_data = pem_data[end:]
-
-		# Save files
-		fullchain_path = domain_dir / f"fullchain{suffix}.pem"
-		key_path = domain_dir / f"privkey{suffix}.pem"
-
-		# Always save fullchain (all certs)
-		_atomic_write_bytes(fullchain_path, cert_pem, 0o644)
-		_atomic_write_bytes(key_path, key_pem, 0o600)
-
-		# Split cert.pem (leaf) and chain.pem (intermediates)
-		if len(certs) >= 1:
-			cert_path = domain_dir / f"cert{suffix}.pem"
-			_atomic_write_bytes(cert_path, certs[0] + b"\n", 0o644)
-
-		if len(certs) >= 2:
-			chain_path = domain_dir / f"chain{suffix}.pem"
-			_atomic_write_bytes(chain_path, b"\n".join(certs[1:]) + b"\n", 0o644)
+		certs = x509.load_pem_x509_certificates(cert_pem)
+		fullchain, privkey, leaf, chain = _certificate_filenames(suffix)
+		files = {fullchain: cert_pem, privkey: key_pem, leaf: certs[0].public_bytes(serialization.Encoding.PEM)}
+		if len(certs) > 1:
+			files[chain] = b"".join(cert.public_bytes(serialization.Encoding.PEM) for cert in certs[1:])
+		generation = _stage_certificate_generation(domain_dir, suffix, files)
+		try:
+			ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(generation / fullchain, generation / privkey)
+			_link_certificate_aliases(domain_dir, suffix, generation)
+			_publish_certificate_generation(domain_dir, suffix, generation)
+		except Exception:
+			shutil.rmtree(generation)
+			raise
 
 		_log.info("Saved certificate for %s to %s", domain, domain_dir)
 
@@ -871,15 +919,14 @@ def _delete_certificate_files(domain_dir: PathLib, suffix: str) -> bool:
 	if not domain_dir.exists():
 		return False
 	deleted = False
-	for filename in (
-		f"fullchain{suffix}.pem",
-		f"privkey{suffix}.pem",
-		f"cert{suffix}.pem",
-		f"chain{suffix}.pem",
-	):
+	for filename in (*_certificate_filenames(suffix), acme_certificate_pointer(domain_dir, suffix).name):
 		file_path = domain_dir / filename
-		if file_path.exists():
+		if file_path.is_symlink() or file_path.is_file():
 			file_path.unlink()
+			deleted = True
+	for generation in domain_dir.glob(f"{acme_generation_prefix(suffix)}*"):
+		if not generation.is_symlink() and generation.is_dir():
+			shutil.rmtree(generation)
 			deleted = True
 	with contextlib.suppress(OSError):
 		domain_dir.rmdir()
@@ -912,7 +959,11 @@ def _list_certificates_internal(certs_dir: PathLib) -> list[CertificateInfo]:
 
 		# Check for certificate files
 		for suffix, is_staging in [("", False), ("_staging", True)]:
-			cert_path = domain_dir / f"fullchain{suffix}.pem"
+			try:
+				cert_path = acme_certificate_directory(domain_dir, suffix) / f"fullchain{suffix}.pem"
+			except (OSError, ValueError) as exc:
+				_log.warning("Failed to resolve ACME certificate for %s: %s", domain_dir.name, exc)
+				continue
 
 			if not cert_path.exists():
 				continue
