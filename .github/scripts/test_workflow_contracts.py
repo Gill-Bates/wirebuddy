@@ -406,7 +406,6 @@ class ManualOverrideBuildContractTest(unittest.TestCase):
 		self.assertIn("actions: read", meta)
 		self.assertIn("needs.meta.outputs.override == 'true'", job_block("docker-build", "cleanup-dockerhub-tags"))
 
-
 	def test_docs_rebuild_follows_every_publishing_release_run(self):
 		build = job_block("docs-build", "build")
 		self.assertIn("github.event.workflow_run.conclusion == 'success'", build)
@@ -415,5 +414,7 @@ class ManualOverrideBuildContractTest(unittest.TestCase):
 		self.assertIn("github.event.workflow_run.event == 'workflow_dispatch'", build)
 		self.assertIn("github.event.workflow_run.head_branch == 'main'", build)
 		self.assertIn("workflow_run.head_repository.full_name == github.repository", build)
+
+
 if __name__ == "__main__":
 	unittest.main()

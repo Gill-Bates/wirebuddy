@@ -788,22 +788,22 @@ def _read_valid_challenges(challenge_file: PathLib) -> dict[str, dict]:
 	if not challenge_file.exists():
 		return {}
 	try:
-		content = challenge_file.read_text()
+		content = challenge_file.read_text(encoding="utf-8")
 		data = json.loads(content) if content else {}
-	except OSError, UnicodeError, json.JSONDecodeError:
+	except OSError, ValueError, RecursionError:
 		return {}
 	if not isinstance(data, dict):
 		return {}
 	now = time.time()
 	valid: dict[str, dict] = {}
 	for token, entry in data.items():
-		if not isinstance(token, str) or not token or not isinstance(entry, dict):
+		if not ACME_TOKEN_RE.fullmatch(token) or not isinstance(entry, dict):
 			continue
 		key_auth = entry.get("key_auth")
 		expires = entry.get("expires")
 		if not isinstance(key_auth, str) or not key_auth:
 			continue
-		if isinstance(expires, bool) or not isinstance(expires, (int, float)) or not math.isfinite(expires) or expires <= now:
+		if isinstance(expires, bool) or not isinstance(expires, (int, float)) or not now < expires <= now + CHALLENGE_TTL:
 			continue
 		valid[token] = entry
 	return valid

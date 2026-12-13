@@ -14,17 +14,16 @@ The speed test provides:
 
 ## How It Works
 
-WireBuddy executes `librespeed-cli --json` as a subprocess and parses the structured JSON output. The CLI handles server selection, download/upload measurement, and latency probing internally.
+WireBuddy executes `librespeed-cli --json-stream` as a subprocess and reads its event stream. The CLI handles server selection, download/upload measurement, and latency probing internally.
 
-**Progress Phases (time-based estimation):**
-1. **Server selection** (10-30%) — Selecting nearest server by ping RTT
-2. **Download test** (30-65%) — Multi-stream download measurement
-3. **Upload test** (65-95%) — Multi-stream upload measurement
-4. **Complete** (100%) — Results parsed and displayed
+**Progress phases (real progress from the CLI):**
+1. **Server selection** (10-25%) — Selecting nearest server by ping RTT
+2. **Ping** (25%) — Latency measurement
+3. **Download test** (30-65%) — Multi-stream download measurement with live rate
+4. **Upload test** (65-95%) — Multi-stream upload measurement with live rate
+5. **Complete** (100%) — Results parsed and displayed
 
-> **Note:** Progress percentages are time-based estimates since `librespeed-cli --json` 
-> provides output only after completion. The actual test phases may complete faster or
-> slower depending on network conditions.
+A binary without `--json-stream` runs with `--json` instead. It prints its result only at the end, so progress is a time-based estimate and the `ping` phase is skipped.
 
 ### Default Parameters
 
@@ -70,8 +69,8 @@ If the scheduler reaches the nightly window while speed tests are enabled, the r
 
 1. Navigate to **Settings → General → Speedtest**
 2. Click **Run Now**
-3. Watch time-based progress via SSE streaming:
-   - Progress bar moves through estimated phases
+3. Watch progress via SSE streaming:
+   - Progress bar follows the measurement, with the live rate in Mbit/s during download and upload
    - Final results appear when test completes
 4. Results are stored and available in the history chart
 
@@ -99,6 +98,9 @@ data: {"phase": "init", "progress": 0.0, "message": "Starting librespeed-cli…"
 
 event: progress
 data: {"phase": "server_select", "progress": 0.1, "message": "Selecting fastest server…"}
+
+event: progress
+data: {"phase": "download", "progress": 0.475, "message": "Running download test… 212.40 Mbit/s", "detail": {"mbps": 212.4, "seconds": 4.0}}
 
 event: result
 data: {"status": "ok", "server": "Nuremberg, Germany (Hetzner)", "server_url": "https://speed.example.de/", "country_code": "de", "download_mbit": 248.5, "upload_mbit": 47.8, "rtt_ms": 23.1, "jitter_ms": 1.6, "stored": true}

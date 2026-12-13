@@ -52,6 +52,8 @@ def test_corrupt_challenge_entries_are_ignored_without_dropping_valid_entries(tm
 				"string-expiry": {"key_auth": "bad.key", "expires": "later"},
 				"boolean-expiry": {"key_auth": "bad.key", "expires": True},
 				"infinite-expiry": {"key_auth": "bad.key", "expires": float("inf")},
+				"oversized-expiry": {"key_auth": "bad.key", "expires": 10**400},
+				"invalid/token": {"key_auth": "bad.key", "expires": now + 60},
 				"not-an-entry": "bad",
 			}
 		)
