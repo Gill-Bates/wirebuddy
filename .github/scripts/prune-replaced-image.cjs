@@ -94,6 +94,33 @@ async function snapshotRepository({ client }) {
   return { tags, digests: [...digests] };
 }
 
+/**
+ * Adds the digests of an earlier run's snapshot to this run's snapshot, so a later override can finish
+ * a cleanup that stopped after the old tags were gone. Deletion still skips every digest a live tag references.
+ * @param {{tags: string[], digests: string[]}} snapshot
+ * @param {unknown} previous parsed earlier snapshot
+ * @returns {{tags: string[], digests: string[]}}
+ */
+function carryForwardDigests(snapshot, previous) {
+  const carried = previous && typeof previous === 'object' ? previous.digests : undefined;
+  if (!Array.isArray(carried)) throw new Error('Previous snapshot has no digest list');
+  const invalid = carried.filter((digest) => typeof digest !== 'string' || !DIGEST_RE.test(digest));
+  if (invalid.length > 0) throw new Error('Previous snapshot contains an invalid digest');
+  return { ...snapshot, digests: [...new Set([...snapshot.digests, ...carried])] };
+}
+
+/**
+ * @param {object} input `{github, owner, repo, name}`; `github` is the github-script Octokit client.
+ * @returns {Promise<number|null>} run id of the newest unexpired artifact called `name`, or null
+ */
+async function findPreviousSnapshotRunId({ github, owner, repo, name }) {
+  const { data } = await github.rest.actions.listArtifactsForRepo({ owner, repo, name, per_page: 100 });
+  const artifact = data.artifacts
+    .filter((item) => !item.expired && item.workflow_run && item.workflow_run.id)
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+  return artifact ? artifact.workflow_run.id : null;
+}
+
 function printHeader(log, version) {
   log(`Script: ${SCRIPT_NAME}`);
   log(`Description: ${SCRIPT_DESCRIPTION}`);
@@ -173,6 +200,8 @@ module.exports = {
   manifestChildren,
   snapshotRepository,
   snapshotDockerHub,
+  carryForwardDigests,
+  findPreviousSnapshotRunId,
   createRegistryClient,
   fetchRegistryToken,
 };

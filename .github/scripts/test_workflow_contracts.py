@@ -359,7 +359,12 @@ class ManualOverrideBuildContractTest(unittest.TestCase):
 		self.assertIn("dockerhub-before-override", job)
 		self.assertIn("prune-replaced-image.cjs", job)
 		self.assertIn("sparse-checkout: .github/scripts", job)
-		self.assertIn("snapshotDockerHub", job_block("docker-build", "meta"))
+		meta = job_block("docker-build", "meta")
+		self.assertIn("snapshotDockerHub", meta)
+		self.assertIn("carryForwardDigests", meta)
+		self.assertIn("findPreviousSnapshotRunId", meta)
+		self.assertIn("run-id: ${{ steps.previous_snapshot.outputs.run_id }}", meta)
+		self.assertIn("actions: read", meta)
 		self.assertIn("needs.meta.outputs.override == 'true'", job_block("docker-build", "cleanup-dockerhub-tags"))
 		self.assertIn("sparse-checkout: .github/scripts", job)
 

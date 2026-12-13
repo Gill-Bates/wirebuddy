@@ -68,6 +68,7 @@ jobs:
     # deployment rule on it (tags v* only) guards all of them.
     environment: release
     permissions:
+      actions: read
       contents: read
     env:
       SOURCE_BRANCH: ${{ inputs.branch || '' }}
@@ -245,10 +246,38 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: python3 .github/scripts/release_tags.py check-override-safe
 
+      # An earlier override may have stopped after removing the old tags; their digests
+      # are then only in its snapshot, so this run carries them forward.
+      - name: Find the snapshot of the previous override
+        id: previous_snapshot
+        if: env.OVERRIDE_IMAGE == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { findPreviousSnapshotRunId } = require('./.github/scripts/prune-replaced-image.cjs');
+            const runId = await findPreviousSnapshotRunId({
+              github,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              name: 'dockerhub-before-override',
+            });
+            core.info(runId ? `Carrying forward the snapshot of run ${runId}.` : 'No earlier snapshot to carry forward.');
+            core.setOutput('run_id', runId ? String(runId) : '');
+
+      - name: Download the previous snapshot
+        if: env.OVERRIDE_IMAGE == 'true' && steps.previous_snapshot.outputs.run_id != ''
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: dockerhub-before-override
+          path: ${{ runner.temp }}/previous-snapshot
+          run-id: ${{ steps.previous_snapshot.outputs.run_id }}
+          github-token: ${{ github.token }}
+
       - name: Snapshot all tagged Docker Hub manifests
         if: env.OVERRIDE_IMAGE == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
+          PREVIOUS_SNAPSHOT_PATH: ${{ runner.temp }}/previous-snapshot/dockerhub-snapshot.json
           IMAGE_NAME: ${{ format('{0}/wirebuddy', secrets.DOCKERHUB_USERNAME) }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -257,14 +286,17 @@ jobs:
         with:
           script: |
             const fs = require('node:fs');
-            const { snapshotDockerHub } = require('./.github/scripts/prune-replaced-image.cjs');
-            const snapshot = await snapshotDockerHub({
+            const { snapshotDockerHub, carryForwardDigests } = require('./.github/scripts/prune-replaced-image.cjs');
+            let snapshot = await snapshotDockerHub({
               imageName: process.env.IMAGE_NAME,
               username: process.env.DOCKERHUB_USERNAME,
               password: process.env.DOCKERHUB_TOKEN,
               version: process.env.SOURCE_SHA,
               log: (message) => core.info(message),
             });
+            if (fs.existsSync(process.env.PREVIOUS_SNAPSHOT_PATH)) {
+              snapshot = carryForwardDigests(snapshot, JSON.parse(fs.readFileSync(process.env.PREVIOUS_SNAPSHOT_PATH, 'utf8')));
+            }
             fs.writeFileSync(process.env.SNAPSHOT_PATH, JSON.stringify(snapshot));
             core.info(`Captured ${snapshot.tags.length} tags and ${snapshot.digests.length} manifest digests.`);
 
