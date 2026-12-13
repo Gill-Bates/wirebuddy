@@ -106,6 +106,42 @@ def test_settings_report_the_running_stream_to_admins_only(tmp_path):
 	assert read(0) is None
 
 
+def test_busy_run_is_not_stored_as_a_measurement(monkeypatch, tmp_path):
+	session, _ = _run_manual(monkeypatch, tmp_path, {"status": "busy"})
+	assert session.result_payload == {"status": "busy", "stored": False}
+
+
+def test_latest_result_is_the_masters_not_a_nodes(conn, tmp_path):
+	from app.db import tsdb
+
+	def append(value):
+		tsdb.append_point(tmp_path, peer_key=speedtest_api.SPEEDTEST_TSDB_KEY, metric=speedtest_api.SPEEDTEST_TSDB_METRIC, value=value)
+
+	append({**_OK_RESULT, "server": "master"})
+	append({**_OK_RESULT, "server": "node", "node_id": "n1"})
+	assert speedtest_api._get_latest_speedtest_result_sync(tmp_path, conn)["server"] == "master"
+
+
+def test_clearing_results_removes_master_and_node_results_only(conn):
+	from app.db.sqlite_settings import (
+		clear_speedtest_last_results,
+		get_node_speedtest_last_results,
+		get_setting,
+		get_speedtest_last_result,
+		set_node_speedtest_last_result,
+		set_setting,
+		set_speedtest_last_result,
+	)
+
+	set_speedtest_last_result(conn, _OK_RESULT)
+	set_node_speedtest_last_result(conn, "n1", _OK_RESULT)
+	set_setting(conn, "speedtest_last_run_at", "2026-01-01T00:00:00+00:00")
+	clear_speedtest_last_results(conn)
+	assert get_speedtest_last_result(conn) is None
+	assert get_node_speedtest_last_results(conn, {"n1"}) == {}
+	assert get_setting(conn, "speedtest_last_run_at") is not None
+
+
 # ─── nightly window scheduling (02:00-04:00 UTC) ─────────────────────────────
 _PROCESS_ZONES = ["UTC", "Europe/Berlin", "America/New_York", "Pacific/Auckland"]
 

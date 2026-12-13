@@ -48,6 +48,7 @@ __all__ = [
 	"TSDB_RETENTION_OPTIONS",
 	# Blocklist
 	"clear_blocklist_disabled_until",
+	"clear_speedtest_last_results",
 	# Core operations
 	"delete_setting",
 	"get_blocklist_disabled_until",
@@ -889,6 +890,17 @@ def set_node_speedtest_last_result(
 ) -> None:
 	"""Persist the last successful speedtest result for a node."""
 	_set_json_dict(conn, _node_speedtest_last_result_key(node_id), result)
+
+
+def clear_speedtest_last_results(conn: sqlite3.Connection) -> int:
+	"""Delete the stored last speedtest results of the master and of every node."""
+	prefix = _node_speedtest_last_result_key("")
+	with transaction(conn):
+		cur = conn.execute(
+			"DELETE FROM settings WHERE key = ? OR substr(key, 1, ?) = ?",
+			("speedtest_last_result", len(prefix), prefix),
+		)
+		return cur.rowcount
 
 
 def get_speedtest_last_run_at(conn: sqlite3.Connection) -> datetime | None:

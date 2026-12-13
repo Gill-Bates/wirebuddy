@@ -35,6 +35,7 @@ from ..db.sqlite_nodes import get_all_nodes
 from ..db.sqlite_runtime import close_connection, connect, transaction
 from ..db.sqlite_settings import (
 	SPEEDTEST_RETENTION_OPTIONS,
+	clear_speedtest_last_results,
 	get_node_speedtest_last_results,
 	get_speedtest_enabled,
 	get_speedtest_last_result,
@@ -66,6 +67,7 @@ SPEEDTEST_RUN_TIMEOUT_SECONDS = 120
 SPEEDTEST_HISTORY_DEFAULT_LIMIT = 500
 SPEEDTEST_HISTORY_MAX_LIMIT = 5000
 SPEEDTEST_TSDB_FETCH_CAP = 10_000
+SPEEDTEST_LATEST_SCAN_LIMIT = 200  # newest shared-series points scanned for the master result
 SPEEDTEST_PROGRESS_QUEUE_SIZE = 32  # SSE progress event queue capacity
 SPEEDTEST_SQLITE_TIMEOUT_SECONDS = 5.0
 SPEEDTEST_TSDB_TIMEOUT_SECONDS = 10.0
@@ -256,6 +258,15 @@ def _persist_speedtest_state_sync(
 		close_connection(db_conn)
 
 
+def _clear_speedtest_results_sync(db_path: Path) -> None:
+	"""Remove the stored last results of the master and all nodes from SQLite."""
+	db_conn = connect(db_path)
+	try:
+		clear_speedtest_last_results(db_conn)
+	finally:
+		close_connection(db_conn)
+
+
 async def _persist_speedtest_state(
 	db_path: Path,
 	*,
@@ -289,14 +300,15 @@ def _get_latest_speedtest_result_sync(
 			tsdb_dir,
 			peer_key=SPEEDTEST_TSDB_KEY,
 			metric=SPEEDTEST_TSDB_METRIC,
-			count=1,
+			count=SPEEDTEST_LATEST_SCAN_LIMIT,
 		)
 	except (OSError, ValueError) as exc:
 		_log.warning("Failed to read latest speedtest result from TSDB: %s", exc)
 		points = []
 
-	if points:
-		point = points[0]
+	# The TSDB series is shared with the nodes; this is the master's own result.
+	point = next((p for p in reversed(points) if _matches_node_filter(p.value, None)), None)
+	if point is not None:
 		data = dict(point.value) if isinstance(point.value, dict) else {}
 		data["ts"] = point.ts.isoformat()
 		return data
@@ -435,7 +447,7 @@ async def _run_speedtest_core(
 			timeout=SPEEDTEST_RUN_TIMEOUT_SECONDS,
 		)
 		run_completed = True
-		if result.get("status") != "error":
+		if result.get("status") == "ok":
 			measured_at = utcnow()
 			result = {**result, "ts": measured_at.isoformat()}
 			persisted_result = result
@@ -451,7 +463,7 @@ async def _run_speedtest_core(
 			await _persist_speedtest_state(cfg.db_path, result=persisted_result)
 
 	stored = False
-	if result is not None and result.get("status") != "error":
+	if result is not None and result.get("status") == "ok":
 		# The point's own timestamp is the TSDB's ts; the value stays without a duplicate.
 		stored = await _store_speedtest_result(cfg.tsdb_dir, {k: v for k, v in result.items() if k != "ts"}, at=measured_at)
 
@@ -759,6 +771,12 @@ async def purge_speedtest_data(
 			)
 		except OSError as exc:
 			_log.warning("Failed to delete speedtest data: %s", exc)
+			raise HTTPException(status_code=500, detail="Failed to delete speedtest data") from None
+
+		try:
+			await run_in_threadpool(_clear_speedtest_results_sync, cfg.db_path)
+		except sqlite3.Error as exc:
+			_log.warning("Failed to clear stored speedtest results: %s", exc)
 			raise HTTPException(status_code=500, detail="Failed to delete speedtest data") from None
 
 	return ok_response(message=f"Speedtest data deleted ({deleted_bytes} bytes)")

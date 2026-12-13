@@ -441,7 +441,7 @@
 
             const streamId = String(data.active_stream_id || storedStreamId() || '').trim();
             if (/^[a-f0-9]{32}$/i.test(streamId)) {
-                resumeSpeedtestStream(streamId);
+                resumeSpeedtestStream(streamId, data.last_result);
             } else if (data.last_result && typeof data.last_result === 'object') {
                 showSpeedtestResult(data.last_result);
             } else {
@@ -518,7 +518,7 @@
         }
     }
 
-    function resumeSpeedtestStream(streamId) {
+    function resumeSpeedtestStream(streamId, lastResult) {
         state.running = true;
         const runId = ++state.runId;
         refreshElements();
@@ -530,6 +530,12 @@
         clearLiveRate();
 
         void runSpeedtestWithSSE(status, progress, streamId).catch((error) => {
+            if (error?.speedtestExpired) {
+                // The run is gone from the server; fall back to the last stored measurement.
+                if (lastResult && typeof lastResult === 'object') showSpeedtestResult(lastResult);
+                else void loadLastSpeedtest();
+                return;
+            }
             if (!error?.speedtestReported && !error?.speedtestCancelled) reportSpeedtestError(error.message);
         }).finally(() => {
             if (runId === state.runId) {
@@ -601,8 +607,13 @@
                 finish(() => {
                     try {
                         const data = JSON.parse(e.data);
-                        handleSpeedtestResult(data);
                         clearStoredStreamId(existingStreamId || es.url.split('/').pop());
+                        if (data?.status === 'error') {
+                            reportSpeedtestError(data.reason);
+                            reject(createReportedError(data.reason));
+                            return;
+                        }
+                        handleSpeedtestResult(data);
                         resolve(data);
                     } catch (error) {
                         reject(error);
@@ -628,7 +639,9 @@
                 if (completed || state.activeEventSource !== es) return;
                 if (es.readyState === EventSource.CLOSED) {
                     clearStoredStreamId(existingStreamId || es.url.split('/').pop());
-                    finish(() => reject(new Error('Speedtest stream expired')));
+                    const expired = new Error('Speedtest stream expired');
+                    expired.speedtestExpired = true;
+                    finish(() => reject(expired));
                 }
             };
 
@@ -686,6 +699,7 @@
                 'warning'
             );
             if (!ok) {
+                state.retentionPendingDays = null;
                 await loadStats();
                 state.retentionSaving = false;
                 return;
