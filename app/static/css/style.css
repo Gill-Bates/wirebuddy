@@ -18,6 +18,10 @@
     --wb-warning: #ffc107;
     --wb-info: #0dcaf0;
     --wb-info-strong: #0a58ca;
+
+    /* Text/border cyan: --wb-info is an accent and fails text contrast on light surfaces. */
+    --wb-info-text: #087990;
+    --wb-info-text-hover: #055160;
     --wb-secondary: #6c757d;
     --wb-sidebar-link-color: #4b5563;
     --wb-bg-soft: #f8f9fa;
@@ -66,6 +70,8 @@
     --wb-monospace-bg: rgb(255 255 255 / 8%);
     --wb-accent-red-strong: #ff8aa5;
     --wb-info-strong: #6edff6;
+    --wb-info-text: #6edff6;
+    --wb-info-text-hover: #9be7fb;
     --wb-danger-strong: #a82024;
     --wb-status-danger: #ff6384;
     --wb-status-warning: #ffcd39;
@@ -409,7 +415,7 @@ html.login-page[data-bs-theme="dark"] .login-card {
 }
 
 .wb-btn:focus-visible {
-    outline: 2px solid var(--wb-primary);
+    outline: 2px solid var(--wb-focus-ring);
     outline-offset: 2px;
     box-shadow: 0 1px 3px rgb(0 0 0 / 8%);
 }
@@ -538,17 +544,47 @@ html.login-page[data-bs-theme="dark"] .login-card {
     box-shadow: 0 2px 6px rgb(0 0 0 / 12%);
 }
 
+.btn.btn-outline-primary {
+    --wb-btn-focus-color: var(--wb-primary);
+    --bs-btn-bg: transparent;
+    --bs-btn-border-color: var(--wb-primary);
+    --bs-btn-color: var(--wb-primary);
+    --bs-btn-hover-bg: var(--wb-primary);
+    --bs-btn-hover-border-color: var(--wb-primary);
+    --bs-btn-hover-color: #fff;
+    --bs-btn-active-bg: var(--wb-primary-hover);
+    --bs-btn-active-border-color: var(--wb-primary-hover);
+    --bs-btn-active-color: #fff;
+    --bs-btn-disabled-bg: transparent;
+    --bs-btn-disabled-border-color: var(--wb-primary);
+    --bs-btn-disabled-color: var(--wb-primary);
+    --bs-btn-focus-shadow-rgb: var(--bs-primary-rgb);
+
+    box-shadow: 0 1px 3px rgb(var(--bs-primary-rgb), 0.1);
+}
+
+.btn.btn-outline-primary:hover {
+    box-shadow: 0 2px 6px rgb(var(--bs-primary-rgb), 0.25);
+}
+
+.btn.btn-outline-primary:focus-visible {
+    outline: 2px solid var(--wb-focus-ring);
+    outline-offset: 2px;
+}
+
 .btn.btn-outline-info {
     --wb-btn-focus-color: var(--wb-info);
     --bs-btn-bg: transparent;
-    --bs-btn-border-color: var(--wb-info);
-    --bs-btn-color: var(--wb-info);
+    --bs-btn-border-color: var(--wb-info-text);
+    --bs-btn-color: var(--wb-info-text);
     --bs-btn-hover-bg: rgb(13 202 240 / 8%);
-    --bs-btn-hover-border-color: #0dcaf0;
-    --bs-btn-hover-color: #0aa2c0;
+    --bs-btn-hover-border-color: var(--wb-info-text-hover);
+    --bs-btn-hover-color: var(--wb-info-text-hover);
     --bs-btn-active-bg: rgb(13 202 240 / 12%);
-    --bs-btn-active-border-color: #0aa2c0;
-    --bs-btn-active-color: #0aa2c0;
+    --bs-btn-active-border-color: var(--wb-info-text-hover);
+    --bs-btn-active-color: var(--wb-info-text-hover);
+    --bs-btn-disabled-color: var(--wb-info-text);
+    --bs-btn-disabled-border-color: var(--wb-info-text);
 
     box-shadow: 0 1px 3px rgb(13 202 240 / 10%);
 }
@@ -597,9 +633,16 @@ html.login-page[data-bs-theme="dark"] .login-card {
 
 /* Dark mode adjustments for outline buttons */
 [data-bs-theme="dark"] .btn.btn-outline-primary {
+    --bs-btn-border-color: #ff9496;
     --bs-btn-color: #ff9496;
     --bs-btn-hover-bg: rgb(var(--bs-primary-rgb), 0.15);
+    --bs-btn-hover-border-color: #ff9496;
     --bs-btn-hover-color: #ffb4b6;
+    --bs-btn-active-bg: rgb(var(--bs-primary-rgb), 0.25);
+    --bs-btn-active-border-color: #ff9496;
+    --bs-btn-active-color: #ffb4b6;
+    --bs-btn-disabled-border-color: #ff9496;
+    --bs-btn-disabled-color: #ff9496;
 }
 
 [data-bs-theme="dark"] .btn.btn-outline-secondary {
@@ -621,9 +664,9 @@ html.login-page[data-bs-theme="dark"] .login-card {
 }
 
 [data-bs-theme="dark"] .btn.btn-outline-info {
-    --bs-btn-color: #6edff6;
+    --bs-btn-border-color: var(--wb-info);
     --bs-btn-hover-bg: rgb(13 202 240 / 15%);
-    --bs-btn-hover-color: #9be7fb;
+    --bs-btn-hover-border-color: var(--wb-info);
 }
 
 [data-bs-theme="dark"] .btn.btn-outline-success {
@@ -647,6 +690,7 @@ html.login-page[data-bs-theme="dark"] .login-card {
 }
 
 [data-bs-theme="dark"] .btn.btn-outline-secondary:hover,
+[data-bs-theme="dark"] .btn.btn-outline-primary:hover,
 [data-bs-theme="dark"] .btn.btn-outline-info:hover,
 [data-bs-theme="dark"] .btn.btn-outline-success:hover,
 [data-bs-theme="dark"] .btn.btn-outline-warning:hover,
@@ -725,14 +769,14 @@ html.login-page[data-bs-theme="dark"] .login-card {
 /* ── Icon buttons focus indicator ───────────────────────────── */
 .btn-icon:focus,
 .btn-icon:focus-visible {
-    outline: 2px solid var(--wb-primary);
+    outline: 2px solid var(--wb-focus-ring);
     outline-offset: 2px;
 }
 
 /* ── Form range (sliders) focus indicator ───────────────────── */
 .form-range:focus,
 .form-range:focus-visible {
-    outline: 2px solid var(--wb-primary);
+    outline: 2px solid var(--wb-focus-ring);
     outline-offset: 2px;
 }
 
@@ -911,7 +955,7 @@ html.login-page[data-bs-theme="dark"] .login-card {
    Sidebar
    ----------------------------------------------------------------------------- */
 .sidebar {
-    width: 240px;
+    width: var(--wb-sidebar-width);
     background-color: var(--wb-bg-soft);
     border-right: 1px solid var(--wb-border-subtle-light);
     flex-shrink: 0;
@@ -935,6 +979,14 @@ html.login-page[data-bs-theme="dark"] .login-card {
     transition: background-color 0.15s ease-in-out;
 }
 
+.sidebar .nav-link:focus-visible {
+    outline: 2px solid var(--wb-focus-ring);
+    outline-offset: 2px;
+
+    /* Replaces Bootstrap's blue nav-link focus halo. */
+    box-shadow: none;
+}
+
 :where(.sidebar .nav-link:hover) {
     background-color: var(--wb-border-subtle-light);
 }
@@ -946,11 +998,6 @@ html.login-page[data-bs-theme="dark"] .login-card {
 .sidebar .nav-link.active {
     background-color: var(--wb-primary);
     color: white;
-}
-
-:where(.sidebar .nav-link:focus-visible) {
-    outline: 2px solid var(--wb-primary);
-    outline-offset: -2px;
 }
 
 .sidebar .nav-link .material-icons {
@@ -985,7 +1032,7 @@ html.login-page[data-bs-theme="dark"] .login-card {
     .wb-shell::after {
         content: "";
         position: absolute;
-        left: 240px;
+        left: var(--wb-sidebar-width);
         top: 0;
         bottom: var(--wb-footer-height);
         width: 1px;
@@ -1016,12 +1063,26 @@ html.login-page[data-bs-theme="dark"] .login-card {
     overflow: hidden auto;
 }
 
+/* Glows only: no background-color here; light shows the body, dark the body-bg set for .main-content above. */
+html:not(.login-page) .main-content {
+    background-image:
+        radial-gradient(ellipse at 85% 5%, var(--wb-page-glow-brand), transparent 65%),
+        radial-gradient(ellipse at 5% 95%, var(--wb-page-glow-slate), transparent 70%);
+}
+
+@media (forced-colors: active) {
+    html:not(.login-page) .main-content {
+        background-image: none;
+    }
+}
+
 /* The page wrapper (.wb-page) already starts and ends in --wb-space-3, so on desktop the scroll owner
    adds no vertical padding: the shell reserves the footer, the page the top and bottom spacing, each
    exactly once. A doubled top inset made the dashboard overflow by a few pixels (ghost scroll). */
 @media (width >=992px) {
     .main-content {
         padding-block: 0;
+        padding-inline: 4rem;
     }
 }
 
@@ -1166,7 +1227,7 @@ html.login-page[data-bs-theme="dark"] .login-card {
     }
 }
 
-/* Mobile Navigation Grid (2×3) */
+/* Two-column mobile navigation grid */
 .navbar-mobile-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -1348,10 +1409,10 @@ html.login-page[data-bs-theme="dark"] .login-card {
     opacity: var(--wb-empty-state-opacity, 0.58);
 }
 
+/* No opacity here: the faded icon is decorative, the text must keep its 4.5:1 contrast. */
 .chart-empty-state-text {
     font-weight: 500;
     color: var(--wb-empty-state-color, var(--bs-secondary-color));
-    opacity: var(--wb-empty-state-opacity, 0.58);
 }
 
 .chart-empty-state-text.small {

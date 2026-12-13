@@ -7,8 +7,8 @@
 # Related: ci.yml (gate), docker-build.yml (release, re-triggers this workflow);
 #   .github/workflows/AGENTS.md.
 #
-name: 04 · Deploy Documentation
-run-name: 04-docs-build-${{ github.run_number }}
+name: Deploy Documentation
+run-name: docs-build-${{ github.run_number }}
 on:
   push:
     branches:
@@ -18,10 +18,10 @@ on:
       - 'zensical.toml'
       - 'CHANGELOG.md'
       - 'LICENSE'
-      # The docs toolchain is the docs extra in pyproject.toml, read by
-      # tools/pyproject-deps.py, so a bump to either re-runs build and scan.
+      # The docs toolchain is the docs group in pyproject.toml, resolved in
+      # uv.lock, so a bump to either re-runs build and scan.
       - 'pyproject.toml'
-      - 'tools/pyproject-deps.py'
+      - 'uv.lock'
       - '.trivyignore'
       - '.github/scripts/**'
       - '.github/workflows/docs-build.yml'
@@ -34,7 +34,7 @@ on:
   # rebuilding after every successful release keeps the site in step with it.
   workflow_run:
     workflows:
-      - '03 · Build & Push Docker Image'
+      - 'Docker Multi-Arch Build'
     types:
       - completed
   schedule:
@@ -76,31 +76,30 @@ jobs:
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: '3.14'
-          cache: pip
-          cache-dependency-path: pyproject.toml
+      - name: Set up uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          # Same version as ARG UV_VERSION in docker/Dockerfile; uv.lock pins the packages.
+          version: '0.12.1'
       # Prints the agent banner and points TMPDIR, TMP and TEMP at the job temp directory.
       - name: Agent banner and job temp directory
         run: python3 .github/scripts/ci_job_setup.py
-      # Only the docs extra is installed: `.[docs]` would also pull the project and
-      # its private runtime dependencies.
+      # Only the docs group is installed: the project and its private runtime
+      # dependencies stay out, so this job needs no token.
       - name: Install dependencies
         run: |
           set -euo pipefail
-          requirements="$RUNNER_TEMP/requirements-docs.txt"
-          python3 tools/pyproject-deps.py docs > "$requirements"
-          test -s "$requirements"
-          cat "$requirements"
-          python -m pip install --upgrade pip
-          pip install -r "$requirements"
-          python -m pip check
+          uv sync --locked --no-install-project --only-group docs
+          uv pip check
       # The exact package set the site is built with; security-scan scans this file.
       # Trivy's pip analyzer only reads a file named like requirements.txt, and the
-      # extra names direct dependencies only.
+      # frozen list also names the transitive packages.
       - name: Freeze the build environment
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/docs-scan"
-          python -m pip freeze --all > "$RUNNER_TEMP/docs-scan/requirements.txt"
+          uv pip freeze > "$RUNNER_TEMP/docs-scan/requirements.txt"
+          test -s "$RUNNER_TEMP/docs-scan/requirements.txt"
           cat "$RUNNER_TEMP/docs-scan/requirements.txt"
       - name: Upload frozen docs environment
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -116,7 +115,7 @@ jobs:
           cp CHANGELOG.md docs/changelog.md
           cp LICENSE docs/license.md
       - name: Build documentation
-        run: zensical build --config-file zensical.toml --strict --clean
+        run: uv run --no-sync zensical build --config-file zensical.toml --strict --clean
       - name: Check built site output
         run: test -s site/index.html && test -s site/stylesheets/extra.css
       # The site is published below /wirebuddy/, so root-relative URLs carry that

@@ -83,6 +83,7 @@ def create_interface(
 	post_down: str | None = None,
 	address6: str | None = None,
 	show_on_dashboard: bool = True,
+	hooks_auto: bool = False,
 ) -> int:
 	"""Create a new WireGuard interface in the database."""
 	now = utcnow()
@@ -96,9 +97,9 @@ def create_interface(
 			"""
 			INSERT INTO interfaces (
 				name, private_key, public_key, address, address6, listen_port,
-				client_endpoint_port, dns, post_up, post_down, show_on_dashboard, is_enabled, created_at, updated_at
+				client_endpoint_port, dns, post_up, post_down, hooks_auto, show_on_dashboard, is_enabled, created_at, updated_at
 			)
-			VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 1, ?, ?)
+			VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 1, ?, ?)
 			""",
 			(
 				name,
@@ -110,6 +111,7 @@ def create_interface(
 				dns,
 				post_up,
 				post_down,
+				int(hooks_auto),
 				int(show_on_dashboard),
 				now,
 				now,
@@ -135,6 +137,7 @@ def update_interface(
 	post_up: str | None,
 	post_down: str | None,
 	show_on_dashboard: bool | None = None,
+	hooks_auto: bool | None = None,
 ) -> bool:
 	"""Update mutable settings of an existing WireGuard interface."""
 	now = utcnow()
@@ -145,6 +148,9 @@ def update_interface(
 	with transaction(conn, immediate=True):
 		columns = "address = ?, address6 = ?, listen_port = ?, dns = ?, post_up = ?, post_down = ?"
 		params: list = [address, address6, listen_port, dns, post_up, post_down]
+		if hooks_auto is not None:
+			columns += ", hooks_auto = ?"
+			params.append(int(hooks_auto))
 		if show_on_dashboard is not None:
 			columns += ", show_on_dashboard = ?"
 			params.append(int(show_on_dashboard))

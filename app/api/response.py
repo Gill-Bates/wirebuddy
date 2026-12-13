@@ -8,11 +8,9 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal
 
 from pydantic import BaseModel
-
-T = TypeVar("T")
 
 
 class OkResponse[T](BaseModel):

@@ -51,7 +51,7 @@ from ..utils.rate_limit import RATE_LIMIT_HEAVY, rate_limit
 from ..utils.time import utcnow
 from .auth import require_admin
 from .response import ok_response
-from .wireguard_stats import TRAFFIC_RANGE_TO_HOURS
+from .wireguard_stats import TRAFFIC_RANGE_PATTERN, TRAFFIC_RANGE_TO_HOURS
 from .wireguard_utils import bytes_to_unit, select_display_unit
 
 _log = logging.getLogger(__name__)
@@ -59,8 +59,6 @@ _log = logging.getLogger(__name__)
 router = APIRouter(tags=["wireguard"])
 
 __all__ = ["router"]
-
-# Synthetic TSDB key for country traffic snapshots (written by scheduler)
 
 # Cap peer names per country in the response
 _MAX_PEER_NAMES = 20
@@ -73,7 +71,7 @@ _MAX_PEER_NAMES = 20
 # Cache results for a short TTL matching the scheduler sampling interval.
 
 _CACHE_TTL_SECONDS = 30.0  # Match scheduler sampling interval
-_CACHE_MAX_ENTRIES = 50  # Bounded LRU (hours × peer combinations)
+_CACHE_MAX_ENTRIES = 50  # Bounded, oldest-first eviction (hours × peer combinations)
 
 
 @dataclass
@@ -737,7 +735,7 @@ async def _handle_traffic_request(
 	current_user: sqlite3.Row,
 ) -> Any:
 	"""Shared endpoint flow for country and ASN traffic queries."""
-	resolved_hours = _resolve_hours(None, hours)
+	resolved_hours = hours
 	validated_peer = _validate_peer_filter(peer)
 	cache_key = (tsdb_dir, resolved_hours, validated_peer)
 
@@ -770,7 +768,7 @@ async def _handle_traffic_request(
 @router.get("/stats/traffic-by-country", response_model=None, dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 async def get_traffic_by_country(
 	hours: int = Query(24, ge=1, le=8760, description="Hours of history (1-8760)"),
-	range_key: str | None = Query(None, pattern="^(6h|24h|7d|30d|90d|180d|y1)$"),
+	range_key: str | None = Query(None, pattern=TRAFFIC_RANGE_PATTERN),
 	peer: str | None = Query(None, description="Filter by peer name", max_length=255),
 	tsdb_dir: Path = Depends(get_tsdb_dir),
 	current_user: sqlite3.Row = Depends(require_admin),
@@ -873,7 +871,7 @@ def _compute_asn_traffic(
 @router.get("/stats/traffic-by-asn", response_model=None, dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 async def get_traffic_by_asn(
 	hours: int = Query(24, ge=1, le=8760, description="Hours of history (1-8760)"),
-	range_key: str | None = Query(None, pattern="^(6h|24h|7d|30d|90d|180d|y1)$"),
+	range_key: str | None = Query(None, pattern=TRAFFIC_RANGE_PATTERN),
 	peer: str | None = Query(None, description="Filter by peer name", max_length=255),
 	tsdb_dir: Path = Depends(get_tsdb_dir),
 	current_user: sqlite3.Row = Depends(require_admin),

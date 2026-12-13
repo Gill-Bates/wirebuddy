@@ -1,5 +1,5 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-21 | Updated: 2026-11-22 -->
+<!-- Generated: 2026-09-21 | Updated: 2026-12-13 -->
 # tasks
 
 ## Purpose
@@ -9,7 +9,7 @@ Background jobs run by the app scheduler (`app/utils/scheduler.py`). `scheduler_
 | File | Description |
 |------|-------------|
 | `scheduler_config.py` | `register_all_tasks(scheduler, ctx)`: registers every job via `_bind(ctx, fn)`; computes the backup wall-clock delay (next 03:00 UTC) and registers the backup and speedtest with `next_delay` so each run is rescheduled to the next calendar slot; one-shot conntrack accounting init |
-| `scheduled.py` | Job bodies: blocklist updates, TSDB maintenance and sampling (WireGuard counters, country/ASN traffic, network stats), GeoIP updates, DNS watchdog, ad-blocker timer, nightly speedtest, scheduled backup, node health monitoring |
+| `scheduled.py` | Job bodies: blocklist updates, TSDB maintenance and sampling (WireGuard counters, country/ASN traffic, network stats), GeoIP updates, DNS watchdog, ad-blocker timer, nightly speedtest, scheduled backup, node health monitoring; the WireGuard dump task also persists a newer last handshake and endpoint IP per peer |
 | `db_inputs.py` | Sync DB/input readers shared by `app/main.py` and the tasks, run via `asyncio.to_thread`: settings and retention readers, `parse_wg_dump_counters`, peer identity map, ad-blocker timer check and Unbound reload |
 | `maintenance.py` | SQLite maintenance (WAL checkpoint/analyze/optimize), weekly integrity check, TSDB retention cleanup, expired session, passkey-challenge and login-attempt purge, acked `node_commands` cleanup |
 | `__init__.py` | Package docstring only |

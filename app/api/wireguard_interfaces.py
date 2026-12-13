@@ -27,7 +27,7 @@ from ..utils.rate_limit import RATE_LIMIT_HEAVY, rate_limit
 from .auth import get_current_user, require_admin
 from .response import OkResponse
 from .wireguard_isolation import apply_client_isolation_runtime, cleanup_client_isolation
-from .wireguard_utils import run_wg_command, validate_interface_name
+from .wireguard_utils import has_applied_snapshot, run_wg_command, validate_interface_name, wg_quick_down, wg_quick_up
 
 _log = logging.getLogger(__name__)
 _WG_COMMAND_TIMEOUT_SECONDS = 30.0
@@ -98,7 +98,7 @@ async def _shutdown_after_failed_isolation(name: str) -> None:
 	If the forced shutdown itself fails, this only logs — the caller still
 	raises so the admin sees the failure and the interface's real state.
 	"""
-	down_code, _, down_stderr = await _run_wg_command_with_timeout("wg-quick", "down", name)
+	down_code, _, down_stderr = await wg_quick_down(name, _run_wg_command_with_timeout)
 	if down_code != 0:
 		_log.error(
 			"Failed to bring down interface %s after isolation failure, interface may still be running WITHOUT isolation: %s",
@@ -232,7 +232,7 @@ async def interface_up(
 	"""Bring up a WireGuard interface."""
 	validate_interface_name(name)
 
-	code, _, stderr = await _run_wg_command_with_timeout("wg-quick", "up", name)
+	code, _, stderr = await wg_quick_up(name, _run_wg_command_with_timeout)
 	if code != 0:
 		raise HTTPException(status_code=500, detail=f"Failed to bring up interface: {stderr}")
 
@@ -275,7 +275,8 @@ async def interface_down(
 
 	# Check if interface exists at all (active or configured)
 	config_file = WG_CONFIG_PATH / f"{name}.conf"
-	has_config = config_file.is_file()
+	# An applied snapshot lets wg-quick tear down even when the live .conf is gone.
+	has_config = config_file.is_file() or has_applied_snapshot(name)
 
 	code, _, _ = await _run_wg_command_with_timeout("wg", "show", name)
 	is_active = code == 0
@@ -289,7 +290,7 @@ async def interface_down(
 	# access to each other.
 	if has_config:
 		# Normal case: config file exists, use wg-quick
-		code, _, stderr = await _run_wg_command_with_timeout("wg-quick", "down", name)
+		code, _, stderr = await wg_quick_down(name, _run_wg_command_with_timeout)
 		if code != 0:
 			raise HTTPException(status_code=500, detail=f"Failed to bring down interface: {stderr}")
 	else:
@@ -322,14 +323,14 @@ async def interface_restart(
 
 	# Stop first, then clear isolation: a failed shutdown must never leave a
 	# running interface with its isolation rules already removed.
-	down_code, _, down_stderr = await _run_wg_command_with_timeout("wg-quick", "down", name)
+	down_code, _, down_stderr = await wg_quick_down(name, _run_wg_command_with_timeout)
 	if down_code != 0:
 		_log.error("INTERFACE_RESTART down failed: name=%s stderr=%s", name, down_stderr)
 		raise HTTPException(status_code=500, detail=f"Failed to stop interface: {down_stderr}")
 
 	await cleanup_client_isolation(name)
 
-	code, _, stderr = await _run_wg_command_with_timeout("wg-quick", "up", name)
+	code, _, stderr = await wg_quick_up(name, _run_wg_command_with_timeout)
 	if code != 0:
 		# Interface is stopped and isolation is cleared - a consistent, safe
 		# "down" state. Surface it as such instead of implying it still runs.

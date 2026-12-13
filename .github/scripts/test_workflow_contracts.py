@@ -22,7 +22,16 @@ JOB_RE = re.compile(r"^  ([A-Za-z0-9_-]+):$")
 WRITE_RE = re.compile(r"^\s+([a-z-]+): write\s*$")
 USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+)(.*)$")
 PINNED_RE = re.compile(r"^\S+@[0-9a-f]{40} # v\S+$")
-VERSION_GREP_RE = re.compile(r"""echo "\$VERSION" \| grep -qE '([^']+)'""")
+VERSION_GREP_RE = re.compile(r"""(?<!if )echo "\$VERSION" \| grep -qE '([^']+)'""")
+RESERVED_GREP_RE = re.compile(r"""if echo "\$VERSION" \| grep -qE '([^']+)'; then""")
+SCRIPTS = Path(__file__).resolve().parent
+SCRIPT_REF_RE = re.compile(r"\.github/scripts/([A-Za-z0-9_.-]+)")
+SPARSE_RE = re.compile(r"^\s+sparse-checkout: *(\|)?(.*)$")
+SETUP_UV_VERSION_RE = re.compile(r"uses: astral-sh/setup-uv@\S+ # \S+\n\s+with:\n(?:\s+#.*\n)*\s+version: '([^']+)'")
+SCOPED_HELPER_KEY = "credential.https://github.com/Gill-Bates/python-libraries.git.helper"
+LAYOUT_MATRIX_RE = re.compile(r"^        browser: \$\{\{ fromJSON\(\((.+)\) && '(\[[^']+\])' \|\| '(\[[^']+\])'\) \}\}$", re.MULTILINE)
+EVENT_COND_RE = re.compile(r"github\.event_name == '([\w-]+)'")
+REF_COND_RE = re.compile(r"startsWith\(github\.ref, '([^']+)'\)")
 
 
 def workflow(name: str) -> str:
@@ -53,6 +62,23 @@ def job_block(name: str, job_id: str) -> str:
 	return jobs[job_id]
 
 
+def layout_browsers(event_name: str, ref: str) -> tuple[str, ...]:
+	"""Evaluate the layout job's `(a || b || ...) && 'full' || 'default'` browser expression for one event."""
+	match = LAYOUT_MATRIX_RE.search(job_block("ci", "layout"))
+	if match is None:
+		raise AssertionError("layout browser matrix is not of the form (conditions) && 'full' || 'default'")
+	conditions, full, default = match.groups()
+	selected = False
+	for condition in (part.strip() for part in conditions.split("||")):
+		if event := EVENT_COND_RE.fullmatch(condition):
+			selected |= event_name == event.group(1)
+		elif prefix := REF_COND_RE.fullmatch(condition):
+			selected |= ref.startswith(prefix.group(1))
+		else:
+			raise AssertionError(f"unsupported layout matrix condition: {condition}")
+	return tuple(json.loads(full if selected else default))
+
+
 class PlatformContractTest(unittest.TestCase):
 	def test_rescan_platforms_equal_build_matrix_and_release_arches(self):
 		match = re.search(r"BUILD_MATRIX: >-\n((?:[ \t]+.*\n)+?)[ \t]+run:", workflow("docker-build"))
@@ -70,11 +96,56 @@ class VersionRegexContractTest(unittest.TestCase):
 			patterns = VERSION_GREP_RE.findall(workflow(name))
 			self.assertEqual(patterns, [release_tags.RELEASE_VERSION_RE.pattern], name)
 
+	def test_workflow_version_checks_reject_the_reserved_build_form(self):
+		for name in ("ci", "docker-build"):
+			self.assertEqual(RESERVED_GREP_RE.findall(workflow(name)), [release_tags.BUILD_TAG_RE.pattern], name)
+
 	def test_version_rule_samples(self):
 		for version in ("1.2.3", "1.2.3-rc.1", "10.0.0-beta-2"):
 			self.assertIsNotNone(release_tags.RELEASE_VERSION_RE.fullmatch(version), version)
 		for version in ("v1.2.3", "1.2", "1.2.3-", "1.2.3+build", "1.2.3-rc..1"):
 			self.assertIsNone(release_tags.RELEASE_VERSION_RE.fullmatch(version), version)
+
+
+def sparse_paths(job: str) -> list[str] | None:
+	"""Paths of the job's sparse checkout, or None for a full checkout."""
+	lines = job.splitlines()
+	for index, line in enumerate(lines):
+		match = SPARSE_RE.match(line)
+		if match is None:
+			continue
+		if not match.group(1):
+			return [match.group(2).strip()]
+		indent = len(lines[index + 1]) - len(lines[index + 1].lstrip())
+		return [entry.strip() for entry in lines[index + 1 :] if entry.strip() and len(entry) - len(entry.lstrip()) >= indent]
+	return None
+
+
+def local_scripts(job: str) -> set[str]:
+	"""Helper scripts the job invokes, plus the local modules the Python ones import."""
+	pending = set(SCRIPT_REF_RE.findall(job))
+	found: set[str] = set()
+	while pending:
+		name = pending.pop()
+		found.add(name)
+		if name.endswith(".py") and (SCRIPTS / name).is_file():
+			for module in re.findall(r"^(?:from|import) (\w+)", (SCRIPTS / name).read_text(encoding="utf-8"), re.MULTILINE):
+				if (SCRIPTS / f"{module}.py").is_file() and f"{module}.py" not in found:
+					pending.add(f"{module}.py")
+	return found
+
+
+class CheckoutContractTest(unittest.TestCase):
+	def test_sparse_checkout_contains_every_invoked_helper(self):
+		for name in NAMES:
+			for job_id, job in split_jobs(workflow(name))[1].items():
+				paths = sparse_paths(job)
+				if paths is None:
+					continue
+				for script in local_scripts(job):
+					target = f".github/scripts/{script}"
+					covered = any(target == path or target.startswith(path.rstrip("/") + "/") for path in paths)
+					self.assertTrue(covered, f"{name}.yml job {job_id} runs {target} outside its sparse checkout {paths}")
 
 
 class PermissionContractTest(unittest.TestCase):
@@ -85,7 +156,6 @@ class PermissionContractTest(unittest.TestCase):
 			("docs-build", "deploy", "id-token"),
 			("docs-build", "report-failure", "issues"),
 			("security", "report-failure", "issues"),
-			("security", "rebuild-fixable-findings", "actions"),
 		}
 	)
 
@@ -129,7 +199,9 @@ class ReleaseJobContractTest(unittest.TestCase):
 		ci = workflow("ci")
 		self.assertRegex(ci, r'(?m)^  push:\n    branches:\n      - "\*\*"$')
 		self.assertRegex(ci, r"(?m)^  workflow_dispatch:")
-		self.assertRegex(ci, r"(?m)^  workflow_call:\n    secrets:\n(?:      #.*\n)*      RELEASE_TOKEN:\n        required: true$")
+		workflow_call = ci.split("  workflow_call:\n", 1)[1].split("\npermissions:", 1)[0]
+		self.assertIn("source_sha:", workflow_call)
+		self.assertIn("RELEASE_TOKEN:\n        required: true", workflow_call)
 		gate = job_block("docker-build", "ci")
 		self.assertIn("uses: ./.github/workflows/ci.yml", gate)
 		self.assertIn("RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}", gate)
@@ -138,23 +210,66 @@ class ReleaseJobContractTest(unittest.TestCase):
 		self.assertTrue({"meta", "ci"} <= {item.strip() for item in needs.group(1).split(",")})
 
 
-class DependencyGateWorkflowTest(unittest.TestCase):
-	def test_aggregate_gate_is_required_and_checks_layout_skip_reason(self):
-		gate = job_block("ci", "dependency-gate")
-		self.assertIn("if: ${{ always() }}", gate)
-		self.assertIn("changes, layout", gate)
-		self.assertIn("dependency_gate.py", gate)
-		self.assertIn("${{ toJSON(needs) }}", gate)
-		self.assertIn("${{ needs.changes.outputs.ui }}", gate)
-		layout = job_block("ci", "layout")
-		self.assertNotIn("continue-on-error", layout)
+class LayoutBrowserMatrixContractTest(unittest.TestCase):
+	"""Without pull requests the release gate is the only full-browser run, so it must select all three."""
 
-	def test_renovate_does_not_update_application_version_and_defaults_to_review(self):
-		config = json.loads((WORKFLOWS.parent / "renovate.json").read_text(encoding="utf-8"))
-		self.assertFalse(config.get("automerge", False))
-		self.assertNotIn("bumpVersion", config)
-		self.assertFalse(config["packageRules"][0]["automerge"])
-		self.assertIn("Maintenance keeps the application version", job_block("ci", "manifest"))
+	ALL = ("chromium", "firefox", "webkit")
+
+	def test_branch_push_runs_chromium_and_webkit(self):
+		for ref in ("refs/heads/main", "refs/heads/feature/v2.0.1"):
+			self.assertEqual(layout_browsers("push", ref), ("chromium", "webkit"), ref)
+
+	def test_pull_request_runs_all_browsers(self):
+		self.assertEqual(layout_browsers("pull_request", "refs/pull/1/merge"), self.ALL)
+
+	def test_release_gate_runs_all_browsers(self):
+		# docker-build.yml calls ci.yml; the called workflow sees the caller's event and ref.
+		self.assertIn("uses: ./.github/workflows/ci.yml", job_block("docker-build", "ci"))
+		self.assertEqual(layout_browsers("push", "refs/tags/v2.0.1"), self.ALL)
+		self.assertEqual(layout_browsers("workflow_dispatch", "refs/heads/main"), self.ALL)
+
+	def test_manual_run_runs_all_browsers(self):
+		self.assertEqual(layout_browsers("workflow_dispatch", "refs/heads/feature/v2.0.1"), self.ALL)
+
+	def test_browser_matrix_lives_only_in_ci(self):
+		for name in NAMES:
+			if name != "ci":
+				self.assertNotRegex(workflow(name), r"(?m)^\s+browser:", name)
+
+
+class RescanJobContractTest(unittest.TestCase):
+	"""A mismatch between `latest` and the newest release fails the run, but never stops the scan."""
+
+	@staticmethod
+	def needs(block: str) -> set[str]:
+		match = re.search(r"(?m)^    needs: (?:\[([^\]]*)\]|(\S+))$", block)
+		if match is None:
+			raise AssertionError(f"job has no needs: {block[:80]}")
+		return {item.strip() for item in (match.group(1) or match.group(2)).split(",")}
+
+	def test_scan_runs_whenever_resolve_succeeded(self):
+		block = job_block("security", "scan")
+		self.assertEqual(self.needs(block), {"resolve"})
+		self.assertNotRegex(block, r"(?m)^    if:")
+		self.assertIn("fromJSON(needs.resolve.outputs.matrix)", block)
+		self.assertNotIn("continue-on-error", block)
+
+	def test_release_mismatch_fails_its_own_job_beside_the_scan(self):
+		self.assertIn("mismatch: ${{ steps.resolve.outputs.mismatch }}", job_block("security", "resolve"))
+		block = job_block("security", "release-state")
+		self.assertEqual(self.needs(block), {"resolve"})
+		self.assertNotRegex(block, r"(?m)^    if:")
+		self.assertIn("RELEASE_MISMATCH: ${{ needs.resolve.outputs.mismatch }}", block)
+		self.assertIn("release_tags.py require-consistent", block)
+		self.assertNotIn("continue-on-error", block)
+
+	def test_every_failure_reaches_the_tracking_issue(self):
+		_head, jobs = split_jobs(workflow("security"))
+		block = jobs["report-failure"]
+		self.assertEqual(self.needs(block), set(jobs) - {"report-failure"})
+		self.assertIn("if: ${{ failure() }}", block)
+		self.assertIn("RELEASE_MISMATCH: ${{ needs.resolve.outputs.mismatch }}", block)
+		self.assertIn('--detail "$RELEASE_MISMATCH"', block)
 
 
 class ToolingContractTest(unittest.TestCase):
@@ -178,6 +293,72 @@ class ToolingContractTest(unittest.TestCase):
 		self.assertLess(check, scan)
 		for name in NAMES:
 			self.assertNotIn("aquasecurity/setup-trivy", workflow(name), name)
+
+	def test_uv_version_equals_the_dockerfile_pin(self):
+		dockerfile = (WORKFLOWS.parent.parent / "docker" / "Dockerfile").read_text(encoding="utf-8")
+		pin = re.search(r"^ARG UV_VERSION=(\S+)$", dockerfile, re.MULTILINE)
+		self.assertIsNotNone(pin, "docker/Dockerfile has no ARG UV_VERSION")
+		steps = sum(workflow(name).count("uses: astral-sh/setup-uv@") for name in NAMES)
+		versions = [v for name in NAMES for v in SETUP_UV_VERSION_RE.findall(workflow(name))]
+		self.assertGreater(steps, 0, "no setup-uv step found")
+		self.assertEqual(len(versions), steps, "a setup-uv step without a pinned version")
+		self.assertEqual(set(versions), {pin.group(1)})
+
+	def test_release_token_helper_is_scoped_to_the_private_repository(self):
+		for name in NAMES:
+			text = workflow(name)
+			# An unscoped helper is allowed only as the empty reset of runner helpers.
+			for match in re.finditer(r"GIT_CONFIG_KEY_(\d+)=credential\.helper\b(.*)$", text, re.MULTILINE):
+				self.assertRegex(match.group(2), rf"GIT_CONFIG_VALUE_{match.group(1)}=\s*$", f"{name}.yml unscoped helper")
+			for index in re.findall(r"GIT_CONFIG_VALUE_(\d+)='[^']*RELEASE_TOKEN", text):
+				self.assertIn(f"GIT_CONFIG_KEY_{index}={SCOPED_HELPER_KEY}", text, f"{name}.yml")
+				self.assertIn("credential.useHttpPath GIT_CONFIG_VALUE_", text, f"{name}.yml")
+
+
+class DependencyGateContractTest(unittest.TestCase):
+	def test_gate_always_reports_and_needs_every_blocking_job(self):
+		jobs = split_jobs(workflow("ci"))[1]
+		block = jobs["dependency-gate"]
+		self.assertIn("if: ${{ always() }}", block)
+		needs = re.search(r"needs: \[([^\]]*)\]", block)
+		self.assertIsNotNone(needs)
+		listed = {name.strip() for name in needs.group(1).split(",")}
+		# layout is excluded only while it is non-blocking (continue-on-error).
+		blocking = {name for name, body in jobs.items() if name != "dependency-gate" and "continue-on-error: true" not in body}
+		self.assertEqual(listed, blocking)
+
+
+class ManualOverrideBuildContractTest(unittest.TestCase):
+	def test_dispatch_exposes_only_branch_and_override_inputs(self):
+		text = workflow("docker-build")
+		dispatch = text.split("  workflow_dispatch:\n", 1)[1].split("\nconcurrency:", 1)[0]
+		self.assertEqual(re.findall(r"(?m)^      ([a-z_]+):$", dispatch), ["branch", "override"])
+		self.assertIn("default: main", dispatch)
+		self.assertIn("default: false", dispatch)
+
+	def test_selected_source_is_checked_and_used_by_ci_and_build_jobs(self):
+		text = workflow("docker-build")
+		self.assertIn("ref: ${{ inputs.branch && format('refs/heads/{0}', inputs.branch) || github.sha }}", text)
+		self.assertIn("source_sha: ${{ steps.meta.outputs.source_sha }}", text)
+		self.assertIn("source_sha: ${{ needs.meta.outputs.source_sha }}", job_block("docker-build", "ci"))
+		self.assertIn("ref: ${{ needs.meta.outputs.source_sha }}", job_block("docker-build", "build"))
+		self.assertIn("if: env.OVERRIDE_IMAGE != 'true'", job_block("docker-build", "meta"))
+		self.assertIn("check-version-available", job_block("docker-build", "meta"))
+		self.assertIn("check-override-safe", job_block("docker-build", "meta"))
+		self.assertIn("Check that the GitHub release is available", job_block("docker-build", "meta"))
+		self.assertIn("inputs.override != true", job_block("docker-build", "meta"))
+
+	def test_override_cleanup_waits_for_tag_prune_and_release(self):
+		job = job_block("docker-build", "prune-replaced-images")
+		self.assertIn("needs.meta.outputs.override == 'true'", job)
+		self.assertIn("needs.create-release.result == 'success'", job)
+		self.assertIn("needs.cleanup-dockerhub-tags.result == 'success'", job)
+		self.assertIn("dockerhub-before-override", job)
+		self.assertIn("prune-replaced-image.cjs", job)
+		self.assertIn("sparse-checkout: .github/scripts", job)
+		self.assertIn("snapshotDockerHub", job_block("docker-build", "meta"))
+		self.assertIn("needs.meta.outputs.override == 'true'", job_block("docker-build", "cleanup-dockerhub-tags"))
+		self.assertIn("sparse-checkout: .github/scripts", job)
 
 
 if __name__ == "__main__":

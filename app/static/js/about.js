@@ -137,7 +137,6 @@
                     errorTextEl.textContent = res.error;
                 } else {
                     errorEl.classList.add('d-none');
-                    // Silently log for debugging but don't show to user
                 }
             } else {
                 errorEl.classList.add('d-none');
@@ -167,8 +166,7 @@
         alert.className = `alert alert-${type} py-1 mb-0 small`;
 
         const iconEl = document.createElement('span');
-        iconEl.className = 'material-icons align-middle me-1';
-        iconEl.style.fontSize = '16px';
+        iconEl.className = 'material-icons icon-sm align-middle me-1';
         iconEl.textContent = icon;
         alert.appendChild(iconEl);
 

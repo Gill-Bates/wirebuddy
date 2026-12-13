@@ -225,7 +225,7 @@
         flex-wrap: nowrap;
     }
 
-    /* Status badges: wrap instead of overflowing, vertical-align with table row */
+    /* Keep status badges on one line */
     .peers-table td.peer-status-cell {
         white-space: nowrap;
     }
@@ -242,7 +242,7 @@
         gap: 0.25rem;
     }
 
-    /* Compact action buttons for table rows (v1.3.3 style) */
+    /* Compact action buttons for table rows */
     .peers-table td.peer-actions-cell .btn {
         /* 38px: compact desktop-only action size. Above the viewport-aware desktop
            threshold (32px) the UI lint applies here, but below the flat 44px
@@ -382,21 +382,6 @@
         min-width: 0;
     }
 
-    .peer-name-meta {
-        display: flex;
-        flex-wrap: nowrap;
-        gap: 0.25rem 0.5rem;
-        font-size: 0.75rem;
-        color: var(--bs-secondary-color);
-        font-weight: 400;
-        white-space: nowrap;
-    }
-
-    .peer-name-meta span+span::before {
-        content: "·";
-        margin-right: 0.5rem;
-    }
-
     /* Last-seen time inside connection badge (mobile only) */
     .peer-badge-time {
         display: none;
@@ -412,7 +397,7 @@
         }
     }
 
-    /* Large desktop (1200px-1399px): allow routing badges to wrap */
+    /* Desktop up to 1399px: cap the routing badge width so the badges wrap */
     @media (width >= 992px) and (width <= 1399.98px) {
         .peer-routing-badges {
             max-width: 140px;

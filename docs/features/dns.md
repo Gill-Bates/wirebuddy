@@ -10,13 +10,12 @@ WireBuddy includes an integrated Unbound DNS resolver with blocklist-based ad bl
 
 The DNS module provides:
 
-- 🚫 **Ad & Tracker Blocking** - Block ads, trackers, and malicious domains
-- 🔒 **DNS-over-TLS** - Encrypt upstream DNS queries (DoT)
-- 📊 **Query Logging** - Real-time DNS query monitoring
-- 🎯 **Custom Rules** - Per-client and global blocking rules (AdGuard syntax)
-- ⏰ **Temporary Disable** - Pause blocking for 1 hour or until 00:00 UTC
-- 🔍 **DNSSEC Validation** - Cryptographic DNS authentication
-- 👤 **Per-Peer Blocklists** - Assign different blocklist profiles to each peer
+- Blocking of ads, trackers, and malicious domains.
+- DNS-over-TLS (DoT) for upstream queries and DNSSEC validation.
+- Real-time query logging.
+- Global and per-client blocking rules in AdGuard syntax.
+- Per-peer blocklist profiles.
+- Pausing the blocking for 1 hour or until 00:00 UTC.
 
 ## Requirements
 
@@ -41,7 +40,7 @@ Update your WireGuard peers to use WireBuddy DNS:
 
 **Navigate to:** Peers → Edit Peer → DNS & Filtering
 
-Enable **Use Ad-blocking DNS (WireBuddy)**. Generated configurations then use the
+Enable **Use DNS ad-blocking (WireBuddy)**. Generated configurations then use the
 interface address (e.g., `10.13.13.1`) as DNS; download or scan the
 configuration again on the client.
 
@@ -59,8 +58,8 @@ WireBuddy includes four curated blocklists:
 |-----------|-------|-------------|
 | **StevenBlack** | Moderate | Unified hosts (ads, malware, trackers) - recommended for most users |
 | **AdGuard DNS filter** | Balanced | AdGuard's curated filter list |
-| **HaGeZi Pro** | 🔥 Extreme | Aggressive blocking - may cause false positives |
-| **StevenBlack Adult** | ❤️ 18+ | Adult content blocking |
+| **HaGeZi Pro** | Extreme | Aggressive blocking - may cause false positives |
+| **StevenBlack Adult** | 18+ | Adult content blocking |
 
 ### Selecting Blocklists
 
@@ -217,7 +216,7 @@ Encrypt DNS queries to upstream resolvers for privacy.
 Enter upstream DNS servers in the format: `IP@PORT#HOSTNAME`
 
 Example:
-```
+```text
 1.1.1.1@853#cloudflare-dns.com
 ```
 
@@ -283,7 +282,7 @@ Trend data uses dual storage:
 - **JSONL query logs:** Raw DNS events for the query log UI and debugging
 - **TSDB aggregates:** Pre-aggregated minute buckets for fast trend rendering
 
-This keeps writes simple and durable while avoiding expensive full-log scans for the chart.
+The chart reads the aggregates, so it never scans the full log.
 
 ### Time Range Filter
 
@@ -325,7 +324,7 @@ Select specific peers to view their individual DNS statistics:
 1. Verify DNS resolver is running:
    - Check Settings → DNS → DNS Service status
 
-2. Ensure Unbound is installed:
+2. Check that Unbound is installed:
    - All DNS controls show "Unbound not installed" if missing
 
 3. Test DNS resolution from a connected peer:
@@ -339,8 +338,9 @@ Select specific peers to view their individual DNS statistics:
    ```bash
    # On client
    nslookup ad.example.com
-   # Should show your VPN server IP as the server
    ```
+
+   The reported server must be your VPN server IP.
 
 2. Verify blocklists are enabled and downloaded:
    - Check Settings → DNS → Blocklists

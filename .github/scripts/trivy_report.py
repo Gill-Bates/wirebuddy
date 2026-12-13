@@ -110,7 +110,11 @@ def prove_ref(report: dict[str, Any], ref: str) -> str:
 		*(metadata.get("RepoDigests") or []),
 	]
 	for name in names:
-		if isinstance(name, str) and ref in name:
+		if not isinstance(name, str):
+			continue
+		if name == ref:
+			return f"artifact: {name}"
+		if re.fullmatch(r"sha256:[0-9a-f]{64}", ref) and name.rsplit("@", 1)[-1] == ref:
 			return f"artifact: {name}"
 	raise ScanError(f"report describes {report.get('ArtifactName')!r}, expected {ref!r}")
 

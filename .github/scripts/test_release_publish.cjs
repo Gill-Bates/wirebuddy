@@ -9,7 +9,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
-const { assetMismatch, verifyAssets, publishRelease } = require("./release_publish.cjs");
+const { assetMismatch, verifyAssets, publishRelease, attachBuildEvidence } = require("./release_publish.cjs");
 
 const CONTENT = "{}";
 const digestOf = (content) => `sha256:${crypto.createHash("sha256").update(content).digest("hex")}`;
@@ -20,7 +20,7 @@ function asset(id, name, { content = CONTENT, state = "uploaded", digest = diges
 }
 
 // A fake GitHub API holding releases and their assets in memory.
-function fakeGithub(releases = [], { uploadDigest = true } = {}) {
+function fakeGithub(releases = [], { uploadDigest = true, refSha = "b".repeat(40) } = {}) {
   const calls = [];
   let nextId = 100;
   const byId = (id) => releases.find((release) => release.id === id);
@@ -32,6 +32,7 @@ function fakeGithub(releases = [], { uploadDigest = true } = {}) {
         listReleaseAssets: async ({ release_id }) => byId(release_id).assets.slice(),
         createRelease: async (input) => {
           calls.push(["create", input]);
+          refSha = input.target_commitish;
           const release = { id: nextId++, tag_name: input.tag_name, draft: input.draft, assets: [] };
           releases.push(release);
           return { data: release };
@@ -66,6 +67,20 @@ function fakeGithub(releases = [], { uploadDigest = true } = {}) {
           Object.assign(byId(input.release_id), { draft: input.draft, body: input.body });
         },
       },
+      git: {
+        getRef: async ({ ref }) => {
+          calls.push(["getRef", ref]);
+          return { data: { object: { sha: refSha } } };
+        },
+        createRef: async ({ ref, sha }) => {
+          calls.push(["createRef", ref, sha]);
+          refSha = sha;
+        },
+        updateRef: async ({ ref, sha, force }) => {
+          calls.push(["updateRef", ref, sha, force]);
+          refSha = sha;
+        },
+      },
     },
   };
   return { github, calls, releases };
@@ -83,7 +98,7 @@ function fixture(t, releases, options) {
   });
   const fake = fakeGithub(releases, options);
   const core = { info() {} };
-  const context = { sha: "abc123", repo: { owner: "owner", repo: "repo" } };
+  const context = { sha: "a".repeat(40), repo: { owner: "owner", repo: "repo" } };
   return { ...fake, releaseNotesFile, assets, core, context, directory, latestMoved: true };
 }
 
@@ -100,7 +115,7 @@ test("a new release is created as a draft, gets its assets and is then published
   const kinds = f.calls.map(([kind]) => kind);
   assert.equal(kinds[0], "create");
   assert.equal(f.calls[0][1].draft, true);
-  assert.equal(f.calls[0][1].target_commitish, "abc123");
+  assert.equal(f.calls[0][1].target_commitish, "a".repeat(40));
   assert.equal(f.calls[0][1].prerelease, false);
   assert.equal(kinds.at(-1), "update");
   assert.equal(f.calls.at(-1)[1].draft, false);
@@ -116,17 +131,25 @@ test("a leftover draft is reused and its stale asset replaced", async (t) => {
   assert.equal(f.releases[0].assets.length, 2);
 });
 
-test("a published release with the same notes and the expected assets is only verified", async (t) => {
+test("a published release requires override before replacement", async (t) => {
   const assets = [asset(1, "trivy-amd64.json"), asset(2, "trivy-arm64.json")];
   const f = fixture(t, [{ id: 7, tag_name: "v1.2.3", draft: false, body: "Release notes\n", assets }]);
-  await publishRelease({ ...f, version: "1.2.3" });
+  await assert.rejects(publishRelease({ ...f, version: "1.2.3" }), /enable override/);
   assert.deepEqual(f.calls, []);
+});
+
+test("override moves an existing release tag even when its notes and assets already match", async (t) => {
+  const assets = [asset(1, "trivy-amd64.json"), asset(2, "trivy-arm64.json")];
+  const sourceSha = "c".repeat(40);
+  const f = fixture(t, [{ id: 7, tag_name: "v1.2.3", draft: false, body: "Release notes\n", assets }]);
+  await publishRelease({ ...f, version: "1.2.3", overrideExisting: true, sourceSha });
+  assert.deepEqual(f.calls.filter(([kind]) => kind === "updateRef"), [["updateRef", "tags/v1.2.3", sourceSha, true]]);
 });
 
 test("a rerun updates a published release whose notes name another image", async (t) => {
   const assets = [asset(1, "trivy-amd64.json"), asset(2, "trivy-arm64.json")];
   const f = fixture(t, [{ id: 7, tag_name: "v1.2.3", draft: false, body: "Index digest: old\n", assets }]);
-  await publishRelease({ ...f, version: "1.2.3" });
+  await publishRelease({ ...f, version: "1.2.3", overrideExisting: true });
   assert.equal(f.calls.filter(([kind]) => kind === "create").length, 0);
   assert.ok(f.calls.some(([kind, id]) => kind === "delete" && id === 1));
   assert.ok(f.calls.some(([kind, id]) => kind === "delete" && id === 2));
@@ -140,7 +163,7 @@ test("a rerun updates a published release whose notes name another image", async
 
 test("a published release with a missing asset gets the full set again", async (t) => {
   const f = fixture(t, [{ id: 7, tag_name: "v1.2.3", draft: false, body: "Release notes\n", assets: [asset(1, "trivy-amd64.json")] }]);
-  await publishRelease({ ...f, version: "1.2.3" });
+  await publishRelease({ ...f, version: "1.2.3", overrideExisting: true });
   assert.deepEqual(f.releases[0].assets.map((asset) => asset.name).sort(), ["trivy-amd64.json", "trivy-arm64.json"]);
   assert.equal(f.releases[0].draft, false);
 });
@@ -176,7 +199,7 @@ test("make_latest follows latestMoved on first publish and on a published update
     assert.equal(publishCalls(fresh.calls)[0][1].make_latest, expected);
     const assets = [asset(1, "trivy-amd64.json"), asset(2, "trivy-arm64.json")];
     const rerun = fixture(t, [{ id: 7, tag_name: "v1.2.3", draft: false, body: "old\n", assets }]);
-    await publishRelease({ ...rerun, version: "1.2.3", latestMoved });
+    await publishRelease({ ...rerun, version: "1.2.3", latestMoved, overrideExisting: true });
     assert.equal(publishCalls(rerun.calls)[0][1].make_latest, expected);
   }
 });
@@ -242,4 +265,85 @@ test("a published release whose assets changed after publishing fails", async (t
     for (const listed of f.releases[0].assets) listed.digest = digestOf("tampered");
   };
   await assert.rejects(publishRelease({ ...f, version: "1.2.3" }), /was published but its assets differ/);
+});
+
+// A maintenance build attaches build-bound evidence to the published release of its version.
+function buildFixture(t, releases, buildId = "7") {
+  const f = fixture(t, releases);
+  const assets = ["amd64", "arm64"].map((arch) => {
+    const file = path.join(f.directory, `build-${arch}.json`);
+    fs.writeFileSync(file, CONTENT, "utf8");
+    return { name: `trivy-build.${buildId}-${arch}.json`, path: file };
+  });
+  return { ...f, assets, buildId };
+}
+
+const published = (assets = []) => [{ id: 7, tag_name: "v1.2.3", draft: false, body: "Original notes\n", assets }];
+
+test("assetMismatch with additive ignores the assets of other builds", () => {
+  assert.equal(assetMismatch(["a", "other"], ["a"], { additive: true }), null);
+  assert.match(assetMismatch(["other"], ["a"], { additive: true }), /missing a/);
+  assert.match(assetMismatch(["a", "a"], ["a"], { additive: true }), /duplicate a/);
+  assert.equal(assetMismatch(["a", "other", "other"], ["a"], { additive: true }), null);
+});
+
+test("a maintenance build attaches its reports and leaves the release itself untouched", async (t) => {
+  const old = [asset(1, "trivy-amd64.json"), asset(2, "trivy-build.6-amd64.json")];
+  const f = buildFixture(t, published(old));
+  await attachBuildEvidence({ ...f, version: "1.2.3" });
+  const names = f.releases[0].assets.map((a) => a.name).sort();
+  assert.deepEqual(names, ["trivy-amd64.json", "trivy-build.6-amd64.json", "trivy-build.7-amd64.json", "trivy-build.7-arm64.json"]);
+  assert.ok(!f.calls.some(([kind]) => ["create", "update", "delete"].includes(kind)));
+  assert.equal(f.releases[0].body, "Original notes\n");
+});
+
+test("rerunning the same maintenance build is a no-op", async (t) => {
+  const f = buildFixture(t, published());
+  await attachBuildEvidence({ ...f, version: "1.2.3" });
+  const before = f.calls.length;
+  await attachBuildEvidence({ ...f, version: "1.2.3" });
+  assert.deepEqual(f.calls.slice(before).filter(([kind]) => kind !== "download"), []);
+});
+
+test("maintenance retry recovers a verified staging asset after a rename failure", async (t) => {
+  const f = buildFixture(t, published());
+  const update = f.github.rest.repos.updateReleaseAsset;
+  let failOnce = true;
+  f.github.rest.repos.updateReleaseAsset = async (input) => {
+    if (failOnce && input.name === "trivy-build.7-amd64.json") {
+      failOnce = false;
+      throw new Error("transient rename failure");
+    }
+    return update(input);
+  };
+
+  await assert.rejects(attachBuildEvidence({ ...f, version: "1.2.3" }), /transient rename failure/);
+  assert.ok(f.releases[0].assets.some((candidate) => candidate.name === "trivy-build.7-amd64.json.staging"));
+
+  await attachBuildEvidence({ ...f, version: "1.2.3" });
+  assert.ok(f.releases[0].assets.some((candidate) => candidate.name === "trivy-build.7-amd64.json"));
+  assert.ok(!f.releases[0].assets.some((candidate) => candidate.name.endsWith(".staging")));
+});
+
+test("a partially attached build gets only the missing report", async (t) => {
+  const f = buildFixture(t, published([asset(1, "trivy-build.7-amd64.json")]));
+  await attachBuildEvidence({ ...f, version: "1.2.3" });
+  assert.deepEqual(f.calls.filter(([kind]) => kind === "upload").map(([, name]) => name), ["trivy-build.7-arm64.json.staging"]);
+  assert.equal(f.releases[0].assets.length, 2);
+});
+
+test("existing evidence with other content is a conflict and stays untouched", async (t) => {
+  const f = buildFixture(t, published([asset(1, "trivy-build.7-amd64.json", { content: '{"other":1}' })]));
+  await assert.rejects(attachBuildEvidence({ ...f, version: "1.2.3" }), /conflicts with this build/);
+  assert.ok(!f.calls.some(([kind]) => ["upload", "delete", "rename"].includes(kind)));
+});
+
+test("maintenance evidence needs a published release and build-bound names", async (t) => {
+  const missing = buildFixture(t, []);
+  await assert.rejects(attachBuildEvidence({ ...missing, version: "1.2.3" }), /no published release v1.2.3/);
+  const draft = buildFixture(t, [{ id: 7, tag_name: "v1.2.3", draft: true, assets: [] }]);
+  await assert.rejects(attachBuildEvidence({ ...draft, version: "1.2.3" }), /no published release/);
+  const other = buildFixture(t, published(), "8");
+  await assert.rejects(attachBuildEvidence({ ...other, buildId: "7", version: "1.2.3" }), /not bound to build.7/);
+  await assert.rejects(attachBuildEvidence({ ...other, buildId: "x", version: "1.2.3" }), /invalid build id/);
 });

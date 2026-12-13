@@ -25,6 +25,10 @@ BUILD_DATE=2026-11-22T10:00:00Z
 
 
 class ToolchainParityTest(unittest.TestCase):
+	def test_duplicate_record_keys_are_rejected(self):
+		with self.assertRaisesRegex(toolchain_parity.ParityError, "duplicate toolchain field: python"):
+			toolchain_parity.parse_record("python=3.14.1\npython=3.14.2\n")
+
 	def setUp(self):
 		self.tmp = tempfile.TemporaryDirectory(prefix="toolchain-parity-test-")
 		self.addCleanup(self.tmp.cleanup)

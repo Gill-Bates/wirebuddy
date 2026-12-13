@@ -43,6 +43,6 @@ Playwright regression suite for the rendered UI: every page, in a viewport and t
 - `../e2e/run_server.py`, `../../tools/ci-seed-admin.py`, `../../app/` (templates, static assets).
 
 ### External
-- `@playwright/test` and `playwright` 1.64.1, `@axe-core/playwright` 4.14.0 (exact pins in `package.json`), Node.js 24, the repository venv (Python 3.14, runtime dependencies), `wg`, `wg-quick` and `ip` at their trusted absolute paths, or `WIREBUDDY_SKIP_NETWORK_CHECK=1` where `wireguard-tools` is not installed (as in CI).
+- `@playwright/test` and `playwright` 1.66.0, `@axe-core/playwright` 4.14.1 (exact pins in `package.json`), Node.js 24, the repository venv (Python 3.14, runtime dependencies), `wg`, `wg-quick` and `ip` at their trusted absolute paths, or `WIREBUDDY_SKIP_NETWORK_CHECK=1` where `wireguard-tools` is not installed (as in CI).
 
 <!-- MANUAL: Any manually added notes below this line are preserved on regeneration -->

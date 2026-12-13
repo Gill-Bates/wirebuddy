@@ -13,6 +13,8 @@ from unittest.mock import patch
 
 import ci_job_setup
 import ci_output
+import dependency_gate
+import update_tool_checksums
 
 
 class CiOutputTest(unittest.TestCase):
@@ -73,6 +75,53 @@ class JobTempSetupTest(unittest.TestCase):
 
 			self.assertIn("RUNNER_TEMP is empty, multi-line or not a directory", output.getvalue())
 			self.assertFalse(env_file.exists())
+
+
+class DependencyGateTest(unittest.TestCase):
+	def test_only_success_passes(self):
+		self.assertEqual(dependency_gate.rejected({"a": {"result": "success"}}), [])
+		for result in ("failure", "cancelled", "skipped"):
+			self.assertEqual(dependency_gate.rejected({"a": {"result": "success"}, "b": {"result": result}}), [f"b: {result}"])
+
+	def test_missing_or_malformed_needs_reject(self):
+		for needs in (None, {}, [], {"a": "success"}, {"a": {}}):
+			self.assertTrue(dependency_gate.rejected(needs), needs)
+
+
+class ToolChecksumTest(unittest.TestCase):
+	WORKFLOW = (
+		'          ACTIONLINT_VERSION: "1.7.13"\n'
+		"          ACTIONLINT_SHA256: " + "0" * 64 + "\n"
+		'          TRIVY_VERSION: "0.70.1"\n'
+		"          TRIVY_SHA256: " + "1" * 64 + "\n"
+	)
+	ACTIONLINT = update_tool_checksums.TOOLS[0]
+
+	def test_version_and_checksum_become_a_pair(self):
+		checksums = f"{'a' * 64}  actionlint_1.7.13_linux_amd64.tar.gz\n{'b' * 64}  actionlint_1.7.13_darwin_arm64.tar.gz\n"
+		updated = update_tool_checksums.update_text(self.WORKFLOW, self.ACTIONLINT, checksums)
+		self.assertIn(f"ACTIONLINT_SHA256: {'a' * 64}\n", updated)
+		self.assertIn(f"TRIVY_SHA256: {'1' * 64}\n", updated)
+
+	def test_unknown_formats_are_held_with_the_exact_error(self):
+		cases = {
+			"has 0 entries for actionlint_1.7.13_linux_amd64.tar.gz": f"{'a' * 64}  other.tar.gz\n",
+			"is not a sha256 digest": "zz  actionlint_1.7.13_linux_amd64.tar.gz\n",
+			"has 2 entries": f"{'a' * 64}  actionlint_1.7.13_linux_amd64.tar.gz\n" * 2,
+		}
+		for message, checksums in cases.items():
+			with self.assertRaisesRegex(update_tool_checksums.HeldError, message):
+				update_tool_checksums.update_text(self.WORKFLOW, self.ACTIONLINT, checksums)
+
+	def test_non_https_urls_are_refused(self):
+		with self.assertRaises(update_tool_checksums.HeldError):
+			update_tool_checksums.fetch("http://example.invalid/checksums.txt")
+
+	def test_checked_in_workflow_pins_resolve(self):
+		text = update_tool_checksums.DEFAULT_WORKFLOW.read_text(encoding="utf-8")
+		for tool in update_tool_checksums.TOOLS:
+			update_tool_checksums.pinned_value(text, tool.version_variable)
+			update_tool_checksums.pinned_value(text, tool.checksum_variable)
 
 
 if __name__ == "__main__":

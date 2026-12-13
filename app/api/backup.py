@@ -185,11 +185,26 @@ async def _run_blocking[T](
 	operation: str,
 	**kwargs: object,
 ) -> _T:
-	"""Run blocking work in a thread, optionally with a timeout."""
+	"""Run blocking work in a thread, optionally with a timeout.
+
+	With a timeout the worker is shielded and keeps running after the caller
+	gave up. With ``timeout=None`` a cancellation is held back until the worker
+	has finished, then re-raised, so the caller's locks and temporary files
+	outlive the thread.
+	"""
 	call = partial(fn, *args, **kwargs)
 	worker = asyncio.create_task(asyncio.to_thread(call))
 	if timeout is None:
-		return await worker
+		try:
+			return await asyncio.shield(worker)
+		except asyncio.CancelledError:
+			# Repeated cancellations must not abandon a still-running worker.
+			while not worker.done():
+				with suppress(asyncio.CancelledError):
+					await asyncio.wait({worker})
+			if not worker.cancelled():
+				worker.exception()  # mark retrieved; the cancellation takes precedence
+			raise
 	try:
 		return await asyncio.wait_for(asyncio.shield(worker), timeout=timeout)
 	except TimeoutError as exc:
@@ -411,6 +426,10 @@ def _get_backup_dir(data_dir: Path) -> Path:
 	return backup_dir
 
 
+def _discard_file(path: Path) -> None:
+	path.unlink(missing_ok=True)
+
+
 async def _receive_and_verify_upload(
 	file: UploadFile,
 	secret_key: str,
@@ -480,8 +499,9 @@ async def _receive_and_verify_upload(
 				status_code=400,
 				detail="Backup integrity check failed (HMAC mismatch - wrong instance or corrupted file)",
 			)
-	except Exception:
-		await asyncio.to_thread(tmp_path.unlink, missing_ok=True)
+	except BaseException:
+		# Synchronous on purpose: a second cancellation must not skip the cleanup.
+		_discard_file(tmp_path)
 		raise
 
 	return tmp_path, filename
@@ -1440,9 +1460,10 @@ async def restore_backup(  # async: uses await for file I/O
 									detail="Backup did not contain any restorable items",
 								)
 
-						finally:
-							if not restored_items:
-								request.app.state.maintenance = False
+						except Exception:
+							# A cancelled restore may have swapped the files: stay in maintenance.
+							request.app.state.maintenance = False
+							raise
 			finally:
 				await file.close()
 				if tmp_upload_path is not None:

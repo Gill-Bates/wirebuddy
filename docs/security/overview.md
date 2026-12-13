@@ -141,13 +141,13 @@ security_opt:
   - no-new-privileges:true
 ```
 
-The capability set is deliberately explicit rather than a single `NET_ADMIN`:
-`cap_drop: ALL` also strips root's DAC and ID-change privileges, so the
-bundled Unbound resolver cannot bind port 53, drop to the `unbound` user,
-write its query log, or be reloaded and stopped without the six additional
-capabilities above. Removing any of them breaks DNS: at startup, or on reload
-and stop for `KILL` (Unbound runs as the `unbound` user, and root may only
-signal another user's process with `CAP_KILL`).
+The capability set lists six capabilities beyond `NET_ADMIN`. `cap_drop: ALL`
+also strips root's DAC and ID-change privileges. Without those capabilities the
+bundled Unbound resolver cannot bind port 53, drop to the `unbound` user, write
+its query log, or be reloaded and stopped. Removing any of them breaks DNS at
+startup, and removing `KILL` breaks it on reload and stop: Unbound runs as the
+`unbound` user, and root may only signal another user's process with
+`CAP_KILL`.
 
 The process runs as root inside the container because WireGuard and iptables
 management require network administration. It does not run as an unprivileged
@@ -166,11 +166,11 @@ ports with the host and upstream firewalls.
 - Backups omit active sessions and login-attempt state. Their integrity key is
   derived from `WIREBUDDY_SECRET_KEY`; transport/storage encryption is the
   operator's responsibility.
-- The built-in ACME client stores certificates and, when **Serve GUI over HTTPS**
-  is enabled, WireBuddy presents them on its own TLS listener; a certificate
-  that is not yet valid or does not cover the host name is skipped in favor of
-  the self-signed one. It does not renew
-  them automatically, and a restart is required to pick up a new certificate.
+- The built-in ACME client stores certificates. When **Serve GUI over HTTPS** is
+  enabled, WireBuddy presents them on its own TLS listener. A certificate that
+  is not yet valid or does not cover the host name is skipped in favor of the
+  self-signed one. Certificates are not renewed automatically, and a restart
+  picks up a new one.
 
 ## Current product boundaries
 

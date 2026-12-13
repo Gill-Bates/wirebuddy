@@ -94,9 +94,6 @@ MAX_METRIC_NAME_LENGTH = 64  # Prevent excessively long metric names
 MAX_QUERY_POINTS = 10_000
 _RESERVED_METRIC_NAMES = frozenset(["prune", "lock", "tmp", "gz"])  # Reserved for internal files
 
-# Synthetic peer keys used for aggregated traffic statistics
-SYNTHETIC_KEYS = frozenset(["__geo_traffic__", "__asn_traffic__", "__speedtest__", "__network_stats__", "__dns_stats__"])
-
 _PEERS_DIRNAME = "peers"
 _TRAFFIC_DIRNAME = "traffic"
 _NETWORK_DIRNAME = "network"
@@ -110,6 +107,8 @@ _SYNTHETIC_DIR_MAP = {
 	"__asn_traffic__": f"{_TRAFFIC_DIRNAME}/asn_traffic",
 	"__dns_stats__": _DNS_DIRNAME,
 }
+# Synthetic peer keys used for aggregated traffic statistics
+SYNTHETIC_KEYS = frozenset(_SYNTHETIC_DIR_MAP)
 
 
 def _peer_dir_name(peer_key: str) -> str:
@@ -171,6 +170,11 @@ def _prune_marker_path(series_path: Path) -> Path:
 	return series_path.with_suffix(".prune")
 
 
+def _uncompressed_rotations(series_path: Path) -> list[Path]:
+	"""Return rotated files of a series that were never compressed (left by a crash)."""
+	return [p for p in series_path.parent.glob(f"{series_path.name}.*") if p.suffix not in (".gz", ".tmp", ".lock", ".prune")]
+
+
 def _recover_uncompressed_rotations(series_path: Path) -> None:
 	"""Compress any uncompressed rotated files left by previous crashes.
 
@@ -178,21 +182,7 @@ def _recover_uncompressed_rotations(series_path: Path) -> None:
 	the rotated file exists uncompressed and is invisible to _rotated_archives().
 	This function finds and compresses such files on lock acquisition.
 	"""
-	if not series_path.parent.exists():
-		return
-
-	for p in series_path.parent.glob(f"{series_path.name}.*"):
-		# Skip expected file types
-		if p.suffix in (".gz", ".tmp", ".lock", ".prune"):
-			continue
-		# Skip the active series file itself
-		if p == series_path:
-			continue
-		# Skip already-compressed files
-		if p.name.endswith(".gz"):
-			continue
-
-		# This is an uncompressed rotation - compress it
+	for p in _uncompressed_rotations(series_path):
 		_log.info("Recovering uncompressed rotation: %s", p.name)
 		try:
 			_compress_file(p)
@@ -208,7 +198,7 @@ def _recover_uncompressed_rotations(series_path: Path) -> None:
 def _series_path(tsdb_dir: Path, peer_key: str, metric: str) -> Path:
 	"""Build the path to a series JSONL file.
 
-	FIX: Validates metric names instead of silently sanitizing to prevent collisions.
+	Metric names are validated, not sanitized, so distinct names cannot collide.
 	"""
 	if not metric or not metric.strip():
 		raise ValueError("Metric name cannot be empty")
@@ -223,10 +213,7 @@ def _series_path(tsdb_dir: Path, peer_key: str, metric: str) -> Path:
 		raise ValueError(f"Metric name '{metric}' is reserved for internal use")
 
 	if peer_key in SYNTHETIC_KEYS:
-		dir_name = _SYNTHETIC_DIR_MAP.get(peer_key)
-		if dir_name is None:
-			raise ValueError(f"Unhandled synthetic key: {peer_key} — add explicit path mapping in _series_path")
-		return tsdb_dir / Path(dir_name) / f"{metric}.jsonl"
+		return _synthetic_dir_path(tsdb_dir, peer_key) / f"{metric}.jsonl"
 
 	return tsdb_dir / _PEERS_DIRNAME / _peer_dir_name(peer_key) / f"{metric}.jsonl"
 
@@ -255,6 +242,11 @@ def _count_lines(path: Path) -> int:
 				break
 			count += chunk.count(b"\n")
 	return count
+
+
+def _is_series_data_file(name: str) -> bool:
+	"""Return True for an active series file or a compressed archive."""
+	return name.endswith(".jsonl") or (".jsonl." in name and name.endswith(".gz"))
 
 
 def _require_force(force: bool, operation: str, context: str = "") -> None:
@@ -298,7 +290,7 @@ class _BoundedLRU(OrderedDict):
 class _ReadWriteLock:
 	"""Simple read-write lock for thread-level concurrency control.
 
-	FIX: Prevents writer starvation by blocking new readers when writers are waiting.
+	New readers block while writers are waiting, which prevents writer starvation.
 	"""
 
 	def __init__(self):
@@ -448,8 +440,7 @@ def _should_prune(series_path: Path) -> bool:
 	"""Check if enough time has passed since last prune for this series.
 
 	Uses a file-based marker for cross-process safety with multiple workers.
-	FIX: Correctly handles first-run case when marker doesn't exist.
-	FIX: Relies only on fstat(fd) for consistency once locked.
+	A missing marker counts as a first run; once locked, only fstat(fd) is trusted.
 	"""
 	marker = _prune_marker_path(series_path)
 	now = time.time()
@@ -539,15 +530,8 @@ def _rotated_archives(series_path: Path) -> list[Path]:
 	"""
 	gz_archives = list(series_path.parent.glob(f"{series_path.name}.*.gz"))
 
-	# Also find uncompressed rotations left by interrupted compression
-	uncompressed = [
-		p
-		for p in series_path.parent.glob(f"{series_path.name}.*")
-		if p.suffix not in (".gz", ".tmp", ".lock", ".prune") and p != series_path and not p.name.endswith(".gz")
-	]
-
-	# Combine and sort by normalized timestamp to handle format transitions
-	return sorted(gz_archives + uncompressed, key=_archive_sort_key)
+	# Combine with uncompressed rotations and sort by normalized timestamp to handle format transitions
+	return sorted(gz_archives + _uncompressed_rotations(series_path), key=_archive_sort_key)
 
 
 def _iter_series_files(series_path: Path) -> list[Path]:
@@ -885,9 +869,8 @@ def append_point(
 def _prune_series_locked(series_path: Path, retention_days: int) -> bool:
 	"""Prune old data points from a series file. MUST be called with lock held.
 
-	Critical fixes:
-	1. Always prune archives regardless of active file existence
-	2. Atomic replace with fsync to ensure durability
+	Archives are pruned even when the active file is missing; the active file is
+	replaced atomically after an fsync.
 
 	Returns True if any archive or active-file data was pruned.
 	"""
@@ -1013,20 +996,11 @@ def query(
 		if limit <= 0:
 			return []
 
-		if latest:
-			# Archive order reflects rotation time (file size triggers rotation),
-			# not necessarily content order: append_point(at=...) allows backdated
-			# writes (used by DNS bucket aggregation), so an older archive can hold
-			# newer timestamps than a more-recently-rotated one. An early exit based
-			# on collected count alone could miss those, so every file is scanned
-			# before sorting and taking the tail — matching the non-latest path's
-			# correctness guarantee.
-			points = list(_iter_metric_points(p, since=since_u, until=until_u, filter_fn=filter_fn))
-			points.sort(key=lambda pt: pt.ts)
-			return points[-limit:]
+		# Every file is scanned before sorting: backdated append_point(at=...) writes
+		# can leave newer timestamps in older archives, so an early exit could miss them.
 		points = list(_iter_metric_points(p, since=since_u, until=until_u, filter_fn=filter_fn))
 		points.sort(key=lambda pt: pt.ts)
-		return points[:limit]
+		return points[-limit:] if latest else points[:limit]
 
 
 def query_latest(
@@ -1144,9 +1118,6 @@ def get_all_peer_hashes(tsdb_dir: Path) -> list[str]:
 	Note: Returns SHA-256 hashes of peer keys, not the original keys themselves.
 	These hashes are used for directory naming and cannot be reversed.
 	"""
-	if not tsdb_dir.exists():
-		return []
-
 	peers_dir = tsdb_dir / _PEERS_DIRNAME
 	if not peers_dir.exists():
 		return []
@@ -1224,8 +1195,7 @@ def get_synthetic_storage_stats(tsdb_dir: Path, peer_key: str) -> dict[str, Any]
 	for entry in dir_path.rglob("*"):
 		if not entry.is_file():
 			continue
-		name = entry.name
-		if not (name.endswith(".jsonl") or (".jsonl." in name and name.endswith(".gz"))):
+		if not _is_series_data_file(entry.name):
 			continue
 		try:
 			stat = entry.stat()
@@ -1268,8 +1238,7 @@ def purge_synthetic_data(tsdb_dir: Path, peer_key: str, *, force: bool = False) 
 	for entry in dir_path.rglob("*"):
 		if not entry.is_file():
 			continue
-		name = entry.name
-		if not (name.endswith(".jsonl") or (".jsonl." in name and name.endswith(".gz"))):
+		if not _is_series_data_file(entry.name):
 			continue
 		with contextlib.suppress(OSError):
 			deleted_bytes += entry.stat().st_size
@@ -1401,7 +1370,7 @@ def flush_to_disk(tsdb_dir: Path) -> dict[str, int]:
 def finalize_shutdown(tsdb_dir: Path, retention_days: int = DEFAULT_RETENTION_DAYS) -> dict[str, int]:
 	"""Run final maintenance and fsync on shutdown.
 
-	FIX: Ensures flush_to_disk runs even if maintenance fails.
+	flush_to_disk runs even if maintenance fails.
 	"""
 	try:
 		maintenance = run_maintenance(tsdb_dir, retention_days=retention_days)

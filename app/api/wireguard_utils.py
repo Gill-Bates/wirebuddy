@@ -17,6 +17,7 @@ import os
 import re
 import sqlite3
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -26,25 +27,37 @@ from fastapi import HTTPException
 from ..db.sqlite_settings import (
 	get_enabled_blocklists,
 )
+from ..utils.config import WG_CONFIG_PATH
 
 __all__ = [
+	"APPLIED_SNAPSHOT_DIRNAME",
 	"WgPeerDump",
+	"applied_snapshot_path",
 	"bytes_to_unit",
+	"commit_applied_snapshot",
 	"derive_public_key",
+	"discard_applied_snapshot",
 	"effective_use_adblocker",
 	"filter_peer_blocklist_ids",
 	"generate_keypair",
 	"generate_preshared_key",
 	"get_enabled_blocklist_ids",
+	"has_applied_snapshot",
+	"interface_is_up",
 	"is_valid_wg_key",
 	"parse_blocklist_ids",
 	"parse_wg_show_dump",
+	"read_config_for_snapshot",
 	"run_wg_command",
 	"safe_int",
 	"safe_row_get",
 	"select_display_unit",
+	"settle_snapshot_after_failed_up",
 	"validate_interface_name",
 	"validate_keypair",
+	"wg_quick_down",
+	"wg_quick_down_target",
+	"wg_quick_up",
 	"wg_set_peer_with_psk",
 	"write_secret_temp_file",
 ]
@@ -101,14 +114,22 @@ def _resolve_command_args(*args: str) -> tuple[str, ...]:
 	return ("wg", *args)
 
 
+def is_valid_interface_name(name: str) -> bool:
+	"""Return whether a name follows the WireGuard interface naming rule."""
+	return _IFACE_NAME_RE.fullmatch(name) is not None
+
+
 def validate_interface_name(name: str) -> str:
 	"""Validate interface name follows Linux naming rules and security constraints.
 
 	Raises:
-		HTTPException: If name is invalid.
+	        HTTPException: If name is invalid.
 	"""
-	if not _IFACE_NAME_RE.fullmatch(name):
-		raise HTTPException(status_code=400, detail="Invalid interface name. Must start with letter, max 15 chars, alphanumeric with - or _")
+	if not is_valid_interface_name(name):
+		raise HTTPException(
+			status_code=400,
+			detail="Invalid interface name. Must start with letter, max 15 chars, alphanumeric with - or _",
+		)
 	return name
 
 
@@ -340,7 +361,13 @@ async def _run_wg_or_raise(
 	return out.strip()
 
 
-def write_secret_temp_file(directory: str | os.PathLike[str] | None, data: bytes, *, prefix: str = "tmp", suffix: str = ".tmp") -> str:
+def write_secret_temp_file(
+	directory: str | os.PathLike[str] | None,
+	data: bytes,
+	*,
+	prefix: str = "tmp",
+	suffix: str = ".tmp",
+) -> str:
 	"""Write ``data`` to a new 0600 temp file and return its path.
 
 	The write is complete or raises; on any failure the file is removed again,
@@ -358,6 +385,35 @@ def write_secret_temp_file(directory: str | os.PathLike[str] | None, data: bytes
 	return path
 
 
+class _AbandonableSecretFile:
+	"""Secret temp file whose cleanup never depends on the event loop.
+
+	The worker thread either hands the path to the caller or, when the caller
+	was cancelled meanwhile, removes the file itself.
+	"""
+
+	def __init__(self) -> None:
+		self._lock = threading.Lock()
+		self._abandoned = False
+		self.path: str | None = None
+
+	def write(self, data: bytes) -> str | None:
+		path = write_secret_temp_file(None, data, prefix="wg_psk_", suffix=".key")
+		with self._lock:
+			if not self._abandoned:
+				self.path = path
+				return path
+		Path(path).unlink(missing_ok=True)
+		return None
+
+	def abandon(self) -> None:
+		with self._lock:
+			self._abandoned = True
+			path, self.path = self.path, None
+		if path is not None:
+			Path(path).unlink(missing_ok=True)
+
+
 async def wg_set_peer_with_psk(
 	interface: str,
 	public_key: str,
@@ -372,9 +428,13 @@ async def wg_set_peer_with_psk(
 	than reading from the actual stdin pipe. This function uses a secure
 	temporary file with restrictive permissions instead.
 	"""
-	tmp_path: str | None = None
+	secret = _AbandonableSecretFile()
 	try:
-		tmp_path = await asyncio.to_thread(write_secret_temp_file, None, preshared_key.encode("utf-8"), prefix="wg_psk_", suffix=".key")
+		tmp_path = await asyncio.to_thread(secret.write, preshared_key.encode("utf-8"))
+	except BaseException:
+		secret.abandon()
+		raise
+	try:
 		return await run_wg_command(
 			"wg",
 			"set",
@@ -423,7 +483,7 @@ async def derive_public_key(private_key: str) -> str:
 	"""Derive public key from a private key using WireGuard's pubkey command.
 
 	Raises:
-		HTTPException: If derivation fails.
+	        HTTPException: If derivation fails.
 	"""
 	return await _run_wg_or_raise(
 		"pubkey",
@@ -459,7 +519,7 @@ async def validate_keypair(private_key: str, public_key: str) -> None:
 	"""Validate WireGuard keypair format and derivation.
 
 	Raises:
-		HTTPException: If keys are invalid or don't match.
+	        HTTPException: If keys are invalid or don't match.
 	"""
 	if not is_valid_wg_key(private_key):
 		raise HTTPException(status_code=422, detail="Invalid private key format")
@@ -489,3 +549,151 @@ def safe_row_get(row: sqlite3.Row, key: str, default: Any = None) -> Any:
 		return row[key]
 	except KeyError, IndexError:
 		return default
+
+
+# ---------------------------------------------------------------------------
+# Applied-configuration snapshot
+#
+# wg-quick derives the interface name from the config file's basename and only
+# accepts a path ending in "<name>.conf" (`^[a-zA-Z0-9_=+.-]{1,15}\.conf$` on the
+# last path component). The snapshot therefore keeps the file name and lives in
+# a private sub-directory instead of getting a suffix such as ".conf.applied".
+# ---------------------------------------------------------------------------
+
+APPLIED_SNAPSHOT_DIRNAME = ".applied"
+_WG_QUICK_CONF_RE = re.compile(r"[a-zA-Z0-9_=+.-]{1,15}")
+
+
+def applied_snapshot_path(name: str, config_path: Path | None = None) -> Path:
+	"""Return the snapshot path ``<config>/.applied/<name>.conf`` for a valid interface name."""
+	if not is_valid_interface_name(name) or _WG_QUICK_CONF_RE.fullmatch(name) is None:
+		raise ValueError(f"Invalid interface name for snapshot: {name!r}")
+	return (config_path or WG_CONFIG_PATH) / APPLIED_SNAPSHOT_DIRNAME / f"{name}.conf"
+
+
+def read_config_for_snapshot(name: str, config_path: Path | None = None) -> bytes | None:
+	"""Read the live ``<name>.conf`` that ``wg-quick up`` is about to apply (None if missing)."""
+	try:
+		return ((config_path or WG_CONFIG_PATH) / f"{name}.conf").read_bytes()
+	except OSError:
+		return None
+
+
+def commit_applied_snapshot(name: str, data: bytes, config_path: Path | None = None) -> Path:
+	"""Atomically store ``data`` as the 0600 snapshot of the configuration applied by ``wg-quick up``."""
+	target = applied_snapshot_path(name, config_path)
+	target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+	target.parent.chmod(0o700)
+	tmp = write_secret_temp_file(target.parent, data, suffix=".tmp")
+	try:
+		Path(tmp).replace(target)
+	except BaseException:
+		with contextlib.suppress(OSError):
+			Path(tmp).unlink()
+		raise
+	return target
+
+
+def discard_applied_snapshot(name: str, config_path: Path | None = None) -> None:
+	"""Remove the snapshot of an interface that is no longer running (missing file is fine)."""
+	try:
+		path = applied_snapshot_path(name, config_path)
+	except ValueError:
+		return
+	try:
+		path.unlink(missing_ok=True)
+	except OSError as exc:
+		_log.warning("APPLIED_SNAPSHOT_REMOVE_FAILED name=%s error=%s", name, exc)
+
+
+def has_applied_snapshot(name: str, config_path: Path | None = None) -> bool:
+	"""Whether a usable (regular, non-symlink) snapshot exists for ``name``."""
+	try:
+		path = applied_snapshot_path(name, config_path)
+	except ValueError:
+		return False
+	return path.is_file() and not path.is_symlink()
+
+
+def wg_quick_down_target(name: str, config_path: Path | None = None) -> str:
+	"""Argument for ``wg-quick down``: the snapshot path while one exists, else the plain name."""
+	if has_applied_snapshot(name, config_path):
+		return str(applied_snapshot_path(name, config_path))
+	return name
+
+
+async def interface_is_up(name: str, run: Any = None) -> bool | None:
+	"""Whether ``wg show interfaces`` lists ``name``; None when the state cannot be determined."""
+	run = run or run_wg_command
+	try:
+		code, out, _ = await run("wg", "show", "interfaces")
+	except Exception as exc:
+		_log.warning("INTERFACE_STATE_UNKNOWN name=%s error=%s", name, exc)
+		return None
+	if code != 0:
+		return None
+	return name in out.split()
+
+
+async def settle_snapshot_after_failed_up(
+	name: str,
+	data: bytes | None,
+	*,
+	is_up: bool | None,
+	config_path: Path | None = None,
+) -> None:
+	"""Align the snapshot with the real interface state after a failed or timed-out ``wg-quick up``.
+
+	An interface that is up runs the hooks of ``data``; one that is not up needs no
+	snapshot. An unknown state leaves any existing snapshot alone.
+	"""
+	if is_up and data is not None:
+		try:
+			await asyncio.to_thread(commit_applied_snapshot, name, data, config_path)
+		except (OSError, ValueError) as exc:
+			_log.error("APPLIED_SNAPSHOT_FAILED name=%s error=%s", name, exc)
+			await asyncio.to_thread(discard_applied_snapshot, name, config_path)
+	elif is_up is False:
+		await asyncio.to_thread(discard_applied_snapshot, name, config_path)
+
+
+async def wg_quick_up(name: str, run: Any = None, config_path: Path | None = None) -> tuple[int, str, str]:
+	"""Run ``wg-quick up`` and keep a snapshot of the configuration it read.
+
+	The file is read before the command so a PATCH racing the start cannot leak
+	newer hooks into the snapshot. After a failed or timed-out ``up`` of an interface
+	that was down, the real state decides: up keeps the new snapshot, not up drops it.
+	"""
+	run = run or run_wg_command
+	data = await asyncio.to_thread(read_config_for_snapshot, name, config_path)
+	# A failed up on an interface that already runs changes nothing: its snapshot stays valid.
+	was_up = await interface_is_up(name, run)
+	try:
+		result = await run("wg-quick", "up", name)
+	except Exception:
+		if was_up is False:
+			await settle_snapshot_after_failed_up(name, data, is_up=await interface_is_up(name, run), config_path=config_path)
+		raise
+	if result[0] != 0:
+		if was_up is False:
+			await settle_snapshot_after_failed_up(name, data, is_up=await interface_is_up(name, run), config_path=config_path)
+		return result
+	try:
+		if data is None:
+			raise OSError("config file missing")
+		await asyncio.to_thread(commit_applied_snapshot, name, data, config_path)
+	except (OSError, ValueError) as exc:
+		# A stale snapshot would later tear down with outdated hooks: drop it.
+		_log.error("APPLIED_SNAPSHOT_FAILED name=%s error=%s", name, exc)
+		await asyncio.to_thread(discard_applied_snapshot, name, config_path)
+	return result
+
+
+async def wg_quick_down(name: str, run: Any = None, config_path: Path | None = None) -> tuple[int, str, str]:
+	"""Run ``wg-quick down`` against the applied snapshot (if any); drop it after a successful down."""
+	run = run or run_wg_command
+	target = await asyncio.to_thread(wg_quick_down_target, name, config_path)
+	result = await run("wg-quick", "down", target)
+	if result[0] == 0:
+		await asyncio.to_thread(discard_applied_snapshot, name, config_path)
+	return result

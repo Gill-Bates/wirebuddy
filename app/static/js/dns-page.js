@@ -58,7 +58,6 @@
     const LOG_FETCH_LIMIT = 1000;  // Max items to fetch from API
     let _renderedCount = 0;  // How many items currently rendered
     let _filteredData = [];  // Filtered data for infinite scroll
-    let _isLoadingMore = false;  // Prevent concurrent loads
     let _pollInterval = null;
     let _pollCount = 0;
     let _pollInProgress = false;
@@ -380,7 +379,6 @@
             const loadingEl = document.getElementById('trend-loading');
             const trendWrap = document.getElementById('trend-chart-wrap');
             const emptyEl = document.getElementById('trend-empty');
-            const unavailableEl = document.getElementById('trend-unavailable');
 
             const hasData = labels.length > 0 && total.some(v => v > 0);
             if (!hasData) {
@@ -817,8 +815,6 @@
             _logData = data.queries || [];
             _renderedCount = 0;  // Reset for fresh render
             renderLogs();
-            // Note: Scroll position restoration removed - with batched rendering,
-            // restoring to a position beyond the initial batch is incorrect.
         } catch (e) {
             if (showLoading) {
                 const tbody = document.getElementById('log-body');
@@ -1000,12 +996,8 @@
     }
 
     function loadMoreLogs() {
-        if (_isLoadingMore) return;
         if (_renderedCount >= _filteredData.length) return;  // All rendered
-
-        _isLoadingMore = true;
         renderLogs(true);  // Append mode
-        _isLoadingMore = false;
     }
 
     function queueLogAutoFill() {
@@ -1029,7 +1021,7 @@
     }
 
     // Blocked sections visibility (Top Blocked Domains + Blockrate Trend)
-    let _adblockerEnabled = dnsApp?.dataset.enableBlocklist === 'true';
+    let _adblockerEnabled = dnsApp.dataset.enableBlocklist === 'true';
     const _stateEls = {
         queriedLoading: document.getElementById('top-queried-loading'),
         queriedContent: document.getElementById('top-queried-content'),
@@ -1119,7 +1111,7 @@
     }
 
     // DNS unavailable state (Unbound not installed) - read initial state from server
-    let _dnsUnavailable = dnsApp ? (dnsApp.dataset.dnsUnavailable === 'true') : false;
+    let _dnsUnavailable = dnsApp.dataset.dnsUnavailable === 'true';
 
     function updateDnsUnavailable(unavailable) {
         _dnsUnavailable = unavailable;
@@ -1365,7 +1357,7 @@
         });
     }
 
-    // Attach event listeners to filter controls (moved from inline handlers for CSP compliance)
+    // Filter control listeners (the CSP forbids inline handlers)
     const logFilterSelect = document.getElementById('log-filter');
     if (logFilterSelect) {
         // Load fresh data when filter changes

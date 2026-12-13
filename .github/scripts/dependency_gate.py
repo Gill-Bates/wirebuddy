@@ -4,47 +4,48 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Reduce the `needs` context of the CI aggregate job to one verdict."""
+"""Reduce the `needs` context of the CI aggregate job to one verdict.
+
+Every job passed in is required and runs unconditionally, so anything but `success`
+(failed, cancelled, skipped) rejects the change.
+"""
 
 import json
 import os
 import sys
+from pathlib import Path
 
-REQUIRED_JOBS = frozenset({"manifest", "workflows", "zizmor", "container", "stylelint", "check", "source-scan", "changes"})
+from ci_output import REPO_URL, log, print_header
+
+__author__ = "Gill-Bates"
+SCRIPT = Path(__file__).resolve()
+HELP_URL = f"{REPO_URL}/blob/main/.github/scripts/{SCRIPT.name}"
 
 
-def rejected(needs: object, ui: str) -> list[str]:
+def rejected(needs: object) -> list[str]:
+	"""Return `job: result` for every required job that is not `success`; malformed input rejects."""
 	if not isinstance(needs, dict) or not needs:
 		return ["needs: missing or malformed"]
 	failures = []
-	for job in sorted(REQUIRED_JOBS):
-		entry = needs.get(job)
+	for job, entry in sorted(needs.items()):
 		result = entry.get("result") if isinstance(entry, dict) else None
 		if result != "success":
 			failures.append(f"{job}: {result}")
-
-	layout = needs.get("layout")
-	result = layout.get("result") if isinstance(layout, dict) else None
-	if ui == "true" and result != "success":
-		failures.append(f"layout (UI change): {result}")
-	elif ui == "false" and result != "skipped":
-		failures.append(f"layout (no UI change): {result}, expected skipped")
-	elif ui not in ("true", "false"):
-		failures.append(f"changes.ui: invalid value {ui!r}")
 	return failures
 
 
 def main() -> int:
+	print_header(SCRIPT, "Verdict over the required CI jobs", __author__, HELP_URL)
 	try:
 		needs = json.loads(os.environ.get("NEEDS_JSON", ""))
 	except json.JSONDecodeError:
 		needs = None
-	failures = rejected(needs, os.environ.get("UI_RELEVANT", ""))
+	failures = rejected(needs)
 	for failure in failures:
-		print(f"::error::required job not successful: {failure}", file=sys.stderr)
+		log("error", f"required job not successful: {failure}")
 	if failures:
 		return 1
-	print(f"All {len(REQUIRED_JOBS) + 1} required CI jobs passed")
+	log("info", f"all {len(needs)} required jobs succeeded")
 	return 0
 
 

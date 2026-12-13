@@ -191,7 +191,7 @@ production installation.
 
 Two unauthenticated probes are available:
 
-- `/health`: lightweight liveness check
+- `/health`: liveness check
 - `/ready`: readiness including database, scheduler, and expected DNS
   ingestion state
 
@@ -208,7 +208,12 @@ docker compose --env-file .env -f docker/docker-compose.yml up -d
 ```
 
 Use `latest` for the current stable release or pin an existing full release
-tag from [Docker Hub](https://hub.docker.com/r/giiibates/wirebuddy/tags).
+tag (`X.Y.Z`) from [Docker Hub](https://hub.docker.com/r/giiibates/wirebuddy/tags).
+
+A rebuild of an already released version (for example for OS security updates)
+keeps the application version and is published under an immutable tag
+`X.Y.Z-build.N`. The `X.Y.Z` tag and, for the newest stable version, `latest`
+move to the newest build. Pin a `-build.N` tag to run exactly one build.
 
 ## Managing the Container
 

@@ -470,8 +470,9 @@ async def cleanup_client_isolation(
 ) -> None:
 	"""Remove client-isolation iptables chains for an interface.
 
-	Called before bringing an interface down to ensure firewall cleanup
-	happens even if the interface state is inconsistent.
+	Callers must invoke this only after the interface was brought down successfully.
+	Removing the chains earlier would leave a still-running interface without
+	isolation, so this order is a safety invariant.
 	"""
 	# Validate interface name to prevent iptables argument injection
 	if not _IFACE_RE.fullmatch(interface_name):
@@ -517,8 +518,10 @@ async def shutdown_interface_fail_closed(
 		from .wireguard_utils import run_wg_command as _run_wg_command
 
 		run_wg_command = _run_wg_command
+	from .wireguard_utils import wg_quick_down
+
 	try:
-		code, _, stderr = await asyncio.wait_for(run_wg_command("wg-quick", "down", interface_name), timeout=_SHUTDOWN_TIMEOUT_SECONDS)
+		code, _, stderr = await asyncio.wait_for(wg_quick_down(interface_name, run_wg_command), timeout=_SHUTDOWN_TIMEOUT_SECONDS)
 	except (TimeoutError, OSError) as exc:
 		_log.error("CLIENT_ISO fail-closed shutdown of %s failed: %s", interface_name, exc)
 		return False

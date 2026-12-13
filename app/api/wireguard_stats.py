@@ -54,6 +54,9 @@ TRAFFIC_RANGE_TO_HOURS = {
 }
 
 # Reverse mapping: hours -> preset key (used for response labels)
+# Query-parameter regex derived from the presets so a new preset needs one edit.
+TRAFFIC_RANGE_PATTERN = "^(" + "|".join(TRAFFIC_RANGE_TO_HOURS) + ")$"
+
 _HOURS_TO_RANGE: dict[int, str] = {v: k for k, v in TRAFFIC_RANGE_TO_HOURS.items()}
 
 # Resource limits to prevent DoS
@@ -389,7 +392,7 @@ def _compute_traffic_stats(
 @router.get("/stats/traffic", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 async def get_traffic_stats(
 	hours: int = Query(24, ge=1, le=8760, description="Number of hours of history (1-8760)"),
-	range_key: str | None = Query(None, pattern="^(6h|24h|7d|30d|90d|180d|y1)$"),
+	range_key: str | None = Query(None, pattern=TRAFFIC_RANGE_PATTERN),
 	max_points: int = Query(DEFAULT_MAX_POINTS, ge=MIN_MAX_POINTS, le=MAX_MAX_POINTS, description="Target number of data points (10-200)"),
 	conn: sqlite3.Connection = Depends(get_conn),
 	tsdb_dir: Path = Depends(get_tsdb_dir),
@@ -402,7 +405,7 @@ async def get_traffic_stats(
 	Args:
 	    hours: Number of hours of history (1-8760, validated at API boundary).
 	    range_key: Preset time range (6h, 24h, 7d, 30d, 90d, 180d, y1). Overrides hours if provided.
-	    max_points: Target number of data points/buckets (20-200). Lower values for mobile displays.
+	    max_points: Target number of data points/buckets (10-200). Lower values for mobile displays.
 	    conn: Open SQLite connection (injected).
 	    tsdb_dir: Base directory of the time-series store the buckets are read from (injected).
 

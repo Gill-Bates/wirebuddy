@@ -249,24 +249,6 @@ function wbPrompt(message, { defaultValue = '', placeholder = '', inputType = 't
     return _showModal({ title, message, type: 'prompt', showCancel: true, showInput: true, inputDefault: defaultValue, inputPlaceholder: placeholder, inputType });
 }
 
-function chartEmptyState(text = 'No Data Available') {
-    const wrap = document.createElement('div');
-    wrap.className = 'chart-empty-state';
-    wrap.setAttribute('role', 'status');
-    wrap.setAttribute('aria-live', 'polite');
-    const icon = document.createElement('span');
-    icon.className = 'material-icons';
-    icon.setAttribute('aria-hidden', 'true');
-    icon.textContent = 'database';
-
-    const messageEl = document.createElement('span');
-    messageEl.className = 'chart-empty-state-text';
-    messageEl.textContent = text;
-
-    wrap.append(icon, messageEl);
-    return wrap;
-}
-
 window.addEventListener('pagehide', () => {
     if (typeof _wbModalPendingFinish === 'function') {
         _wbModalPendingFinish();

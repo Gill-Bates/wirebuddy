@@ -24,7 +24,7 @@
    * Content Semantic Tokens
    * ============================================ */
     --wb-content-max-width: 1400px;
-    --wb-sidebar-width: 260px;
+    --wb-sidebar-width: 240px;
     --wb-header-height: 60px;
 
     /* ============================================
@@ -98,6 +98,18 @@
     --wb-z-tooltip: 1070;
     --wb-z-banner: 1080;
     --wb-z-toast: 1090;
+
+    /* ============================================
+   * Page Background Glow Semantic Tokens
+   * ============================================ */
+    --wb-page-glow-brand: color-mix(in srgb, var(--wb-primary) 5%, transparent);
+    --wb-page-glow-slate: rgb(87 110 142 / 5%);
+
+    /* ============================================
+   * Focus Ring: lightest brand tint reaching 3:1 (WCAG 1.4.11)
+   * on the light surfaces
+   * ============================================ */
+    --wb-focus-ring: #d86265;
 }
 
 /* Dark mode semantic overrides */
@@ -106,4 +118,9 @@
     --wb-scroll-thumb-hover: rgb(255 255 255 / 35%);
     --wb-table-header-bg: rgb(255 255 255 / 5%);
     --wb-table-border-color: var(--bs-border-color, #495057);
+    --wb-page-glow-brand: color-mix(in srgb, var(--wb-primary) 13%, transparent);
+    --wb-page-glow-slate: rgb(75 101 135 / 10%);
+
+    /* Dimmest brand tint that still reaches 3:1 on the dark surfaces (body-bg with glow). */
+    --wb-focus-ring: #ce393d;
 }

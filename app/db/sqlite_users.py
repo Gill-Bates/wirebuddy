@@ -215,18 +215,9 @@ def update_user(
 			cur = conn.execute(sql, params)
 			if cur.rowcount == 0:
 				return UpdateResult.NOT_FOUND
-			if password is not None:
-				# A stolen session token must not survive its own password
-				# change. The current caller (app/api/users.py) already routes
-				# password changes through its own revoke-on-change helper
-				# instead of here — this is a defensive backstop for any
-				# future caller that updates the password through this path.
-				delete_user_tokens(conn, user_id)
-			if is_active is not None and not is_active:
-				# get_user_by_token() filters on is_active, so a token only looks
-				# dead while the account is disabled. Without this it regains
-				# validity the moment the account is re-enabled, which would make
-				# "deactivate" a pause rather than a logout.
+			# A password change must revoke stolen sessions (backstop; app/api/users.py has its own helper).
+			# Deactivation must too: tokens only look dead while is_active=0 and would revive on re-enable.
+			if password is not None or is_active is False:
 				delete_user_tokens(conn, user_id)
 			return UpdateResult.SUCCESS
 	except sqlite3.IntegrityError:

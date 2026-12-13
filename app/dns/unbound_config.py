@@ -498,7 +498,7 @@ def get_interface_ipv4_gateways(interfaces: Sequence[Any]) -> list[str]:
 def get_interface_ipv6_gateways(interfaces: Sequence[Any]) -> list[str]:
 	"""Extract IPv6 gateway addresses from interface rows.
 
-	Accepts dicts, dataclass instances, sqlite3.Row, or SQLAlchemy Row objects.
+	Accepts dicts, dataclass instances or sqlite3.Row objects.
 
 	Args:
 		interfaces: Sequence of interface objects with 'address6' field.

@@ -1,0 +1,37 @@
+# Enrolment file for host-updater.py. Copy it to /etc/wirebuddy-updater/enrolment.toml (mode 0600,
+# owned by root) and fill it. Nothing is enrolled until a [[target]] exists; no secret belongs here.
+state_dir = "/var/lib/wirebuddy-updater"
+canary_soak = 300          # seconds between the canary and the next fleet member
+
+# [[target]]
+# name = "master"                                  # lowercase kebab-case, also the systemd instance name
+# role = "master"                                  # master | node
+# compose_files = ["/srv/wirebuddy/docker/docker-compose.yml"]
+# service = "wirebuddy"                            # Compose service name
+# container = "wirebuddy"                          # container_name of that service
+# image = "giiibates/wirebuddy"
+# track = "1.2.3"                                  # tag to follow: version tag or one immutable 1.2.3-build.N
+# platform = "linux/amd64"                         # must be listed in the tag's image index
+# override_file = "/srv/wirebuddy/docker/compose.digest.json"   # owned by the updater; image reference only
+# data_dir = "/srv/wirebuddy/docker/data"          # SQLite, configuration and TSDB state
+# snapshot_dir = "/var/backups/wirebuddy-updater"
+# snapshot_keep = 3
+# ready_timeout = 180                              # seconds for readiness plus role check
+# check_timeout = 60
+# Snapshot encryption: the archive is piped through these commands (stdin to stdout).
+# encrypt_command = ["<owner-chosen encryption command>"]
+# decrypt_command = ["<matching decryption command>"]
+# Role check (required): exit 0 only when the role really works. Environment:
+# WIREBUDDY_UPDATER_ROLE, WIREBUDDY_UPDATER_CONTAINER, WIREBUDDY_UPDATER_TARGET.
+#   master: control plane answers and DNS resolves.   node: enrolled, heartbeat arrives, tunnel passes traffic.
+# role_check_command = ["<owner-supplied check>"]
+# Optional: exit 0 when the build evidence of "<digest> <reference>" is acceptable.
+# evidence_command = ["<owner-supplied evidence check>"]
+# Optional: exit 0 when "<previous image> <new image>" share a compatible data contract; without it,
+# a failed rollout always restores the snapshot.
+# data_compat_command = ["<owner-supplied contract check>"]
+
+# Fleet order: the first member is the canary, the rest follow serially. A failure pauses the fleet.
+# [[fleet]]
+# name = "master"
+# run_command = ["<command that runs 'host-updater.py run --target master' on that host>"]

@@ -43,5 +43,22 @@ class RunAttemptDeduplicationTest(unittest.TestCase):
 			self.assertTrue(failure_issue.mentions_run("owner/repo", 1, url))
 
 
+class IssueBodyTest(unittest.TestCase):
+	URL = "https://github.com/owner/repo/actions/runs/123/attempts/1"
+
+	def test_detail_names_the_cause_on_one_line(self):
+		body = failure_issue.build_body("Security rescan", "schedule", self.URL, "latest serves sha256:aa,\nbut 1.8.0 references sha256:bb")
+		self.assertIn("Detail: latest serves sha256:aa, but 1.8.0 references sha256:bb\n", body)
+		self.assertIn(f"Run: {self.URL}", body)
+
+	def test_without_detail_the_body_has_no_detail_line(self):
+		self.assertNotIn("Detail:", failure_issue.build_body("Security rescan", "schedule", self.URL, "  "))
+
+	def test_detail_is_capped(self):
+		body = failure_issue.build_body("Security rescan", "schedule", self.URL, "x" * 2000)
+		self.assertIn("x" * (failure_issue.DETAIL_MAX - 3) + "...\n", body)
+		self.assertNotIn("x" * failure_issue.DETAIL_MAX, body)
+
+
 if __name__ == "__main__":
 	unittest.main()

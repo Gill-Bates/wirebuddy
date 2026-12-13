@@ -143,8 +143,6 @@ class WgSettingsPayload(BaseModel):
 	@classmethod
 	def validate_fqdn(cls, v: object) -> object:
 		"""Normalize and reject obviously malformed FQDNs."""
-		if v is None:
-			return v
 		if not isinstance(v, str):
 			return v
 		v = v.strip()

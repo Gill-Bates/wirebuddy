@@ -112,7 +112,7 @@ class CSRFMiddleware(BaseHTTPMiddleware):
 		return False
 
 	def _is_cookie_authenticated_api_request(self, request: Request) -> bool:
-		"""Return True when API request carries session-auth cookie(s)."""
+		"""Return True for non-API paths and for API requests carrying a session cookie."""
 		if not request.url.path.startswith("/api/"):
 			return True
 		if request.url.path in _CSRF_EXEMPT_API_PATHS:
@@ -141,19 +141,15 @@ class CSRFMiddleware(BaseHTTPMiddleware):
 		return self._is_allowed_origin(referer, request)
 
 	async def dispatch(self, request: Request, call_next: Callable) -> Response:
-		# 1. Get token from cookie, or generate new one
 		csrf_token = request.cookies.get("csrf_token")
 		new_token = False
 		if not csrf_token:
 			csrf_token = secrets.token_urlsafe(32)
 			new_token = True
 
-		# 2. Attach to request state for templates
 		request.state.csrf_token = csrf_token
 
-		# 3. Validation for unsafe methods on protected paths
 		if request.method not in SAFE_METHODS and self._requires_csrf(request.url.path) and self._is_cookie_authenticated_api_request(request):
-			# Origin check
 			if not self._check_origin_or_referer(request):
 				return JSONResponse(content={"detail": "Cross-origin request blocked"}, status_code=403)
 
@@ -194,10 +190,9 @@ class CSRFMiddleware(BaseHTTPMiddleware):
 			if not submitted_token or not secrets.compare_digest(csrf_token, submitted_token):
 				return JSONResponse(content={"detail": "CSRF token missing or invalid"}, status_code=403)
 
-		# 4. Process request
 		response = await call_next(request)
 
-		# 5. Set the cookie for a new token; on safe requests re-send the unchanged
+		# Set the cookie for a new token; on safe requests re-send the unchanged
 		# token so its lifetime slides while the browser session stays active.
 		if new_token or request.method in SAFE_METHODS:
 			response.set_cookie(

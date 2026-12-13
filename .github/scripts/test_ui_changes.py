@@ -38,6 +38,7 @@ class DecideTest(unittest.TestCase):
 			"tests/layout/auth.spec.mjs",
 			"package-lock.json",
 			"pyproject.toml",
+			"uv.lock",
 			".github/workflows/ci.yml",
 		):
 			self.assertTrue(self.run_for(["README.md", path]), path)

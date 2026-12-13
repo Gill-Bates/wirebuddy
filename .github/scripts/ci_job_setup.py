@@ -6,7 +6,7 @@
 
 """Print the agent banner and point the temp variables at the job temp directory.
 
-First step of every job in every workflow of this repository.
+Runs in every job of every workflow of this repository, right after checkout and the Python setup.
 """
 
 import ipaddress

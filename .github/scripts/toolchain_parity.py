@@ -34,6 +34,8 @@ def parse_record(text: str) -> dict[str, str]:
 		name, separator, value = line.partition("=")
 		if not separator or not name:
 			raise ParityError(f"malformed toolchain line: {line!r}")
+		if name in record:
+			raise ParityError(f"duplicate toolchain field: {name}")
 		record[name] = value
 	return record
 

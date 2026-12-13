@@ -141,14 +141,6 @@
     /* stat values */
 }
 
-.dns-stat-label {
-    font-size: var(--dns-font-xs);
-    font-weight: 700;
-    letter-spacing: 0.02em;
-    text-transform: uppercase;
-    color: var(--bs-secondary-color);
-}
-
 .dns-stat-value {
     font-size: var(--dns-font-lg);
     font-weight: 600;
@@ -300,10 +292,6 @@
 }
 
 
-.dns-page .material-icons-18 {
-    font-size: 1.125rem;
-}
-
 .log-card-body {
     flex: 1 1 auto;
     height: 100%;
@@ -347,16 +335,12 @@
     min-height: 12rem;
 }
 
-/* Removed - log-search is now in card header */
 
 .top-domain-card-body {
     height: clamp(220px, 26vh, 290px);
     display: flex;
     align-items: stretch;
     overflow: hidden;
-
-    /* Fade animation for peer filter change */
-    transition: opacity 0.2s ease;
 }
 
 #trend-chart-wrap {
@@ -452,7 +436,6 @@
 
 @media (width <=767.98px) {
     .log-card-body {
-        /* dvh fallback for iOS Safari dynamic address bar */
         min-height: 0;
         display: flex;
         flex-direction: column;
@@ -511,11 +494,7 @@
         padding-right: 0.75rem;
     }
 
-    /* Restored during a refactor that dropped this rule's selector,
-       leaving a bare declaration outside any rule (an
-       invalid-position declaration that silently did nothing).
-       .log-time-clock is the base rule outside this media query; this
-       mobile override kept its own smaller size on narrow viewports. */
+    /* Smaller clock size than the base .log-time-clock rule on narrow viewports. */
     .log-time-clock {
         font-size: 0.7rem;
     }
@@ -651,10 +630,6 @@
     .log-card-body.dns-log-unavailable #log-unavailable {
         min-height: 10rem;
     }
-}
-
-.top-domain-card-fading {
-    opacity: 0;
 }
 
 /* Custom Rule Badge */

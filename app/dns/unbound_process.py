@@ -626,8 +626,8 @@ async def _start_impl() -> tuple[bool, str]:
 	if await is_running():
 		return True, "Unbound is already running"
 
-	# Ensure config exists (write minimal config without localhost binding
-	# to avoid conflicts with host DNS in Docker host network mode)
+	# Without a listen address generate_config fails closed, so a missing config
+	# refuses the start here instead of binding localhost next to the host DNS.
 	if not UNBOUND_CONF.exists():
 		try:
 			write_config(listen_addrs_ipv4=[])

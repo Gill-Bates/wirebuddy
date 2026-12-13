@@ -7,6 +7,8 @@
 """Decide, create, verify, promote and prune the WireBuddy Docker Hub release tags."""
 
 import argparse
+import contextlib
+import hashlib
 import json
 import os
 import re
@@ -38,6 +40,15 @@ RELEASE_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A
 PUBLISHED_RE = re.compile(r"^(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?$")
 NAMESPACE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{2,}$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+# Maintenance builds keep the application version and add a build generation: 1.2.3-build.42.
+BUILD_TAG_RE = re.compile(r"^([0-9]+\.[0-9]+\.[0-9]+)-build\.([1-9][0-9]{0,8})$")
+GENERATION_RE = re.compile(r"^[1-9][0-9]{0,8}$")
+SOURCE_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+REBUILD_TOKEN_RE = re.compile(r"^[A-Za-z0-9._-]{0,64}$")
+PYTHON_BASE_RE = re.compile(r"^python:[0-9A-Za-z.-]+@sha256:[0-9a-f]{64}$")
+DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+# OCI label that carries the maintenance intent (version, source, rebuild token) of an image.
+INTENT_LABEL = "io.github.gill-bates.wirebuddy.build-intent"
 TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 DOCKERHUB_LOGIN_URL = "https://hub.docker.com/v2/users/login/"
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
@@ -80,6 +91,9 @@ def _suffix_key(suffix: str) -> tuple[tuple[int, int, str], ...]:
 
 def version_key(tag: str) -> VersionKey | None:
 	"""Return the sortable release key of a tag, or None for latest, candidate and arch tags."""
+	# Immutable build tags are evidence of a release, not releases of their own.
+	if BUILD_TAG_RE.fullmatch(tag) is not None:
+		return None
 	match = PUBLISHED_RE.fullmatch(tag)
 	if match is None:
 		return None
@@ -98,10 +112,18 @@ def release_version_key(version: str) -> VersionKey:
 	"""Key of the version this run releases; it must be strictly release-shaped."""
 	if RELEASE_VERSION_RE.fullmatch(version) is None:
 		raise ReleaseTagsError(f"invalid release version: {version!r}")
+	if BUILD_TAG_RE.fullmatch(version) is not None:
+		raise ReleaseTagsError(f"release version {version!r} is reserved for maintenance build tags")
 	key = version_key(version)
 	if key is None:
 		raise ReleaseTagsError(f"release version {version!r} looks like an architecture fragment")
 	return key
+
+
+def require_version_available(version: str, tags: list[str]) -> None:
+	release_version_key(version)
+	if version in set(tags):
+		raise ReleaseTagsError(f"Docker Hub image {version} already exists; enable override to replace it")
 
 
 def is_prerelease(version: str) -> bool:
@@ -114,6 +136,12 @@ def newer_release_tags(version: str, tags: Iterable[str]) -> list[str]:
 	return sorted(tag for tag in set(tags) if (key := version_key(tag)) is not None and key > current)
 
 
+def newer_stable_release_tags(version: str, tags: Iterable[str]) -> list[str]:
+	"""Stable releases above `version`; prereleases do not affect the stable `latest` pointer."""
+	current = release_version_key(version)
+	return sorted(tag for tag in set(tags) if (key := version_key(tag)) is not None and key[1][0] == 1 and key > current)
+
+
 def newest_stable_tag(tags: Iterable[str]) -> str:
 	"""The highest published stable version tag: the release `latest` points at."""
 	stable = [(key, tag) for tag in set(tags) if (key := version_key(tag)) is not None and key[1][0] == 1]
@@ -123,10 +151,11 @@ def newest_stable_tag(tags: Iterable[str]) -> str:
 
 
 def rescan_subject(tags: Iterable[str]) -> str:
-	"""The tag the weekly rescan scans: the newest stable version tag, else `latest` itself.
+	"""The release `latest` should serve: the newest stable version tag, else `latest` itself.
 
-	After a newest prerelease the pruning keeps only that prerelease and `latest`, so no stable
-	version tag remains while `latest` still serves the previous stable image.
+	The weekly rescan always scans `latest` and checks it against this tag. The fallback covers a
+	repository whose stable version tags were pruned while `latest` still serves a stable image, as
+	earlier prerelease prunes did.
 	"""
 	listed = set(tags)
 	try:
@@ -134,16 +163,21 @@ def rescan_subject(tags: Iterable[str]) -> str:
 	except ReleaseTagsError:
 		if "latest" not in listed:
 			raise ReleaseTagsError("Docker Hub lists neither a stable release tag nor latest") from None
-	log("info", "No stable version tag is listed (a prerelease is newest); rescanning 'latest'.")
+	log("info", "No stable version tag is listed (a prerelease is newest); nothing to compare 'latest' with.")
 	return "latest"
 
 
-def _log_newest(version: str, newer: list[str]) -> None:
+def _log_newest(version: str, newer: list[str], newer_stable: list[str]) -> None:
 	if newer:
 		log("info", f"Newer versions already published: {', '.join(newer)}")
-		log("info", f"{version} is republished, but 'latest' stays put and nothing is pruned.")
+	if is_prerelease(version):
+		log("info", f"{version} is a prerelease; 'latest' continues to point to the newest stable release.")
+	elif newer_stable:
+		log("info", f"Newer stable versions already published: {', '.join(newer_stable)}; 'latest' stays put.")
 	else:
-		log("info", f"{version} is the newest published version.")
+		log("info", f"{version} is the newest stable version; 'latest' may move to it.")
+	if newer:
+		log("info", "Repository tag pruning is disabled while any newer release exists.")
 
 
 def candidate_tag(version: str, run_id: str, run_attempt: str) -> str:
@@ -156,7 +190,7 @@ def candidate_tag(version: str, run_id: str, run_attempt: str) -> str:
 def check_candidate_tag(version: str, candidate: str) -> str:
 	"""A candidate name handed between jobs must still be this version's candidate."""
 	release_version_key(version)
-	if re.fullmatch(rf"candidate-{re.escape(version)}-[0-9]+-[0-9]+", candidate) is None:
+	if re.fullmatch(rf"candidate-{re.escape(version)}(-[0-9]+-[0-9]+|-build\.[1-9][0-9]{{0,8}})", candidate) is None:
 		raise ReleaseTagsError(f"{candidate!r} is not a candidate tag of {version}")
 	return candidate
 
@@ -286,6 +320,29 @@ def docker_command(arguments: list[str], *, input_text: str | None = None, timeo
 def inspect_manifest(reference: str) -> tuple[str, dict[str, str]]:
 	output = docker_command(["buildx", "imagetools", "inspect", reference, "--format", INSPECT_FORMAT])
 	return parse_manifest_inspection(output)
+
+
+def require_override_safe(version: str, tags: list[str], image: str, inspect: Callable[[str], tuple[str, dict[str, str]]] = inspect_manifest) -> None:
+	release_version_key(version)
+	newer = newer_stable_release_tags(version, tags)
+	if newer:
+		raise ReleaseTagsError(f"refusing full override: newer stable images exist ({', '.join(newer)}); latest must remain greatest stable")
+	if is_prerelease(version) or "latest" not in tags:
+		return
+	stable = [tag for tag in tags if version_key(tag) is not None and not is_prerelease(tag)]
+	if not stable:
+		raise ReleaseTagsError("refusing full override: latest has no stable version tag to verify")
+	highest_stable = max(stable, key=version_key)
+	latest_digest, _ = inspect(f"{image}:latest")
+	stable_digest, _ = inspect(f"{image}:{highest_stable}")
+	if latest_digest != stable_digest and highest_stable == version:
+		# An interrupted promotion of this version leaves latest on the previous stable image; the override finishes it.
+		previous = [tag for tag in stable if tag != version]
+		if previous and inspect(f"{image}:{max(previous, key=version_key)}")[0] == latest_digest:
+			log("info", f"latest still serves the stable release before {version}; the override completes its promotion.")
+			return
+	if latest_digest != stable_digest:
+		raise ReleaseTagsError(f"refusing full override: latest does not match the greatest stable image {highest_stable}")
 
 
 def tag_manifest(image: str, tag: str, digest: str) -> None:
@@ -513,27 +570,213 @@ def promote_release(
 			raise ReleaseTagsError(f"candidate {candidate} no longer references {index_digest}")
 
 	verified_candidate()
-	newer = newer_release_tags(version, list_tags())
+	tags = list_tags()
+	newer = newer_release_tags(version, tags)
+	newer_stable = newer_stable_release_tags(version, tags)
 	is_newest = not newer
 	verified_candidate()
-	_log_newest(version, newer)
+	_log_newest(version, newer, newer_stable)
 	# A rerun republishes its own version tag onto the newly verified candidate (WireBuddy rule).
 	_publish_tag(image, version, index_digest, expected, inspect, retag)
 	log("info", f"Published {image}:{version} ({index_digest}).")
 	if is_prerelease(version):
 		log("info", f"Skipping 'latest': {version} is a prerelease.")
 		return is_newest, False
-	if not is_newest:
-		log("info", "Skipping 'latest': a newer version is already published, and 'latest' must never move backwards.")
+	if newer_stable:
+		log("info", "Skipping 'latest': a newer stable version is already published, and 'latest' must never move backwards.")
 		return is_newest, False
 	_publish_tag(image, "latest", index_digest, expected, inspect, retag)
 	log("info", f"Moved {image}:latest to {index_digest}.")
 	return is_newest, True
 
 
-def fragment_tags(version: str, arches: tuple[str, ...], candidate: str | None) -> list[str]:
+# --------------------------------------------------------------------------- maintenance builds
+
+
+def build_tag(version: str, generation: int) -> str:
+	"""The immutable tag of one accepted maintenance build, e.g. 1.2.3-build.42."""
 	release_version_key(version)
-	tags = [f"{version}-{arch}" for arch in arches]
+	if generation < 1:
+		raise ReleaseTagsError(f"invalid build generation: {generation!r}")
+	return f"{version}-build.{generation}"
+
+
+def maintenance_candidate_tag(version: str, generation: int) -> str:
+	return f"candidate-{build_tag(version, generation)}"
+
+
+def parse_generation(raw: str) -> int:
+	if GENERATION_RE.fullmatch(raw) is None:
+		raise ReleaseTagsError(f"invalid build generation: {raw!r}")
+	return int(raw)
+
+
+def _generations(version: str, tags: Iterable[str], prefix: str) -> set[int]:
+	release_version_key(version)
+	found: set[int] = set()
+	for tag in tags:
+		match = BUILD_TAG_RE.fullmatch(tag[len(prefix) :]) if tag.startswith(prefix) else None
+		if match is not None and match.group(1) == version:
+			found.add(int(match.group(2)))
+	return found
+
+
+def build_generations(version: str, tags: Iterable[str]) -> set[int]:
+	"""Generations whose immutable build tag exists."""
+	return _generations(version, tags, "")
+
+
+def candidate_generations(version: str, tags: Iterable[str]) -> set[int]:
+	"""Generations with a recorded maintenance candidate."""
+	return _generations(version, tags, "candidate-")
+
+
+def build_intent(version: str, source_sha: str, rebuild_token: str) -> str:
+	"""Identity of one maintenance intent: the same source and rebuild token resume, a new token rebuilds."""
+	release_version_key(version)
+	if SOURCE_SHA_RE.fullmatch(source_sha) is None:
+		raise ReleaseTagsError("SOURCE_SHA is not a full Git SHA")
+	if REBUILD_TOKEN_RE.fullmatch(rebuild_token) is None:
+		raise ReleaseTagsError("REBUILD_TOKEN may contain only letters, digits, dot, underscore and hyphen (max 64)")
+	payload = json.dumps({"version": version, "source": source_sha, "rebuild": rebuild_token}, sort_keys=True, separators=(",", ":"))
+	return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
+
+def build_inputs(version: str, source_sha: str, python_base: str, wireguard_tools_ref: str, apt_cache_date: str, rebuild_token: str) -> str:
+	"""The rebuild inputs persisted in the image labels, as compact JSON."""
+	build_intent(version, source_sha, rebuild_token)
+	if PYTHON_BASE_RE.fullmatch(python_base) is None:
+		raise ReleaseTagsError("PYTHON_BASE is not a digest-pinned image reference")
+	if SOURCE_SHA_RE.fullmatch(wireguard_tools_ref) is None:
+		raise ReleaseTagsError("WIREGUARD_TOOLS_REF is not a full Git SHA")
+	if DATE_RE.fullmatch(apt_cache_date) is None:
+		raise ReleaseTagsError("APT_CACHE_DATE is not a date")
+	record = {
+		"version": version,
+		"source": source_sha,
+		"base": python_base,
+		"wireguard_tools": wireguard_tools_ref,
+		"apt_cache_date": apt_cache_date,
+		"rebuild": rebuild_token,
+	}
+	return json.dumps(record, sort_keys=True, separators=(",", ":"))
+
+
+def parse_intent_label(output: str) -> str | None:
+	"""The intent label of `imagetools inspect --format {{json .Image}}`; every platform must agree."""
+	try:
+		payload = json.loads(output)
+	except json.JSONDecodeError as exc:
+		raise ReleaseTagsError("registry image inspection returned invalid JSON") from exc
+	if not isinstance(payload, dict):
+		raise ReleaseTagsError("registry image inspection did not return an object")
+	configs = [payload] if "config" in payload else list(payload.values())
+	values: set[str | None] = set()
+	for entry in configs:
+		config = entry.get("config") if isinstance(entry, dict) else None
+		labels = config.get("Labels") if isinstance(config, dict) else None
+		value = labels.get(INTENT_LABEL) if isinstance(labels, dict) else None
+		values.add(value if isinstance(value, str) and value else None)
+	if len(values) != 1:
+		raise ReleaseTagsError("platforms of one image disagree on the build intent label")
+	return values.pop()
+
+
+def inspect_intent(reference: str) -> str | None:
+	return parse_intent_label(docker_command(["buildx", "imagetools", "inspect", reference, "--format", "{{json .Image}}"]))
+
+
+def check_maintenance_eligible(version: str, tags: Iterable[str]) -> None:
+	"""A maintenance build needs a published stable release of exactly this application version."""
+	release_version_key(version)
+	if is_prerelease(version):
+		raise ReleaseTagsError(f"held: {version} is a prerelease; maintenance builds exist only for stable versions")
+	if version not in set(tags):
+		raise ReleaseTagsError(f"held: {version} is not a published release; release it by tag first or build from the stable line's branch")
+
+
+def allocate_generation(version: str, intent: str, tags: Iterable[str], *, intent_of: Callable[[str], str | None]) -> tuple[str, int, str]:
+	"""Return (action, generation, recorded tag): resume the recorded artifact of this intent, else a new generation."""
+	listed = set(tags)
+	published = build_generations(version, listed)
+	pending = candidate_generations(version, listed)
+	newest = max(published, default=0)
+	if newest and intent_of(build_tag(version, newest)) == intent:
+		return "resume", newest, build_tag(version, newest)
+	for generation in sorted((value for value in pending if value > newest), reverse=True):
+		tag = maintenance_candidate_tag(version, generation)
+		if intent_of(tag) == intent:
+			return "resume", generation, tag
+	return "build", max(published | pending, default=0) + 1, ""
+
+
+def promote_maintenance(
+	image: str,
+	version: str,
+	generation: int,
+	source_tag: str,
+	index_digest: str,
+	expected: dict[str, str],
+	*,
+	list_tags: Callable[[], list[str]],
+	inspect: Callable[[str], tuple[str, dict[str, str]]] = inspect_manifest,
+	retag: Callable[[str, str, str], None] = tag_manifest,
+) -> bool:
+	"""Publish the immutable build tag, the version tag and an eligible `latest`, each only when still missing.
+
+	Every stage reads the live registry first, so a rerun after an interruption finishes only the
+	remaining stages. Returns whether `latest` references this build afterwards.
+	"""
+	build = build_tag(version, generation)
+	if source_tag not in {maintenance_candidate_tag(version, generation), build}:
+		raise ReleaseTagsError(f"{source_tag!r} is not the candidate or build tag of generation {generation}")
+	if DIGEST_RE.fullmatch(index_digest) is None:
+		raise ReleaseTagsError("INDEX_DIGEST is not a sha256 digest")
+
+	def verified_source() -> None:
+		digest, entries = inspect(f"{image}:{source_tag}")
+		verify_manifest(expected, entries, f"{image}:{source_tag}")
+		if digest != index_digest:
+			raise ReleaseTagsError(f"{source_tag} no longer references {index_digest}")
+
+	def ensure(tag: str, listed: set[str]) -> bool:
+		"""True when this call had to write the tag."""
+		if tag in listed:
+			digest, entries = inspect(f"{image}:{tag}")
+			if digest == index_digest:
+				verify_manifest(expected, entries, f"{image}:{tag}")
+				log("info", f"{tag} already references {index_digest}; nothing to do.")
+				return False
+		_publish_tag(image, tag, index_digest, expected, inspect, retag)
+		log("info", f"Published {image}:{tag} ({index_digest}).")
+		return True
+
+	verified_source()
+	published = list_tags()
+	check_maintenance_eligible(version, published)
+	generations = build_generations(version, published)
+	newest = max(generations, default=0)
+	if newest > generation:
+		raise ReleaseTagsError(f"{build} is older than the published build.{newest}; refusing to supersede it")
+	if generation in generations:
+		digest, _ = inspect(f"{image}:{build}")
+		if digest != index_digest:
+			raise ReleaseTagsError(f"immutable tag {build} references {digest}, not the accepted {index_digest}")
+	verified_source()
+	listed = set(published)
+	ensure(build, listed)
+	ensure(version, listed)
+	if newer_release_tags(version, listed):
+		log("info", "Skipping 'latest': a newer version is already published, and 'latest' must never move backwards.")
+		return False
+	ensure("latest", listed)
+	return True
+
+
+def fragment_tags(version: str, arches: tuple[str, ...], candidate: str | None, generation: int | None = None) -> list[str]:
+	release_version_key(version)
+	prefix = version if generation is None else build_tag(version, generation)
+	tags = [f"{prefix}-{arch}" for arch in arches]
 	if candidate:
 		tags.append(check_candidate_tag(version, candidate))
 	return tags
@@ -554,13 +797,26 @@ def prune_tags(
 	delete: Callable[[str], bool],
 	present: Callable[[str], bool],
 	sleep: Callable[[float], None] = time.sleep,
+	clear_all: bool = False,
 ) -> list[str]:
-	"""Delete every tag except the version and latest, only while this version is still the newest."""
+	"""Prune repository tags while preserving the newest version and its latest pointer."""
 	published = list_tags()
-	newer = newer_release_tags(version, published)
+	if clear_all and is_prerelease(version):
+		newer = []
+	elif clear_all:
+		newer = newer_stable_release_tags(version, published)
+	else:
+		newer = newer_release_tags(version, published)
 	if newer:
-		raise ReleaseTagsError(f"refusing to prune: newer versions are published ({', '.join(newer)})")
+		reason = "newer stable releases" if clear_all and not is_prerelease(version) else "newer releases"
+		raise ReleaseTagsError(f"refusing to prune: {reason} are published ({', '.join(newer)})")
 	keep = {version, "latest"}
+	if is_prerelease(version):
+		# A prerelease never moves latest, so the stable version tag latest serves stays pullable.
+		with contextlib.suppress(ReleaseTagsError):
+			keep.add(newest_stable_tag(published))
+	if not clear_all:
+		keep |= {build_tag(version, generation) for generation in build_generations(version, published)}
 	deleted: list[str] = []
 	for tag in sorted(set(published) - keep):
 		log("info", f"Deleting tag: {tag}")
@@ -574,7 +830,7 @@ def prune_tags(
 	if unexpected:
 		raise ReleaseTagsError(f"unexpected tags remained after pruning: {', '.join(unexpected)}")
 	# Prereleases never publish 'latest', so it is required only for a stable version.
-	required = {version} if is_prerelease(version) else keep
+	required = {version} if is_prerelease(version) else {version, "latest"}
 	missing = sorted(required - remaining)
 	if missing:
 		raise ReleaseTagsError(f"expected tags missing after pruning: {', '.join(missing)}")
@@ -593,6 +849,22 @@ def resolve_platforms(
 		raise ReleaseTagsError(f"{reference} lists {', '.join(sorted(entries)) or 'no platform'}, expected {', '.join(expected)}")
 	matrix = {"include": [{"arch": name.split("/", 1)[1], "digest": entries[name]} for name in expected]}
 	return index_digest, matrix
+
+
+def latest_mismatch(image: str, version: str, latest_digest: str, inspect: Callable[[str], tuple[str, dict[str, str]]] = inspect_manifest) -> str:
+	"""One-line reason why `latest` does not serve the newest stable version tag, or "" when it does.
+
+	A mismatch, e.g. after an interrupted promotion, is returned instead of raised so the scan of `latest` still runs.
+	"""
+	if version == "latest":
+		return ""
+	try:
+		expected_digest, _ = inspect(f"{image}:{version}")
+	except ReleaseTagsError as exc:
+		return f"{image}:latest serves {latest_digest}, but the newest stable tag {version} could not be inspected ({exc})"
+	if expected_digest == latest_digest:
+		return ""
+	return f"{image}:latest serves {latest_digest}, but the newest stable tag {version} references {expected_digest}; finish the promotion"
 
 
 # --------------------------------------------------------------------------- commands
@@ -622,9 +894,31 @@ def run_newest() -> int:
 	release_version_key(version)
 	username, password = _credentials()
 	token = dockerhub_token(username, password)
-	newer = newer_release_tags(version, list_published_tags(username, token, allow_empty=True))
-	_log_newest(version, newer)
+	tags = list_published_tags(username, token, allow_empty=True)
+	newer = newer_release_tags(version, tags)
+	newer_stable = newer_stable_release_tags(version, tags)
+	_log_newest(version, newer, newer_stable)
 	write_outputs({"is_newest": str(not newer).lower()})
+	return 0
+
+
+def run_check_version_available() -> int:
+	version = _require_env("VERSION")
+	username, password = _credentials()
+	token = dockerhub_token(username, password)
+	require_version_available(version, list_published_tags(username, token, allow_empty=True))
+	log("info", f"Docker Hub image {version} is available.")
+	return 0
+
+
+def run_check_override_safe() -> int:
+	version = _require_env("VERSION")
+	image = _require_env("IMAGE_NAME")
+	username, password = _credentials()
+	token = dockerhub_token(username, password)
+	tags = list_published_tags(username, token, allow_empty=True)
+	require_override_safe(version, tags, image)
+	log("info", f"Full override of {image} is safe with respect to latest version ordering.")
 	return 0
 
 
@@ -645,7 +939,11 @@ def run_record_pushed_digest() -> int:
 def run_create_candidate() -> int:
 	version = _require_env("VERSION")
 	arches = parse_arches(_require_env("ARCHES"))
-	candidate = candidate_tag(version, _require_env("GITHUB_RUN_ID"), _require_env("GITHUB_RUN_ATTEMPT"))
+	build_id = os.environ.get("BUILD_ID", "")
+	if build_id:
+		candidate = maintenance_candidate_tag(version, parse_generation(build_id))
+	else:
+		candidate = candidate_tag(version, _require_env("GITHUB_RUN_ID"), _require_env("GITHUB_RUN_ATTEMPT"))
 	expected = expected_manifest(Path(_require_env("DIGEST_DIR")), arches)
 	index_digest = create_candidate(_require_env("IMAGE_NAME"), version, candidate, expected)
 	write_outputs({"candidate": candidate, "index_digest": index_digest})
@@ -663,9 +961,82 @@ def _docker_logout() -> None:
 		log("warning", "Docker Hub logout could not complete.")
 
 
+def run_allocate_build() -> int:
+	version = _require_env("VERSION")
+	image = _require_env("IMAGE_NAME")
+	source_sha = _require_env("SOURCE_SHA")
+	rebuild_token = os.environ.get("REBUILD_TOKEN", "")
+	inputs = build_inputs(version, source_sha, _require_env("PYTHON_BASE"), _require_env("WIREGUARD_TOOLS_REF"), _require_env("APT_CACHE_DATE"), rebuild_token)
+	intent = build_intent(version, source_sha, rebuild_token)
+	username, password = _credentials()
+	_docker_login(username, password)
+	try:
+		token = dockerhub_token(username, password)
+		tags = list_published_tags(username, token, allow_empty=False)
+		check_maintenance_eligible(version, tags)
+		action, generation, recorded = allocate_generation(version, intent, tags, intent_of=lambda tag: inspect_intent(f"{image}:{tag}"))
+		index_digest = ""
+		if action == "resume":
+			index_digest, entries = inspect_manifest(f"{image}:{recorded}")
+			if sorted(entries) != sorted(f"linux/{arch}" for arch in ARCHES):
+				raise ReleaseTagsError(f"recorded artifact {recorded} lists {', '.join(sorted(entries)) or 'no platform'}")
+	finally:
+		_docker_logout()
+	log("info", f"Maintenance intent {intent}: {action} generation {generation}" + (f" from {recorded} ({index_digest})" if recorded else ""))
+	write_outputs(
+		{
+			"action": action,
+			"build_id": str(generation),
+			"build_ref": build_tag(version, generation),
+			"build_intent": intent,
+			"build_inputs": inputs,
+			"source_tag": recorded,
+			# Only a candidate may be deleted after promotion; a published build tag never.
+			"candidate": recorded if recorded.startswith("candidate-") else "",
+			"index_digest": index_digest,
+		}
+	)
+	return 0
+
+
+def _run_promote_maintenance(version: str, image: str, build_id: str) -> int:
+	generation = parse_generation(build_id)
+	source_tag = _require_env("CANDIDATE")
+	index_digest = _require_env("INDEX_DIGEST")
+	arches = parse_arches(_require_env("ARCHES"))
+	username, password = _credentials()
+	_docker_login(username, password)
+	try:
+		token = dockerhub_token(username, password)
+		if os.environ.get("BUILD_ACTION") == "build":
+			expected = expected_manifest(Path(_require_env("DIGEST_DIR")), arches)
+		else:
+			# A resumed artifact was verified when its candidate was created; its recorded platforms are the reference.
+			_, entries = inspect_manifest(f"{image}:{source_tag}")
+			if sorted(entries) != sorted(f"linux/{arch}" for arch in arches):
+				raise ReleaseTagsError(f"recorded artifact {source_tag} does not list exactly {' '.join(arches)}")
+			expected = entries
+		latest_moved = promote_maintenance(
+			image,
+			version,
+			generation,
+			source_tag,
+			index_digest,
+			expected,
+			list_tags=lambda: list_published_tags(username, token, allow_empty=False),
+		)
+	finally:
+		_docker_logout()
+	write_outputs({"is_newest": "false", "latest_moved": str(latest_moved).lower()})
+	return 0
+
+
 def run_promote() -> int:
 	version = _require_env("VERSION")
 	image = _require_env("IMAGE_NAME")
+	build_id = os.environ.get("BUILD_ID", "")
+	if build_id:
+		return _run_promote_maintenance(version, image, build_id)
 	candidate = check_candidate_tag(version, _require_env("CANDIDATE"))
 	index_digest = _require_env("INDEX_DIGEST")
 	expected = expected_manifest(Path(_require_env("DIGEST_DIR")), parse_arches(_require_env("ARCHES")))
@@ -675,26 +1046,24 @@ def run_promote() -> int:
 	try:
 		token = dockerhub_token(username, password)
 		tags = list_published_tags(username, token, allow_empty=False)
-		replaced = []
-		for old_tag in dict.fromkeys((version, "latest")):
-			if old_tag in tags:
-				old_digest, old_entries = inspect_manifest(f"{image}:{old_tag}")
-				if old_digest != index_digest:
-					replaced.append({"indexDigest": old_digest, "childDigests": sorted(set(old_entries.values()))})
-		write_outputs({"replaced_images": json.dumps(replaced, separators=(",", ":"))})
 		is_newest, latest_moved = promote_release(
 			image,
 			version,
 			candidate,
 			index_digest,
 			expected,
-			list_tags=lambda: list_published_tags(username, token, allow_empty=False),
+			list_tags=lambda: tags,
 		)
 	finally:
 		_docker_logout()
 	if hint in {"true", "false"} and (hint == "true") != is_newest:
 		log("warning", "Docker Hub release state changed since the meta job; the fresh listing decided.")
-	write_outputs({"is_newest": str(is_newest).lower(), "latest_moved": str(latest_moved).lower()})
+	write_outputs(
+		{
+			"is_newest": str(is_newest).lower(),
+			"latest_moved": str(latest_moved).lower(),
+		}
+	)
 	return 0
 
 
@@ -702,7 +1071,8 @@ def run_cleanup_fragments() -> int:
 	version = _require_env("VERSION")
 	arches = parse_arches(_require_env("ARCHES"))
 	candidate = os.environ.get("CANDIDATE", "") if os.environ.get("DELETE_CANDIDATE") == "true" else ""
-	tags = fragment_tags(version, arches, candidate or None)
+	build_id = os.environ.get("BUILD_ID", "")
+	tags = fragment_tags(version, arches, candidate or None, parse_generation(build_id) if build_id else None)
 	username, password = _credentials()
 	token = dockerhub_token(username, password)
 	cleanup_fragments(tags, lambda tag: delete_tag(username, token, tag))
@@ -719,6 +1089,7 @@ def run_prune() -> int:
 		list_tags=lambda: list_published_tags(username, token, allow_empty=False),
 		delete=lambda tag: delete_tag(username, token, tag),
 		present=lambda tag: tag_present(username, token, tag),
+		clear_all=os.environ.get("OVERRIDE_IMAGE") == "true",
 	)
 	return 0
 
@@ -727,7 +1098,7 @@ def run_stable_latest() -> int:
 	username = _require_env("DOCKERHUB_USERNAME")
 	# The image is public; the rescan lists it without credentials.
 	version = rescan_subject(list_published_tags(username, None, allow_empty=False))
-	log("info", f"Rescan subject: {version}")
+	log("info", f"Newest stable release: {version}")
 	write_outputs({"version": version})
 	return 0
 
@@ -737,23 +1108,37 @@ def run_resolve() -> int:
 	# `latest` is the fallback subject of stable-latest when only a prerelease carries a version tag.
 	if version != "latest" and version_key(version) is None:
 		raise ReleaseTagsError(f"invalid published version: {version!r}")
-	reference = f"{_require_env('IMAGE_NAME')}:{version}"
-	index_digest, matrix = resolve_platforms(reference, _require_env("EXPECTED_PLATFORMS"))
-	log("info", f"Resolved {version} to {index_digest}")
-	write_outputs({"version": version, "index_digest": index_digest, "matrix": json.dumps(matrix, separators=(",", ":"))})
+	image = _require_env("IMAGE_NAME")
+	# The scan covers what users pull; the release-state check must never stop it.
+	index_digest, matrix = resolve_platforms(f"{image}:latest", _require_env("EXPECTED_PLATFORMS"))
+	mismatch = latest_mismatch(image, version, index_digest)
+	log("warning" if mismatch else "info", mismatch or f"latest ({index_digest}) serves the newest stable tag {version}")
+	write_outputs({"version": version, "index_digest": index_digest, "matrix": json.dumps(matrix, separators=(",", ":")), "mismatch": mismatch})
+	return 0
+
+
+def run_require_consistent() -> int:
+	mismatch = os.environ.get("RELEASE_MISMATCH", "")
+	if mismatch:
+		raise ReleaseTagsError(mismatch)
+	log("info", "latest serves the newest stable version tag")
 	return 0
 
 
 COMMANDS: dict[str, Callable[[], int]] = {
 	"matrix": run_matrix,
 	"newest": run_newest,
+	"check-version-available": run_check_version_available,
+	"check-override-safe": run_check_override_safe,
 	"record-pushed-digest": run_record_pushed_digest,
+	"allocate-build": run_allocate_build,
 	"create-candidate": run_create_candidate,
 	"promote": run_promote,
 	"cleanup-fragments": run_cleanup_fragments,
 	"prune": run_prune,
 	"stable-latest": run_stable_latest,
 	"resolve": run_resolve,
+	"require-consistent": run_require_consistent,
 }
 
 

@@ -39,7 +39,7 @@ WireBuddy executes `librespeed-cli --json` as a subprocess and parses the struct
 
 ### Server Selection
 
-librespeed-cli automatically selects the LibreSpeed server with the lowest ping RTT from its [public server list](https://github.com/librespeed/speedtest-cli/wiki/Servers). This ensures measurements reflect realistic performance from the server's location.
+librespeed-cli automatically selects the LibreSpeed server with the lowest ping RTT from its [public server list](https://github.com/librespeed/speedtest-cli/wiki/Servers). The measurement reflects the connection from the server's location.
 
 ## Configuration
 
@@ -93,7 +93,7 @@ curl -N https://vpn.example.com/api/wireguard/speedtest/run/stream/STREAM_ID \
 
 **SSE events:**
 
-```
+```text
 event: progress
 data: {"phase": "init", "progress": 0.0, "message": "Starting librespeed-cli…"}
 
@@ -168,7 +168,7 @@ curl -X DELETE https://vpn.example.com/api/wireguard/speedtest/storage \
 
 ### "librespeed-cli not found in trusted locations"
 
-Ensure `librespeed-cli` is installed:
+Check that `librespeed-cli` is installed:
 
 ```bash
 apt-get install librespeed-cli
@@ -184,7 +184,7 @@ ls -l /usr/bin/librespeed-cli /usr/local/bin/librespeed-cli
 
 - **Bufferbloat:** Consumer routers often have poor QoS, causing variable results
 - **ISP throttling:** Some ISPs throttle speedtest traffic
-- **Container networking:** If running in Docker, ensure the container has direct network access (host networking recommended)
+- **Container networking:** If running in Docker, give the container direct network access (host networking recommended)
 
 ### Test fails with timeout
 

@@ -20,7 +20,7 @@ services:
       - KILL
     security_opt:
       - no-new-privileges:true
-      
+
     environment:
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
       WIREBUDDY_SECRET_KEY: "${WIREBUDDY_SECRET_KEY:?Set WIREBUDDY_SECRET_KEY in .env (head -c 32 /dev/urandom | base64)}"
@@ -35,7 +35,6 @@ services:
       options:
         max-size: "50m"
         max-file: "5"
-
 
     volumes:
       # Persistent data, including GeoLite2 databases in ./data/geolite2 (not tmpfs)

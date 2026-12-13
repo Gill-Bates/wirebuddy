@@ -1,3 +1,24 @@
+## [2.0.1] - 2026-12-13
+
+- ``New`` Optional host updater (`tools/host-updater/`): replaces the WireBuddy container on enrolled hosts with the image digest of a tracked tag, snapshots the data first and rolls back automatically if the new version fails its checks.
+- ``Fix`` Peer "Last Seen" and last client IP stay current without opening the peer list; the background sampling now records them.
+- ``Fix`` Suggested subnets for new interfaces no longer overlap existing interfaces that use a different prefix length.
+- ``Fix`` Let's Encrypt staging and production use separate account registrations; an account shared by both in older versions is registered again automatically.
+- ``Fix`` Confirming 2FA for your own account on the Users page keeps you signed in, so the recovery codes can still be downloaded.
+- ``Fix`` Nodes retry a failed speed test after 5 minutes instead of immediately, roll back already changed interfaces when a peer sync fails, and accept CR and CRLF line endings on the event stream.
+- ``Fix`` Stopping or restarting an interface runs the `PostDown` hooks that were applied at start, so editing the address or hooks no longer leaves stale firewall rules.
+- ``Fix`` Default `PostUp`/`PostDown` hooks follow a later address change; hooks you edit yourself are never overwritten.
+- ``Fix`` Setting only `PostUp` or only `PostDown` on a new interface no longer adds a default counter-hook.
+- ``Fix`` Sending `post_up` or `post_down` explicitly empty when creating an interface now counts as a custom hook and adds no default rules; omitting both still generates the defaults.
+- ``Fix`` A `wg-quick up` that fails or times out no longer leaves a wrong applied-hooks copy: the real interface state decides whether the new copy is kept or dropped, and the copy survives an app restart while the interface runs.
+- ``Fix`` Nodes tear down interfaces with the hooks that were applied at start, like the master, so a changed default route no longer leaves stale firewall rules.
+- ``Security`` Custom `PostUp`/`PostDown` hooks can no longer load commands from a file through `ip -batch` or `nft -f`/`--file` (including short-option bundles such as `-nf`).
+- ``Security`` The temporary preshared-key file used when a peer is added is removed even if the request is cancelled while it is written.
+
+
+<details markdown="1">
+<summary>Previous versions...</summary>
+
 ## [2.0.0] - 2026-11-22
 
 - ``New`` Breaking: update your Compose file. `TZ` is gone (WireBuddy always schedules in UTC), `KILL` is added for the bundled Unbound, `/dev/net/tun` is no longer mapped, and the container runs with an init process and a process limit.
@@ -17,9 +38,6 @@
 - ``Security`` Node authentication requires HTTPS under the same conditions as enrollment, a node can only report statistics for its own or roaming peers, nodes no longer open DNS to any destination, and anonymous enrollment requests no longer create the signing key.
 - ``Security`` Client isolation is replaced atomically, creating a peer fails when the stored preshared key cannot be decrypted, and interface and dashboard-layout changes are rate-limited.
 - ``Security`` Client IPs behind trusted proxies come from the real TCP peer, CGNAT addresses (100.64.0.0/10) are refused as outbound targets, and custom regex rules that could stall DNS ingestion are rejected.
-
-<details markdown="1">
-<summary>Previous versions...</summary>
 
 ## [1.7.0] - 2026-10-28
 

@@ -47,40 +47,24 @@ graph TB
     C1[Client EU] --> WG1
     C2[Client US] --> WG2
     C3[Client Asia] --> WG3
-    
-    style M fill:#4CAF50
-    style N1 fill:#2196F3
-    style N2 fill:#2196F3
-    style N3 fill:#2196F3
 ```
 
 ## Architecture
 
-### Master Server
+### Components
 
-The **master** runs the full WireBuddy application including:
+| Component | Master | Node |
+|-----------|--------|------|
+| Web UI and API | yes | no |
+| SQLite database with all configuration | yes | no |
+| User management and authentication | yes | no |
+| WireGuard kernel module and interfaces | optional, the master can also serve VPN traffic | yes |
+| DNS resolver (Unbound) | optional | no, see [DNS Resolution & Tunneling](#dns-resolution-tunneling) |
+| Metrics storage | optional | no, peer counters are queued and forwarded to the master, see [Metrics & Reliable Delivery](#metrics-reliable-delivery) |
+| Sync daemon | no | yes, without a web server |
 
-- ✅ Web UI and API
-- ✅ SQLite database with all configuration
-- ✅ User management and authentication
-- ✅ Optional: WireGuard interfaces (master can also serve VPN traffic)
-- ✅ Optional: DNS resolver (Unbound)
-- ✅ Optional: Metrics collection
-
-### Node Server
-
-A **node** runs only what's essential for VPN connectivity:
-
-- ✅ WireGuard kernel module and interfaces
-- ✅ Lightweight sync daemon (no web server)
-- ✅ Per-node API secret (Bearer) for authentication to the master; a
-  self-signed certificate whose fingerprint is checked only behind a trusted
-  mTLS proxy
-- ❌ No database
-- ❌ No web UI
-- ❌ No DNS resolver
-- ❌ No local metrics storage — peer counters are queued and forwarded to the
-  master, see [Metrics & Reliable Delivery](#metrics-reliable-delivery)
+A node authenticates to the master with a per-node API secret (Bearer). It uses a
+self-signed certificate whose fingerprint is checked only behind a trusted mTLS proxy.
 
 ## Security Model
 
@@ -153,8 +137,6 @@ requests authenticate with the Bearer API secret:
 
 Enrolled nodes authenticate with their session secret and certificate, not with
 the token, so they keep working throughout. Defaults accept both versions;
-`WIREBUDDY_ENROLLMENT_ACCEPT_V1` and `WIREBUDDY_ENROLLMENT_ALLOW_V1` are planned
-to default to `0` in a later release.
 
 1. Upgrade the master. It creates the Ed25519 key on first use, issues v2 tokens
    and still accepts v1. Pending v1 tokens (up to 24 hours old) keep working.
@@ -303,7 +285,7 @@ docker logs wirebuddy-node
 
 Expected output:
 
-```
+```text
 2026-01-01 12:00:00 UTC | INFO     | wirebuddy | WireBuddy Node Daemon starting...
 2026-01-01 12:00:01 UTC | INFO     | wirebuddy | Enrolling with master at https://vpn.example.com...
 2026-01-01 12:00:01 UTC | INFO     | wirebuddy | Received session secret from master (enrollment token is now invalidated)
@@ -334,7 +316,7 @@ QR codes automatically reflect the node assignment:
 
 #### Node Badge
 
-For peers assigned to a remote node, the QR code image includes a **coloured badge** showing the node name (e.g., "Frankfurt", "NYC-01"). This makes it easy to identify which VPN exit a configuration targets — especially useful when printing QR codes or managing many devices.
+For peers assigned to a remote node, the QR code image includes a **coloured badge** showing the node name (e.g., "Frankfurt", "NYC-01"). The badge shows which VPN exit a configuration targets.
 
 !!! info "Local Peers"
     Peers assigned to the master (local) do not show a node badge.
@@ -435,7 +417,7 @@ Nodes do **not** run their own DNS resolver. Instead, a **WireGuard tunnel** is 
 3. Node peers receive the **master's DNS server IP** (Unbound) in their client config
 4. DNS queries from node peers are routed through the WireGuard tunnel back to the master
 
-This ensures:
+This has three effects:
 
 - **Centralised ad-blocking** — all peers benefit from the master's blocklists, regardless of which node they connect to
 - **Centralised DNS logging** — all queries appear in the master's DNS log
@@ -473,7 +455,7 @@ sequenceDiagram
 |-----------|-----|
 | **At-least-once** | Metrics remain in local queue until master ACKs |
 | **Idempotency** | Master tracks `last_metric_seq` per node, skips duplicates |
-| **Crash-safe** | SQLite WAL mode survives node/master restarts |
+| **Restart-safe** | Committed metrics survive a crash or restart of the node or master process (SQLite WAL); the last metrics before a power loss or OS crash can be lost |
 | **Offline-tolerant** | Queue grows up to 10,000 metrics during disconnection |
 
 #### Queue Configuration
@@ -504,8 +486,9 @@ sequenceDiagram
 
 ```bash
 sysctl net.ipv4.ip_forward
-# Should show: net.ipv4.ip_forward = 1
 ```
+
+The output must be `net.ipv4.ip_forward = 1`.
 
 If not enabled, see [Host Prerequisites](#host-prerequisites) above.
 
@@ -517,7 +500,7 @@ docker exec wirebuddy-node iptables -L FORWARD -n -v --line-numbers
 
 The WireGuard rules should be at positions 1 and 2:
 
-```
+```text
 num   pkts bytes target     prot opt in     out     source               destination
 1        0     0 ACCEPT     all  --  *      wg0     0.0.0.0/0            0.0.0.0/0
 2      193 12700 ACCEPT     all  --  wg0    *       0.0.0.0/0            0.0.0.0/0
@@ -600,8 +583,9 @@ DNS queries are routed through the WireGuard tunnel to the master's Unbound reso
 
 ```bash
 docker exec wirebuddy-node ip route get 10.13.13.1
-# Should show: 10.13.13.1 dev wg0 ...
 ```
+
+The route must start with `10.13.13.1 dev wg0`.
 
 If it shows `via eth0`, the route is missing. This indicates a sync issue — restart the node:
 

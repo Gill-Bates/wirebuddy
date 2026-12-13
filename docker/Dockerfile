@@ -12,31 +12,35 @@ FROM ${PYTHON_BASE} AS builder
 
 WORKDIR /build
 
-# pyproject.toml is the single dependency manifest (it replaced
-# requirements.txt). Only the [project] dependencies are materialised into a
-# flat requirements file here - tomllib is stdlib, so no extra
-# build-time tool is needed to read them back out.
-# The gillbates-* entries are git-pinned packages of the private
-# Gill-Bates/python-libraries repository. The token is a BuildKit secret
-# (`docker build --secret id=python_libraries_token,src=<file>`), never ARG/ENV,
-# so it stays out of layers and image history. It reaches git through a
-# credential helper that exists only for the pip call; git is purged in the same
-# RUN and this stage never reaches the final image (only /wheels is copied).
-COPY pyproject.toml .
+# uv only exists in this stage. UV_VERSION pins the tool that reads uv.lock; the
+# lock itself pins every package, so the image resolves what CI tested.
+ARG UV_VERSION=0.12.1
+ENV UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+# uv.lock is the dependency manifest; only the runtime dependencies are
+# installed (--no-dev, no project). The gillbates-* entries are git-pinned
+# packages of the private Gill-Bates/python-libraries repository. The token is
+# a BuildKit secret (`docker build --secret id=python_libraries_token,env=RELEASE_TOKEN`),
+# never ARG/ENV, so it stays out of layers and image history. It reaches git
+# through a credential helper scoped to that repository for the uv call only;
+# git is purged in the same RUN and this stage never reaches the final image
+# (only the resulting site-packages directory is copied).
+COPY pyproject.toml uv.lock ./
 RUN --mount=type=secret,id=python_libraries_token,required=true \
     set -eu; \
     apt-get update; \
+    apt-get upgrade -y; \
     apt-get install -y --no-install-recommends git ca-certificates; \
-    pip install --upgrade pip; \
-    python -c 'import tomllib; print("\n".join(tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"]))' \
-        > requirements.txt; \
-    test -s requirements.txt; \
-    GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0= \
-    GIT_CONFIG_KEY_1=credential.helper \
-    GIT_CONFIG_VALUE_1='!f() { echo username=x-access-token; echo "password=$(cat /run/secrets/python_libraries_token)"; }; f' \
-    pip wheel --no-cache-dir --wheel-dir=/wheels -r requirements.txt; \
+    pip install --no-cache-dir "uv==${UV_VERSION}"; \
+    GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
+    GIT_CONFIG_KEY_0=credential.https://github.com/Gill-Bates/python-libraries.git.helper \
+    GIT_CONFIG_VALUE_0='!f() { echo username=x-access-token; echo "password=$(cat /run/secrets/python_libraries_token)"; }; f' \
+    GIT_CONFIG_KEY_1=credential.useHttpPath GIT_CONFIG_VALUE_1=true \
+    uv sync --locked --no-dev --no-install-project --no-cache; \
     apt-get purge -y --auto-remove git; \
-    rm -rf /var/lib/apt/lists/* requirements.txt
+    rm -rf /var/lib/apt/lists/*
 
 # Build the current upstream wireguard-tools tree. BuildKit resolves the mutable
 # Git ref on every build, so a new upstream commit invalidates this layer
@@ -89,6 +93,10 @@ FROM ${PYTHON_BASE} AS runtime-base
 ARG APP_VERSION
 ARG BUILD_DATE
 ARG VCS_REF
+# Maintenance builds keep APP_VERSION and are told apart by these three; empty for a tag release.
+ARG BUILD_ID
+ARG BUILD_INTENT
+ARG BUILD_INPUTS
 
 # Cache buster for the apt layer below. Without it, a release whose apt layer is
 # restored from the build cache silently skips `apt-get upgrade` and ships the
@@ -99,10 +107,13 @@ ARG VCS_REF
 ARG APT_CACHE_DATE
 
 LABEL maintainer="Gill-Bates <github.com/Gill-Bates>" \
-    description="WireBuddy - Lightweight WireGuard Management WebUI" \
+    description="WireBuddy - Self-hosted WireGuard management with DNS ad-blocking, multi-node clusters and traffic analytics" \
     org.opencontainers.image.version="${APP_VERSION}" \
     org.opencontainers.image.created="${BUILD_DATE}" \
     org.opencontainers.image.revision="${VCS_REF}" \
+    io.github.gill-bates.wirebuddy.build-id="${BUILD_ID}" \
+    io.github.gill-bates.wirebuddy.build-intent="${BUILD_INTENT}" \
+    io.github.gill-bates.wirebuddy.build-inputs="${BUILD_INPUTS}" \
     org.opencontainers.image.licenses="MIT" \
     org.opencontainers.image.source="https://github.com/Gill-Bates/wirebuddy"
 
@@ -151,17 +162,11 @@ FROM runtime-base AS runtime
 
 ARG VCS_REF
 
-# Install Python dependencies from pre-built wheels
-COPY --from=builder /wheels /wheels
+# The builder's locked site-packages go straight into the system interpreter,
+# which comes from the same python base image.
+COPY --from=builder /opt/venv/lib/python3.14/site-packages/ /usr/local/lib/python3.14/site-packages/
 COPY pyproject.toml .
-# Direct-URL requirements are reduced to their names: the wheels of the
-# gillbates-* packages are already in /wheels, so the runtime stage needs neither
-# git nor the token.
-RUN python -c 'import tomllib; print("\n".join(d.split(" @ ", 1)[0].strip() for d in tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"]))' \
-        > requirements.txt && \
-    pip install --no-cache-dir --no-compile --no-index --find-links=/wheels -r requirements.txt && \
-    python -c "import gillbates_country_flags, gillbates_geoip, gillbates_logging, gillbates_public_ip, gillbates_shutdown_handler, gillbates_speedtest" && \
-    rm -rf /wheels requirements.txt && \
+RUN python -c "import gillbates_country_flags, gillbates_geoip, gillbates_logging, gillbates_public_ip, gillbates_shutdown_handler, gillbates_speedtest" && \
     # pip is a build-time tool, not needed to run the app; removing it also
     # drops its vendored setuptools/msgpack copies from the shipped image.
     pip uninstall -y pip

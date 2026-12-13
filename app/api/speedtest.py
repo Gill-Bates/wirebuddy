@@ -70,7 +70,7 @@ SPEEDTEST_SQLITE_TIMEOUT_SECONDS = 5.0
 SPEEDTEST_TSDB_TIMEOUT_SECONDS = 10.0
 SPEEDTEST_STREAM_SESSION_TTL = timedelta(minutes=5)
 
-# Time range mapping for history queries
+# Time range mapping for history queries; its keys are the accepted range_key values
 SPEEDTEST_RANGE_TO_HOURS = {
 	"6h": 6,
 	"24h": 24,
@@ -80,6 +80,7 @@ SPEEDTEST_RANGE_TO_HOURS = {
 	"180d": 180 * 24,
 	"y1": 365 * 24,
 }
+_RANGE_KEY_PATTERN = f"^({'|'.join(SPEEDTEST_RANGE_TO_HOURS)})$"
 
 
 @dataclass(slots=True)
@@ -158,8 +159,6 @@ async def _run_speedtest_stream_session(
 		_record_speedtest_result(session, result, stored)
 	except HTTPException as exc:
 		_record_speedtest_error(session, str(exc.detail))
-	except asyncio.CancelledError:
-		raise
 	except Exception:
 		_log.exception("SPEEDTEST_STREAM_SESSION_FAILED")
 		_record_speedtest_error(session, "Internal task failure")
@@ -347,13 +346,11 @@ async def get_speedtest_settings(
 
 @router.patch("/speedtest/settings", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 async def update_speedtest_settings(
-	request: Request,
 	payload: SpeedtestSettingsPayload,
 	_: sqlite3.Row = Depends(require_admin),
 	conn: sqlite3.Connection = Depends(get_conn),
 ):
 	"""Update speedtest settings (admin only)."""
-	_ = request
 	try:
 		# Mutation: awaited without a deadline so a 504 can never be returned
 		# for a write that still commits afterwards. SQLite's own busy timeout
@@ -431,8 +428,6 @@ async def _run_speedtest_core(
 	except TimeoutError:
 		_log.error("SPEEDTEST_TIMEOUT: test exceeded %ss", SPEEDTEST_RUN_TIMEOUT_SECONDS)
 		raise HTTPException(status_code=504, detail="Speed test timed out") from None
-	except asyncio.CancelledError:
-		raise
 	except Exception:
 		_log.exception("SPEEDTEST_RUN_FAILED")
 		raise HTTPException(status_code=500, detail="Speed test failed") from None
@@ -505,7 +500,7 @@ async def trigger_speedtest_stream(
 @router.get("/speedtest/history", dependencies=[Depends(rate_limit(RATE_LIMIT_UI_HEAVY))])
 async def get_speedtest_history(
 	request: Request,
-	range_key: str | None = Query(None, pattern="^(6h|24h|7d|30d|90d|180d|y1)$"),
+	range_key: str | None = Query(None, pattern=_RANGE_KEY_PATTERN),
 	limit: int = Query(SPEEDTEST_HISTORY_DEFAULT_LIMIT, ge=1, le=SPEEDTEST_HISTORY_MAX_LIMIT),
 	node_id: str | None = Query(None, max_length=64, description="Filter by node ID (null=master only, 'all'=all remote nodes)"),
 	_: sqlite3.Row = Depends(get_current_user),
@@ -533,10 +528,8 @@ async def get_speedtest_history(
 		retention_days = get_speedtest_retention_days(conn)
 		since = utcnow() - timedelta(days=retention_days)
 
-	# Fetch more points when filtering to ensure we have enough after filter
-	# Note: We adaptively increase fetch size because TSDB limit applies before
-	# filtering by node_id. Without this, frequent node results can push master
-	# results out of the initial window.
+	# filter_fn runs before the TSDB limit, so node results cannot push master
+	# results out of the window; limit + 1 below detects truncation.
 	try:
 		points = await _run_in_threadpool_with_timeout(
 			SPEEDTEST_TSDB_TIMEOUT_SECONDS,
@@ -631,7 +624,6 @@ async def get_speedtest_nodes(
 	# Build result list, starting with master
 	result = []
 
-	# Master entry
 	if master_last is None:
 		master_last = latest_by_node.get(None)
 	result.append(
@@ -643,7 +635,6 @@ async def get_speedtest_nodes(
 		}
 	)
 
-	# Node entries
 	for n in nodes:
 		node_id = str(n["id"])
 		node_last = last_results_by_node.get(node_id)
@@ -704,16 +695,14 @@ async def get_speedtest_storage_stats(
 
 @router.patch("/speedtest/storage/retention", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 async def update_speedtest_retention(
-	request: Request,
 	payload: SpeedtestRetentionPayload,
 	_: sqlite3.Row = Depends(require_admin),
 	conn: sqlite3.Connection = Depends(get_conn),
 ):
 	"""Update speedtest data retention period (admin only)."""
-	_ = request
 	days = payload.retention_days
 	try:
-		# Mutation: see _update_speedtest_settings_sync above.
+		# Mutation: awaited without a deadline, see update_speedtest_settings.
 		result_days = await run_in_threadpool(
 			_update_speedtest_retention_sync,
 			conn,
@@ -742,7 +731,6 @@ async def purge_speedtest_data(
 		update_cooldown=False,
 	)
 
-	# Use async context manager for consistent lease handling
 	async with lease:
 		try:
 			# Awaited without a deadline on purpose: the timeout only abandons

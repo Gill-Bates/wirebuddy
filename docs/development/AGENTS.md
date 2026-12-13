@@ -9,8 +9,8 @@ Developer-facing documentation: system architecture, local development environme
 | File | Description |
 |------|-------------|
 | `architecture.md` | High-level and multi-node architecture, technology stack, application structure with code excerpts, database schema, auth flow, WireGuard/DNS/metrics internals, security, frontend and deployment architecture, performance, design decisions |
-| `setup.md` | Prerequisites (Python 3.14), clone, venv and `pip install -e ".[dev]"` including the private `gillbates-*` packages (git plus read access to `Gill-Bates/python-libraries`), configuration, dev database, running, IDE, project tree, workflow, debugging, tests, frontend, building the docs and the Docker image, troubleshooting |
-| `contributing.md` | Code of conduct, how to contribute, code style (tabs, `ruff format`, typing, docstrings), testing (including the browser regression suite `tests/layout/`), documentation, git workflow, review, release process, reporting vulnerabilities |
+| `setup.md` | Prerequisites (Python 3.14), clone, `uv sync` including the private `gillbates-*` packages (git plus read access to `Gill-Bates/python-libraries`), configuration, dev database, running, IDE, project tree, workflow, debugging, tests, frontend, building the docs and the Docker image, troubleshooting |
+| `contributing.md` | Code of conduct, how to contribute, code style (tabs, `ruff format`, typing, docstrings), testing (including the browser regression suite `tests/layout/`), documentation, git workflow, review (the `ci.yml` jobs and `dependency-gate`), release process, reporting vulnerabilities |
 
 ## For AI Agents
 
@@ -27,7 +27,7 @@ Developer-facing documentation: system architecture, local development environme
 ## Dependencies
 
 ### Internal
-- `app/`, `tests/`, `pyproject.toml`, `tools/pyproject-deps.py` (docs requirements), `../features/multi-node.md`.
+- `app/`, `tests/`, `pyproject.toml`, `uv.lock`, `../features/multi-node.md`.
 
 ### External
 - pytest, ruff, uvicorn/FastAPI as referenced in the guides; `Gill-Bates/python-libraries` for the `gillbates-*` packages.

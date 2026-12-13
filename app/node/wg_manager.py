@@ -40,6 +40,7 @@ _log = logging.getLogger(__name__)
 
 WG_CONFIG_DIR = Path("/etc/wireguard")
 _MANAGED_HEADER = "# Managed by WireBuddy Node Daemon - do not edit manually"
+_APPLIED_DIRNAME = ".applied"
 _INTERFACE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,14}$")
 _WG_KEY_RE = re.compile(r"^[A-Za-z0-9+/]{43}=$")
 # Unanchored variant for redacting keys embedded in command lines / error messages.
@@ -538,6 +539,91 @@ def _remove_interface_config(name: str) -> None:
 		_log.info("Removed WireGuard config: %s", conf_path)
 
 
+def _applied_snapshot_path(name: str) -> Path:
+	"""Return ``<config dir>/.applied/<name>.conf``; wg-quick needs the ``<name>.conf`` basename."""
+	return _get_config_dir() / _APPLIED_DIRNAME / f"{_validate_interface_name(name)}.conf"
+
+
+def _commit_applied_snapshot(name: str, content: str) -> None:
+	"""Atomically store the config that ``wg-quick up`` read, so ``down`` runs the hooks that were installed."""
+	target = _applied_snapshot_path(name)
+	target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+	target.parent.chmod(0o700)
+	_write_raw_managed_config(target, content)
+
+
+def _discard_applied_snapshot(name: str) -> None:
+	"""Drop the snapshot of an interface that is no longer up (a missing file is fine)."""
+	try:
+		_applied_snapshot_path(name).unlink(missing_ok=True)
+	except (OSError, ValueError) as exc:
+		_log.warning("Failed to remove applied snapshot for %s: %s", name, exc)
+
+
+def _settle_snapshot_after_failed_up(name: str, content: str | None) -> None:
+	"""Align the snapshot with the real state after a failed ``wg-quick up``; never masks the up error."""
+	try:
+		is_up = name in _get_running_interfaces()
+		if is_up and content is not None:
+			_commit_applied_snapshot(name, content)
+		elif not is_up:
+			_discard_applied_snapshot(name)
+	except (RuntimeError, OSError, ValueError) as exc:
+		_log.error("Failed to settle applied snapshot for %s: %s", name, exc)
+
+
+def _wg_quick_up(name: str) -> None:
+	"""Run ``wg-quick up`` and keep a snapshot of the config it read.
+
+	The file is read first, so a concurrent rewrite cannot leak newer hooks into the
+	snapshot. After a failed up (e.g. a timeout) the real interface state decides: an
+	interface that is up keeps a snapshot, one that is not up must not leave one.
+	"""
+	content = _read_managed_config(_get_interface_conf_path(name))
+	try:
+		was_up = name in _get_running_interfaces()
+	except RuntimeError:
+		was_up = None
+	try:
+		_run_checked([_WG_QUICK_BIN, "up", name], timeout=_TIMEOUT_WG_QUICK)
+	except RuntimeError:
+		# A failed up on a running interface changes nothing; an unknown state keeps the snapshot.
+		if was_up is False:
+			_settle_snapshot_after_failed_up(name, content)
+		raise
+	if content is None:
+		_discard_applied_snapshot(name)
+		return
+	try:
+		_commit_applied_snapshot(name, content)
+	except OSError as exc:
+		# A stale snapshot would later tear down with outdated hooks: drop it.
+		_log.error("Failed to store applied snapshot for %s: %s", name, exc)
+		_discard_applied_snapshot(name)
+
+
+def _wg_quick_down(name: str) -> tuple[int, str, str]:
+	"""Run ``wg-quick down`` against the applied snapshot while one exists, then drop it on success."""
+	target = name
+	try:
+		snapshot = _applied_snapshot_path(name)
+		if snapshot.is_file() and not snapshot.is_symlink():
+			target = str(snapshot)
+	except ValueError:
+		pass
+	result = _run([_WG_QUICK_BIN, "down", target], timeout=_TIMEOUT_WG_QUICK)
+	if result[0] == 0:
+		_discard_applied_snapshot(name)
+	return result
+
+
+def _wg_quick_down_checked(name: str) -> None:
+	code, stdout, stderr = _wg_quick_down(name)
+	if code != 0:
+		err = stderr.strip() or stdout.strip() or f"exit code {code}"
+		raise RuntimeError(f"Command failed (wg-quick down {name}): {err}")
+
+
 def _get_running_interfaces() -> set[str]:
 	"""Return set of currently running WireGuard interfaces.
 
@@ -661,13 +747,13 @@ def _restore_interface_runtime(name: str, backup_content: str | None, peers: dic
 	and their routes, so the pre-change peer snapshot is re-applied.
 	"""
 	conf_path = _get_interface_conf_path(name)
-	_run([_WG_QUICK_BIN, "down", name], timeout=_TIMEOUT_WG_QUICK)
+	_wg_quick_down(name)
 	if backup_content is None:
 		_log.critical("No previous managed config available to restore for %s; interface left down", name)
 		return
 	try:
 		_write_raw_managed_config(conf_path, backup_content, suffix=".restore.tmp")
-		_run_checked([_WG_QUICK_BIN, "up", name], timeout=_TIMEOUT_WG_QUICK)
+		_wg_quick_up(name)
 		if peers:
 			_restore_peer_state(name, peers)
 		_log.warning("Successfully restored previous config for %s", name)
@@ -692,15 +778,15 @@ def _sync_one_interface_state(
 	"""
 	if name not in running:
 		_log.info("Bringing up interface %s...", name)
-		_run_checked([_WG_QUICK_BIN, "up", name], timeout=_TIMEOUT_WG_QUICK)
+		_wg_quick_up(name)
 		_log.info("Interface %s is up", name)
 		return "started"
 	if not changed:
 		return None
 	_log.info("Reloading interface %s (config changed)...", name)
 	try:
-		_run_checked([_WG_QUICK_BIN, "down", name], timeout=_TIMEOUT_WG_QUICK)
-		_run_checked([_WG_QUICK_BIN, "up", name], timeout=_TIMEOUT_WG_QUICK)
+		_wg_quick_down_checked(name)
+		_wg_quick_up(name)
 		_log.info("Interface %s reloaded", name)
 	except RuntimeError as exc:
 		_log.critical("Interface reload failed for %s: %s", name, exc)
@@ -716,7 +802,7 @@ def _sync_interface_states(
 	backups: dict[str, str],
 	running: set[str],
 	peer_snapshots: dict[str, dict[str, PeerState]],
-) -> None:
+) -> list[tuple[str, str]]:
 	"""Phase 2: Start or reload interfaces, rolling back modified ones on failure.
 
 	_sync_one_interface_state() restores itself when its own reload fails.
@@ -724,6 +810,9 @@ def _sync_interface_states(
 	back as well: reloaded ones go back to their old config and peers, newly
 	started ones are brought down again. Interfaces that were running and
 	unchanged were never touched and are never bounced.
+
+	Returns the (name, action) pairs of the modified interfaces, so a later
+	failing phase can roll them back with _rollback_interface_runtime().
 	"""
 	modified: list[tuple[str, str]] = []
 	try:
@@ -733,15 +822,25 @@ def _sync_interface_states(
 			if action is not None:
 				modified.append((name, action))
 	except Exception:
-		for name, action in reversed(modified):
-			try:
-				if action == "reloaded":
-					_restore_interface_runtime(name, backups.get(name), peer_snapshots.get(name))
-				else:
-					_run([_WG_QUICK_BIN, "down", name], timeout=_TIMEOUT_WG_QUICK)
-			except Exception:
-				_log.exception("Failed to restore interface %s during cross-interface rollback", name)
+		_rollback_interface_runtime(modified, backups, peer_snapshots)
 		raise
+	return modified
+
+
+def _rollback_interface_runtime(
+	modified: list[tuple[str, str]],
+	backups: dict[str, str],
+	peer_snapshots: dict[str, dict[str, PeerState]],
+) -> None:
+	"""Best-effort: reloaded interfaces get their old config and peers back, started ones go down."""
+	for name, action in reversed(modified):
+		try:
+			if action == "reloaded":
+				_restore_interface_runtime(name, backups.get(name), peer_snapshots.get(name))
+			else:
+				_wg_quick_down(name)
+		except Exception:
+			_log.exception("Failed to restore interface %s during cross-interface rollback", name)
 
 
 def _restore_interface_files(interfaces: list[InterfaceConfig], backups: dict[str, str]) -> None:
@@ -772,7 +871,7 @@ def _remove_orphaned_interfaces(desired_ifaces: set[str]) -> None:
 	for name in running - desired_ifaces:
 		if _is_managed_interface(name):
 			_log.info("Bringing down removed interface %s...", name)
-			_run_checked([_WG_QUICK_BIN, "down", name], timeout=_TIMEOUT_WG_QUICK)
+			_wg_quick_down_checked(name)
 			_remove_interface_config(name)
 
 
@@ -787,19 +886,20 @@ def _apply_config_locked(config: dict[str, Any]) -> str:
 	peer_snapshots = {name: _get_current_peer_state(name) for name in desired_names if name in running}
 	backups = {name: managed_config for name in desired_names if (managed_config := _read_managed_config(_get_interface_conf_path(name))) is not None}
 
-	# Phase 1 & 2: Interfaces. A failure restores the files of all interfaces
-	# (also the not yet processed ones) after the runtime rollback.
+	# Phases 1-3 are one transaction: a failure restores the runtime and the files of
+	# all interfaces (also the not yet processed ones). Phase 2 rolls back its own failure.
+	modified: list[tuple[str, str]] = []
 	try:
 		changed_map = _write_interface_configs(interfaces)
-		_sync_interface_states(interfaces, changed_map, backups, running, peer_snapshots)
+		modified = _sync_interface_states(interfaces, changed_map, backups, running, peer_snapshots)
+		# Phase 3: Peers (handles normal node peers + master peer)
+		_sync_peers_for_interfaces(interfaces, peers_by_interface)
 	except Exception:
+		_rollback_interface_runtime(modified, backups, peer_snapshots)
 		_restore_interface_files(interfaces, backups)
 		raise
 
-	# Phase 3: Peers (handles normal node peers + master peer)
-	_sync_peers_for_interfaces(interfaces, peers_by_interface)
-
-	# Phase 4: Teardown old
+	# Phase 4: Teardown old. Removed interfaces keep no backup, so this stays outside the rollback.
 	desired_ifaces = {i.name for i in interfaces}
 	_remove_orphaned_interfaces(desired_ifaces)
 
@@ -1054,7 +1154,7 @@ def shutdown_all_interfaces() -> None:
 	for name in running:
 		if _is_managed_interface(name):
 			_log.info("Shutting down interface %s...", name)
-			code, _, stderr = _run([_WG_QUICK_BIN, "down", name], timeout=_TIMEOUT_WG_QUICK)
+			code, _, stderr = _wg_quick_down(name)
 			if code != 0:
 				_log.error("Failed to bring down interface %s: %s", name, stderr.strip() or "unknown error")
 				failures.append(name)

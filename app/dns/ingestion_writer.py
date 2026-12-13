@@ -32,8 +32,8 @@ _log = logging.getLogger(__name__)
 BATCH_SIZE = 500  # Points per flush
 FLUSH_INTERVAL = 1.0  # Seconds between forced flushes
 SETTINGS_REFRESH_INTERVAL = 5.0  # Seconds between dynamic settings refreshes
-MAX_BATCH_SIZE = 10_000  # Memory safety: drop oldest if exceeded
-MAX_FLUSH_RETRIES = 3  # Clear batch after N consecutive failures
+MAX_BATCH_SIZE = 10_000  # Memory safety: draining pauses at this size (backpressure)
+MAX_FLUSH_RETRIES = 3  # Raise a persistent failure after N consecutive flush failures
 JSONL_SCHEMA_VERSION = 1  # For future schema migrations
 MAX_DRAIN_TIME = 0.05  # Seconds: time-bound queue draining to avoid event loop starvation
 
@@ -70,7 +70,8 @@ class DnsTsdbWriter:
 	- Backpressure, not loss, under pressure: draining pauses once the batch
 	  reaches MAX_BATCH_SIZE so the queue (bounded, blocking put()) absorbs
 	  the pressure instead of the batch silently dropping unflushed entries
-	- Lossy on persistent failure: batch dropped after MAX_FLUSH_RETRIES consecutive failures
+	- Persistent failure: after MAX_FLUSH_RETRIES consecutive failures the batch is
+	  retained and the error raised, so the offset stays uncommitted
 	"""
 
 	def __init__(
@@ -221,7 +222,7 @@ class DnsTsdbWriter:
 		"""Parse one tailed item and track the latest safe commit offset."""
 		line = item.line
 
-		# "Keine Logs": skip persistence when retention=0.
+		# retention=0 means "no logs": skip persistence.
 		if self._log_retention_days == 0:
 			self._pending_commit = item
 			return
@@ -234,13 +235,6 @@ class DnsTsdbWriter:
 		)
 
 		if not point:
-			self._pending_commit = item
-			return
-
-		# Only persist reply lines (skip queries)
-		# Replies have rcode and represent actual DNS resolutions
-		# Note: rcode=0 means NOERROR, which is valid - check for None explicitly
-		if point.rcode is None:
 			self._pending_commit = item
 			return
 
@@ -260,7 +254,7 @@ class DnsTsdbWriter:
 		self._pending_commit = item
 
 		# Update minute bucket aggregates for TSDB (independent of JSONL batching)
-		# Extract minute bucket from ISO timestamp: "2026-04-01T12:05:23Z" -> "2026-04-01T12:05"
+		# Extract minute bucket from ISO timestamp: "2026-04-01T12:05:23+00:00" -> "2026-04-01T12:05"
 		minute_bucket = point.ts[:16] if len(point.ts) >= 16 else point.ts[:10] + "T00:00"
 		if minute_bucket not in self._minute_buckets:
 			self._minute_buckets[minute_bucket] = {"total": 0, "blocked": 0}
@@ -295,7 +289,7 @@ class DnsTsdbWriter:
 			by_day: dict[str, list[dict]] = {}
 
 			for point, item in self.batch:
-				# Extract date from ISO timestamp: 2026-02-19T10:15:23Z -> 2026-02-19
+				# Extract date from ISO timestamp: 2026-02-19T10:15:23+00:00 -> 2026-02-19
 				# Use split() instead of slicing for robustness against format changes
 				date_str = point.ts.split("T", 1)[0] if "T" in point.ts else point.ts[:10]
 

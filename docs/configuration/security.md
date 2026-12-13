@@ -13,7 +13,7 @@ random per-password salt.
 The enforced password policy is:
 
 - minimum 8 characters
-- maximum 256 characters
+- maximum 4096 bytes (UTF-8)
 - no control characters or known common passwords
 - at least three of uppercase, lowercase, number, and special character
 
@@ -82,7 +82,7 @@ surface is exposed in clear text.
 
 That listener defaults to port 80 and is configured with the `gui_acme_http_port`
 setting; set it to `0` to disable it. The setting lives only in the database,
-and a change applies on the next start. Make sure the port is reachable from the
+and a change applies on the next start. The port must be reachable from the
 internet, otherwise validation fails.
 
 Certificates are read at startup only. **Restart WireBuddy after issuing or

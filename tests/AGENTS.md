@@ -1,5 +1,5 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-21 | Updated: 2026-11-22 -->
+<!-- Generated: 2026-09-21 | Updated: 2026-12-13 -->
 # tests
 
 ## Purpose
@@ -72,7 +72,11 @@ Flat pytest suite for the WireBuddy backend. The tests are focused unit and regr
 | `test_user_security.py` | User-management invariants: user listing omits stored secrets, recovery-code update requires current value, last admin cannot be deleted at DB layer, OTP setup confirm requires self, re-running OTP enable on an already-enabled account is rejected (409) without clearing the secret/recovery codes |
 | `test_unbound_binaries.py` | `is_unbound_installed()` resolves `unbound`/`unbound-checkconf` to absolute paths from a fixed allowlist and stores them; detection fails closed when no trusted binary exists, so the resolver is never started by a bare name through a manipulated PATH |
 | `test_utils_hardening.py` | Utility regressions: node metric point selection (timestamp precedence, latest per node), token encrypt/decrypt and pepper checks, version comparison and immutable update-check cache, scheduler job argument validation, next-delay and failure recording of scheduled tasks, domain-lock fd release, WireGuard key validation, SSRF address checks (also for DoT upstreams), private secret/PSK temp files removed on failure, banner release link |
-| `test_wireguard_hook_validation.py` | PostUp/PostDown hook validation: size and charset limits (`_validate_hook`) |
+| `test_wireguard_hook_validation.py` | PostUp/PostDown hook validation (size, charset, rejected `ip -batch` and `nft -f` file modes), interface-name and next-subnet rules, the `hooks_auto` lifecycle on create and PATCH, and the `.applied` snapshot used by `wg_quick_up`/`wg_quick_down` (timeouts, failed starts, symlinks, survival across an app restart) |
+| `test_acme_account.py` | ACME account metadata is kept apart per ACME server: each environment reuses only its own account, a legacy shared account of another server is not reused |
+| `test_ci_seed_admin.py` | `tools/ci-seed-admin.py` seeds only a fresh database and aborts before writing when any user exists |
+| `test_host_updater.py` | `tools/host-updater/host-updater.py` against a faked `docker`: no-op on an unchanged digest, pull before stop, failed pull, missing platform, rollback with quarantine, compatible data contract, halt after failed recovery, resume of an interrupted run, lock, fleet canary and pause |
+| `test_scheduled_tasks.py` | Scheduled GeoIP update (retry flags, usable and confirmed database pair), scheduled speedtest (success, busy lease, logged errors, cancellation not swallowed) and the scheduled WireGuard dump persisting newer handshake and endpoint |
 
 ## Subdirectories
 | Directory | Purpose |

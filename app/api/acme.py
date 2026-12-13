@@ -25,6 +25,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path as PathLib
+from urllib.parse import urlsplit
 
 import httpx
 from cryptography import x509
@@ -118,7 +119,7 @@ def _release_domain_lock(fd: int) -> None:
 	with contextlib.suppress(Exception):
 		fcntl.flock(fd_obj.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]
 	with contextlib.suppress(Exception):
-		fd_obj.close()  # type: ignore
+		fd_obj.close()  # type: ignore[attr-defined]  # lock table stores the file object as `object`
 	# Intentionally NOT unlinking lock_file: flock locking is per-inode. If the
 	# path is removed here, another worker could still hold (or be about to
 	# acquire) a lock on this now-unlinked inode while a third worker creates
@@ -332,8 +333,10 @@ class ACMEClient:
 
 		# Paths
 		self.account_key_path = certs_dir / "account_key.pem"
-		self.account_url_path = certs_dir / "account_url.txt"
-		self.account_thumbprint_path = certs_dir / "account_thumbprint.txt"
+		# One key, but an account registration per ACME server: its URL is the JWS kid.
+		suffix = "_staging" if directory_url == ACME_DIRECTORY_STAGING else ""
+		self.account_url_path = certs_dir / f"account_url{suffix}.txt"
+		self.account_thumbprint_path = certs_dir / f"account_thumbprint{suffix}.txt"
 
 	async def __aenter__(self):
 		limits = httpx.Limits(max_connections=20, max_keepalive_connections=10)
@@ -407,7 +410,14 @@ class ACMEClient:
 				self.account_url_path.unlink(missing_ok=True)
 				self.account_thumbprint_path.unlink(missing_ok=True)
 				return None
-			return self.account_url_path.read_text().strip()
+			stored_url = self.account_url_path.read_text().strip()
+			if urlsplit(stored_url).netloc != urlsplit(self.directory_url).netloc:
+				# Legacy files were shared by both environments.
+				_log.warning("Stored ACME account belongs to another ACME server. Re-registering.")
+				self.account_url_path.unlink(missing_ok=True)
+				self.account_thumbprint_path.unlink(missing_ok=True)
+				return None
+			return stored_url
 		_log.warning("ACME account metadata incomplete, re-registering account")
 		self.account_url_path.unlink(missing_ok=True)
 		return None

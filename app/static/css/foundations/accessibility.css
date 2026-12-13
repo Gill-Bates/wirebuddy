@@ -231,7 +231,7 @@ button:not(.btn, .btn-close, .accordion-button, .network-page-dot) {
  * Loading State Accessibility
  * ============================================ */
 
-/* Announce loading to screen readers */
+/* Busy cursor for elements marked aria-busy */
 [aria-busy="true"] {
     cursor: wait;
 }

@@ -170,7 +170,7 @@ class OffsetTracker:
 				if fd != -1:
 					os.close(fd)
 
-			Path(tmp_path).replace(self.offset_path)
+			tmp_path.replace(self.offset_path)
 
 			dir_fd = os.open(str(parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
 			try:

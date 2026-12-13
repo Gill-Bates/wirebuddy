@@ -118,8 +118,18 @@ class ArtifactReferenceTest(unittest.TestCase):
 		report = self._report(ArtifactName="other", Metadata={"RepoDigests": [f"owner/wirebuddy@{self.DIGEST}"]})
 		self.assertEqual(self._run(report, self.DIGEST), 0)
 
+	def test_digest_must_match_the_full_reference_component(self):
+		report = self._report(ArtifactName="other", Metadata={"RepoDigests": [f"owner/wirebuddy@{self.DIGEST}a"]})
+		with self.assertRaisesRegex(trivy_report.ScanError, "expected"):
+			self._run(report, self.DIGEST)
+
 	def test_report_of_another_artifact_fails(self):
 		report = self._report(ArtifactName="wirebuddy:test-arm64", Metadata={"RepoTags": ["wirebuddy:test-arm64"]})
+		with self.assertRaisesRegex(trivy_report.ScanError, "expected 'wirebuddy:test-amd64'"):
+			self._run(report, "wirebuddy:test-amd64")
+
+	def test_tag_that_only_has_the_expected_tag_as_a_prefix_fails(self):
+		report = self._report(ArtifactName="wirebuddy:test-amd64-old", Metadata={"RepoTags": ["wirebuddy:test-amd64-old"]})
 		with self.assertRaisesRegex(trivy_report.ScanError, "expected 'wirebuddy:test-amd64'"):
 			self._run(report, "wirebuddy:test-amd64")
 

@@ -1,7 +1,10 @@
 'use strict';
 
-// Deletes the objects of a Docker Hub version image that a rebuild replaced.
-// Registry API: DELETE /v2/{name}/manifests/{digest} (only untagged, unreferenced manifests; 202 = deleted).
+const SCRIPT_NAME = 'prune-replaced-image.cjs';
+const SCRIPT_DESCRIPTION = 'Snapshot tagged Docker Hub manifests and delete old objects after references are removed.';
+const SCRIPT_SOURCE = '.github/scripts/prune-replaced-image.cjs';
+const SCRIPT_AUTHOR = 'Gill-Bates';
+const SCRIPT_HELP = `https://github.com/Gill-Bates/wirebuddy/blob/main/${SCRIPT_SOURCE}`;
 
 const DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
 const ACCEPT = [
@@ -10,6 +13,21 @@ const ACCEPT = [
   'application/vnd.oci.image.manifest.v1+json',
   'application/vnd.docker.distribution.manifest.v2+json'
 ].join(', ');
+
+function manifestChildren(manifest, tag) {
+  if (!manifest.body || typeof manifest.body !== 'object' || Array.isArray(manifest.body)) {
+    throw new Error(`Tag ${tag} returned an invalid manifest body`);
+  }
+  const children = manifest.body.manifests;
+  if (children === undefined) return [];
+  if (!Array.isArray(children)) throw new Error(`Tag ${tag} returned an invalid child manifest list`);
+  return children.map((child) => {
+    if (!child || typeof child !== 'object' || !DIGEST_RE.test(child.digest || '')) {
+      throw new Error(`Tag ${tag} has an invalid child digest`);
+    }
+    return child.digest;
+  });
+}
 
 /**
  * @param {object} input `{client, indexDigest, childDigests, log}`; `client` has `listTags()`,
@@ -22,7 +40,11 @@ async function pruneReplacedImage({ client, indexDigest, childDigests = [], log 
     log('No replaced image to delete.');
     return { deleted: [], kept: [] };
   }
-  const candidates = [...new Set([indexDigest, ...childDigests])];
+  return pruneManifestDigests({ client, digests: [indexDigest, ...childDigests], log });
+}
+
+async function pruneManifestDigests({ client, digests, log = () => {} }) {
+  const candidates = [...new Set(digests)];
   const invalid = candidates.filter((digest) => !DIGEST_RE.test(digest));
   if (invalid.length > 0) throw new Error(`Invalid digest(s) to delete: ${invalid.join(', ')}`);
 
@@ -32,8 +54,9 @@ async function pruneReplacedImage({ client, indexDigest, childDigests = [], log 
     const manifest = await client.getManifest(tag);
     if (manifest.status === 404) continue;
     if (manifest.status !== 200) throw new Error(`Could not read tag ${tag}: HTTP ${manifest.status}`);
-    if (DIGEST_RE.test(manifest.digest || '')) referenced.add(manifest.digest);
-    for (const child of (manifest.body && manifest.body.manifests) || []) referenced.add(child.digest);
+    if (!DIGEST_RE.test(manifest.digest || '')) throw new Error(`Tag ${tag} has no valid manifest digest`);
+    referenced.add(manifest.digest);
+    for (const child of manifestChildren(manifest, tag)) referenced.add(child);
   }
 
   const deleted = [];
@@ -57,13 +80,51 @@ async function pruneReplacedImage({ client, indexDigest, childDigests = [], log 
   return { deleted, kept };
 }
 
+async function snapshotRepository({ client }) {
+  const tags = await client.listTags();
+  const digests = new Set();
+  for (const tag of tags) {
+    const manifest = await client.getManifest(tag);
+    if (manifest.status === 404) continue;
+    if (manifest.status !== 200) throw new Error(`Could not read tag ${tag}: HTTP ${manifest.status}`);
+    if (!DIGEST_RE.test(manifest.digest || '')) throw new Error(`Tag ${tag} has no valid manifest digest`);
+    digests.add(manifest.digest);
+    for (const child of manifestChildren(manifest, tag)) digests.add(child);
+  }
+  return { tags, digests: [...digests] };
+}
+
+function printHeader(log, version) {
+  log(`Script: ${SCRIPT_NAME}`);
+  log(`Description: ${SCRIPT_DESCRIPTION}`);
+  log(`Version: ${version || 'unknown'}`);
+  log(`Source: ${SCRIPT_SOURCE}`);
+  log(`Author: ${SCRIPT_AUTHOR}`);
+  log(`Help: ${SCRIPT_HELP}`);
+}
+
+async function pruneReplacedImages({ digests, imageName, username, password, version, log = () => {}, fetchImpl = fetch }) {
+  printHeader(log, version);
+  if (!Array.isArray(digests)) throw new Error('Repository snapshot must be an array of manifest digests');
+  if (digests.length === 0) return;
+  const token = await fetchRegistryToken({ imageName, username, password, fetchImpl });
+  const client = createRegistryClient({ imageName, token, fetchImpl });
+  return pruneManifestDigests({ client, digests, log });
+}
+
+async function snapshotDockerHub({ imageName, username, password, version, log = () => {}, fetchImpl = fetch }) {
+  printHeader(log, version);
+  const token = await fetchRegistryToken({ imageName, username, password, scope: 'pull', fetchImpl });
+  return snapshotRepository({ client: createRegistryClient({ imageName, token, fetchImpl }) });
+}
+
 function createRegistryClient({ imageName, token, fetchImpl = fetch }) {
   const base = `https://registry-1.docker.io/v2/${imageName}`;
   const request = (url, options = {}) => fetchImpl(url, {
     ...options,
     headers: { Authorization: `Bearer ${token}`, ...(options.headers || {}) },
     signal: AbortSignal.timeout(30_000),
-    redirect: 'error'
+    redirect: 'error',
   });
   return {
     async listTags() {
@@ -71,11 +132,14 @@ function createRegistryClient({ imageName, token, fetchImpl = fetch }) {
       let last = '';
       for (;;) {
         const response = await request(`${base}/tags/list?n=100${last ? `&last=${encodeURIComponent(last)}` : ''}`);
+        if (response.status === 404 && tags.length === 0) return tags;
         if (!response.ok) throw new Error(`Listing tags failed: HTTP ${response.status}`);
         const page = (await response.json()).tags || [];
         if (page.length === 0) return tags;
         tags.push(...page);
-        last = page.at(-1);
+        const nextLast = page.at(-1);
+        if (nextLast === last) throw new Error('Docker Hub tag listing did not advance');
+        last = nextLast;
       }
     },
     async getManifest(reference) {
@@ -89,11 +153,12 @@ function createRegistryClient({ imageName, token, fetchImpl = fetch }) {
   };
 }
 
-async function fetchRegistryToken({ imageName, username, password, fetchImpl = fetch }) {
-  const url = `https://auth.docker.io/token?service=registry.docker.io&scope=repository:${imageName}:pull,delete`;
+async function fetchRegistryToken({ imageName, username, password, scope = 'pull,delete', fetchImpl = fetch }) {
+  const url = `https://auth.docker.io/token?service=registry.docker.io&scope=repository:${imageName}:${scope}`;
   const response = await fetchImpl(url, {
     headers: { Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}` },
-    signal: AbortSignal.timeout(30_000)
+    signal: AbortSignal.timeout(30_000),
+    redirect: 'error',
   });
   if (!response.ok) throw new Error(`Docker registry token request failed: HTTP ${response.status}`);
   const { token } = await response.json();
@@ -101,21 +166,13 @@ async function fetchRegistryToken({ imageName, username, password, fetchImpl = f
   return token;
 }
 
-if (require.main === module) {
-  (async () => {
-    const { IMAGE_NAME, DOCKERHUB_USERNAME, DOCKERHUB_TOKEN, REPLACED_IMAGES_JSON = '[]' } = process.env;
-    const images = JSON.parse(REPLACED_IMAGES_JSON);
-    if (!Array.isArray(images)) throw new Error('Replacement evidence must be an array');
-    if (images.length === 0) return;
-    const token = await fetchRegistryToken({ imageName: IMAGE_NAME, username: DOCKERHUB_USERNAME, password: DOCKERHUB_TOKEN });
-    const client = createRegistryClient({ imageName: IMAGE_NAME, token });
-    for (const image of images) {
-      await pruneReplacedImage({ client, indexDigest: image.indexDigest, childDigests: image.childDigests, log: console.log });
-    }
-  })().catch((error) => {
-    console.error(error.message);
-    process.exitCode = 1;
-  });
-}
-
-module.exports = { pruneReplacedImage, createRegistryClient };
+module.exports = {
+  pruneReplacedImage,
+  pruneReplacedImages,
+  pruneManifestDigests,
+  manifestChildren,
+  snapshotRepository,
+  snapshotDockerHub,
+  createRegistryClient,
+  fetchRegistryToken,
+};

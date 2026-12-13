@@ -40,6 +40,13 @@ from .api import passkeys as passkeys_api
 from .api import speedtest as speedtest_api
 from .api import users as users_api
 from .api import wireguard as wireguard_api
+from .api.wireguard_utils import (
+	commit_applied_snapshot,
+	discard_applied_snapshot,
+	read_config_for_snapshot,
+	settle_snapshot_after_failed_up,
+	wg_quick_down_target,
+)
 from .api.wireguard_utils import safe_int as _safe_int
 from .db import tsdb
 from .db.sqlite_interfaces import (
@@ -531,10 +538,6 @@ async def _cleanup_stale_interfaces(ctx: LifespanContext) -> list[str]:
 	return removed
 
 
-# NOTE: _peer_connection_state OrderedDict is only accessed from the single
-# event loop thread (in _sample_tsdb_metrics). Not thread-safe for concurrent access.
-
-
 def _purge_staged_interface_configs(config_path: Path) -> None:
 	"""Remove leftover ``.<name>.conf.deleting`` files from an interface delete.
 
@@ -806,9 +809,12 @@ async def _do_shutdown(ctx: LifespanContext) -> None:
 
 		async def _stop_one(iface_name: str) -> None:
 			try:
+				# Tear down against the applied snapshot so the hooks that were really installed run.
+				down_target = await asyncio.to_thread(wg_quick_down_target, iface_name)
 				async with _get_wg_operation_lock():
-					res = await run_command(_WG_QUICK_BIN, "down", iface_name, timeout=_WG_DOWN_TIMEOUT_SECONDS)
+					res = await run_command(_WG_QUICK_BIN, "down", down_target, timeout=_WG_DOWN_TIMEOUT_SECONDS)
 				if res.returncode == 0:
+					await asyncio.to_thread(discard_applied_snapshot, iface_name)
 					_log.info("WireGuard interface %s stopped", iface_name)
 				else:
 					_log.warning("Failed to stop interface %s: %s", iface_name, res.stderr)
@@ -861,8 +867,6 @@ async def _phase_bootstrap(ctx: LifespanContext) -> None:
 		_log.critical("Aborting startup: WIREBUDDY_SECRET_KEY does not match database encryption key")
 		# Clean exit via StartupFatalError to allow cleanup/logging
 		raise StartupFatalError("WIREBUDDY_SECRET_KEY mismatch")
-	from .db import tsdb
-
 	await asyncio.to_thread(tsdb.init_tsdb, cfg.tsdb_dir)
 	_log.info("GeoIP init scheduled in background (startup is non-blocking)")
 
@@ -953,6 +957,60 @@ async def _phase_dns_config(ctx: LifespanContext) -> None:
 		_log.exception("DNS config failed")
 
 
+async def _wg_interface_is_up(iface_name: str) -> bool | None:
+	"""Real interface state via ``wg show``; None when it cannot be determined."""
+	try:
+		res = await run_command(_WG_BIN, "show", iface_name, timeout=_WG_CHECK_TIMEOUT_SECONDS)
+	except Exception:
+		return None
+	return res.returncode == 0
+
+
+async def _start_wg_interface(iface_name: str) -> str | None:
+	try:
+		check_res = await run_command(_WG_BIN, "show", iface_name, timeout=_WG_CHECK_TIMEOUT_SECONDS)
+		if check_res.returncode == 0:
+			_log.info("WireGuard interface %s already running", iface_name)
+			return None
+
+		# Not running: a snapshot left from an earlier run no longer describes anything.
+		await asyncio.to_thread(discard_applied_snapshot, iface_name)
+		applied_conf = await asyncio.to_thread(read_config_for_snapshot, iface_name)
+		try:
+			async with _get_wg_operation_lock():
+				up_res = await run_command(_WG_QUICK_BIN, "up", iface_name, timeout=_WG_UP_TIMEOUT_SECONDS)
+		except TimeoutError:
+			# wg-quick may have finished its work before it was killed: the real state decides.
+			is_up = await _wg_interface_is_up(iface_name)
+			await settle_snapshot_after_failed_up(iface_name, applied_conf, is_up=is_up)
+			if is_up:
+				_log.warning("WireGuard interface %s is up after a start timeout", iface_name)
+				return iface_name
+			raise
+		if up_res.returncode != 0:
+			is_up = await _wg_interface_is_up(iface_name)
+			await settle_snapshot_after_failed_up(iface_name, applied_conf, is_up=is_up)
+			if is_up:
+				_log.warning("WireGuard interface %s is up although wg-quick up failed", iface_name)
+				return iface_name
+		if up_res.returncode == 0:
+			if applied_conf is not None:
+				try:
+					await asyncio.to_thread(commit_applied_snapshot, iface_name, applied_conf)
+				except OSError as exc:
+					_log.error("APPLIED_SNAPSHOT_FAILED name=%s error=%s", iface_name, exc)
+			_log.info("WireGuard interface %s started", iface_name)
+			return iface_name
+		_log.warning("Failed to start interface %s: %s", iface_name, up_res.stderr)
+		return None
+	except TimeoutError:
+		_log.warning("Timeout while starting/checking interface %s", iface_name)
+		return None
+	except Exception as e:
+		_log.warning("Failed to start interface %s: %s", iface_name, e)
+		return None
+
+
 async def _phase_wireguard_start(ctx: LifespanContext) -> None:
 	removed_stale = await _cleanup_stale_interfaces(ctx)
 	if removed_stale:
@@ -960,32 +1018,11 @@ async def _phase_wireguard_start(ctx: LifespanContext) -> None:
 	if not ctx.interfaces_to_start:
 		return
 
-	async def _start_one(iface_name: str) -> str | None:
-		try:
-			check_res = await run_command(_WG_BIN, "show", iface_name, timeout=_WG_CHECK_TIMEOUT_SECONDS)
-			if check_res.returncode == 0:
-				_log.info("WireGuard interface %s already running", iface_name)
-				return None
-
-			async with _get_wg_operation_lock():
-				up_res = await run_command(_WG_QUICK_BIN, "up", iface_name, timeout=_WG_UP_TIMEOUT_SECONDS)
-			if up_res.returncode == 0:
-				_log.info("WireGuard interface %s started", iface_name)
-				return iface_name
-			_log.warning("Failed to start interface %s: %s", iface_name, up_res.stderr)
-			return None
-		except TimeoutError:
-			_log.warning("Timeout while starting/checking interface %s", iface_name)
-			return None
-		except Exception as e:
-			_log.warning("Failed to start interface %s: %s", iface_name, e)
-			return None
-
 	sem = asyncio.Semaphore(_WG_STARTUP_CONCURRENCY)
 
 	async def _start_guarded(iface_name: str) -> str | None:
 		async with sem:
-			return await _start_one(iface_name)
+			return await _start_wg_interface(iface_name)
 
 	results = await asyncio.gather(*[_start_guarded(name) for name in ctx.interfaces_to_start])
 	ctx.started_interfaces = [r for r in results if r]
@@ -1214,7 +1251,7 @@ def create_app() -> FastAPI:
 
 	app = FastAPI(
 		title="WireBuddy",
-		description="Lightweight WireGuard Management WebUI",
+		description="Self-hosted WireGuard management with DNS ad-blocking, multi-node clusters and traffic analytics",
 		version=VERSION,
 		lifespan=_lifespan,
 		docs_url=None,

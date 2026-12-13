@@ -8,15 +8,14 @@ WireBuddy creates HMAC-signed backups of its configuration (optionally with metr
 
 ## Overview
 
-The Backup module provides:
+The backup module covers:
 
-- 💾 **Manual Backups** - Create and download configuration snapshots on demand
-- ⏰ **Scheduled Backups** - Automatic daily backups at 03:00 UTC
-- 🔄 **One-Click Restore** - Restore from any backup with HMAC verification
-- 📅 **Configurable Retention** - Choose retention period: 1, 7, 14, 21, or 30 days
-- 🔐 **Integrity Protection** - HMAC signing prevents tampering and stays compatible with the configured `WIREBUDDY_SECRET_KEY`
-- ⚠️ **Disk Monitoring** - Warnings when disk space is low
-- 📊 **Backup Content Control** - Choose between settings only or include metrics history (7 days up to 1 year)
+- Manual backups, created and downloaded on demand.
+- Scheduled backups, daily at 03:00 UTC.
+- Restore from any backup after HMAC verification.
+- Retention of 1, 7, 14, 21, or 30 days.
+- Content: settings only, or settings plus 7 days up to 1 year of metrics history.
+- A warning when disk space is low.
 
 ## What's Included
 
@@ -129,7 +128,7 @@ Uploads are limited to 1 GiB; a reverse proxy in front of WireBuddy must accept 
 
 WireBuddy performs several safety checks during restore:
 
-- **HMAC Verification** - Ensures the backup was signed with a key derived from the configured `WIREBUDDY_SECRET_KEY`
+- **HMAC Verification** - Checks that the backup was signed with a key derived from the configured `WIREBUDDY_SECRET_KEY`
 - **Format Check** - Only format v2 archives with a `backup.json` manifest are accepted
 - **Consistency Check** - Archives whose data violates foreign keys are rejected
 - **Archive Integrity** - Validates the tar.gz structure
@@ -246,7 +245,7 @@ If you see the "Low disk space" warning:
 
 ### Backup Creation Fails
 
-- **Disk Space** - Ensure at least 100MB free space in the data directory
+- **Disk Space** - Keep at least 100 MB free space in the data directory
 - **Database Lock** - If another process holds a write lock, wait and retry
 - **Permissions** - The data directory must be writable by the WireBuddy process
 

@@ -12,9 +12,9 @@ WireBuddy can be installed in several ways:
 
 | Method | Difficulty | Best For |
 |--------|-----------|----------|
-| [Docker Compose](#docker-compose-recommended) | ⭐ Easy | Production, most users |
-| [Docker Run](docker.md#docker-run) | ⭐⭐ Moderate | Custom setups |
-| [Local Development](#local-development) | ⭐⭐⭐ Advanced | Development, testing |
+| [Docker Compose](#docker-compose-recommended) | Easy | Production, most users |
+| [Docker Run](docker.md#docker-run) | Moderate | Custom setups |
+| [Local Development](#local-development) | Advanced | Development, testing |
 
 ---
 
@@ -147,6 +147,11 @@ source .venv/bin/activate
 ```bash
 pip install .
 ```
+
+Six dependencies are private `gillbates-*` packages from
+`Gill-Bates/python-libraries`, pinned by git tag. The install needs git and read
+access to that repository (see [Development Setup](../development/setup.md#install-dependencies));
+without it, use the Docker image.
 
 ### 5. Configure Environment
 
@@ -301,7 +306,7 @@ For production use, place WireBuddy behind a reverse proxy with HTTPS.
     ```
     
     !!! warning "SSE Support Required"
-        The `/api/nodes/events` location with `proxy_buffering off` is essential for real-time node event streaming in multi-node deployments.
+        The `/api/nodes/events` location with `proxy_buffering off` is required for real-time node event streaming in multi-node deployments.
 
 === "Traefik"
     ```yaml

@@ -32,7 +32,7 @@ from ..db.sqlite_nodes import get_all_tunnel_peer_ids
 from ..utils.network import allowed_ips_with_dns_routes
 from ..utils.vault import decrypt as vault_decrypt
 from .wireguard_isolation import build_client_isolation_post_rules, extract_peer_ips
-from .wireguard_utils import write_secret_temp_file
+from .wireguard_utils import is_valid_interface_name, write_secret_temp_file
 
 _log = logging.getLogger(__name__)
 
@@ -61,6 +61,10 @@ _DANGEROUS_SHELL = re.compile(r"\.\.|/etc/passwd|/etc/shadow")
 # e.g. "ip netns exec ns sh" or "nft -f /attacker/file".
 _COMMAND_PIVOT = re.compile(r"(?:^|\s)(?:netns\s+exec|-f|--file|-c|--command|xargs|exec|eval|source)(?:\s|$)")
 
+# File/batch modes load further commands from a file and escape per-command validation.
+# ip abbreviates -batch (-b, -ba, ...), nft takes --file=PATH and clustered -nf.
+_FILE_MODE_OPTION = re.compile(r"(?:^|\s)(?:--?b(?:a(?:t(?:c(?:h)?)?)?)?|--f[a-z]*|-[A-Za-z]*f[A-Za-z]*)(?:=\S*)?(?=\s|$)")
+
 
 class InterfaceNotFoundError(Exception):
 	"""Raised when interface does not exist in database."""
@@ -76,12 +80,11 @@ class ConfigWriteError(Exception):
 # callers (DB layer, API routers) to have done so already — a persisted name
 # that slipped past those checks (e.g. an older/looser validator, a restored
 # backup) must not be able to escape config_path via ".." or "/".
-_IFACE_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]{0,14}$")
 
 
 def _validate_interface_name_for_fs(name: str) -> str:
 	"""Re-validate an interface name immediately before it is used in a file path."""
-	if not _IFACE_NAME_RE.fullmatch(name):
+	if not is_valid_interface_name(name):
 		raise ConfigWriteError(f"Refusing to write config for unsafe interface name: {name!r}")
 	return name
 
@@ -130,7 +133,7 @@ def _validate_hook(value: str, label: str) -> str:
 		if not cmd.startswith(("iptables ", "ip6tables ", "ip ", "sysctl ", "nft ")):
 			raise ValueError(f"Unsafe {label} command: {cmd!r}. Only iptables/ip6tables/ip/sysctl/nft commands allowed.")
 		# Block sub-commands that turn an allowed binary into a launcher.
-		if _COMMAND_PIVOT.search(cmd):
+		if _COMMAND_PIVOT.search(cmd) or (cmd.startswith(("ip ", "nft ")) and _FILE_MODE_OPTION.search(cmd)):
 			raise ValueError(f"Unsafe {label} command: {cmd!r} uses a sub-command that can execute arbitrary programs.")
 
 	return value

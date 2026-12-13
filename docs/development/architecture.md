@@ -82,17 +82,12 @@ graph TB
     C1[Clients EU] --> N1
     C2[Clients US] --> N2
     C3[Clients Asia] --> N3
-    
-    style M fill:#4CAF50
-    style N1 fill:#2196F3
-    style N2 fill:#2196F3
-    style N3 fill:#2196F3
 ```
 
 **Key Components:**
 
 - **Master**: Full application with web UI, API, and database
-- **Nodes**: Lightweight WireGuard-only servers with sync daemon
+- **Nodes**: WireGuard-only servers with sync daemon
 - **Sync Protocol**: HTTPS with a per-node Bearer API secret; the node certificate
   fingerprint is checked only behind a trusted mTLS proxy
 - **Config Distribution**: Pull-based model with version tracking; the master pushes
@@ -309,7 +304,7 @@ WireBuddy uses dual storage for DNS telemetry:
   - `queries_total` — integer counter per minute bucket
   - `queries_blocked` — integer counter per minute bucket
 
-Separate counters (vs. pre-computed ratios) are more precise and flexible for UI aggregation.
+Separate counters, not pre-computed ratios, let the UI aggregate over any time range.
 
 Both stores are written by appending lines, so ingestion never rewrites existing
 data. Trend charts read the minute aggregates (`query_bucketed` in
@@ -407,17 +402,20 @@ function per chart so re-rendering on filter changes does not leak canvases;
 
 ### Docker Container
 
-`docker/Dockerfile` is a multi-stage build: a wheel builder that reads the
-dependency list straight out of `pyproject.toml`, a stage that compiles
-`wireguard-tools` from upstream source (Debian's WireGuard packages are pinned
-out on purpose), and a runtime stage with Unbound, iptables, conntrack, and
-`librespeed-cli`.
+`docker/Dockerfile` is a multi-stage build with three stages:
+
+- A wheel builder that reads the dependency list from `pyproject.toml`.
+- A stage that compiles `wireguard-tools` from upstream source. Debian's
+  WireGuard packages are pinned out on purpose.
+- A runtime stage with Unbound, iptables, conntrack, and `librespeed-cli`.
 
 The image starts through `ENTRYPOINT ["/entrypoint.sh"]`, which branches on
-`SERVER_MODE`: `master` reads the GUI host/port out of the SQLite `settings`
-table (overridable with `WIREBUDDY_HOST`/`WIREBUDDY_PORT`) and execs
-`python -m app.server`, which serves plain HTTP
-or the built-in HTTPS listener; `node` execs the enrollment daemon instead.
+`SERVER_MODE`:
+
+- `master` reads the GUI host and port from the SQLite `settings` table,
+  overridable with `WIREBUDDY_HOST` and `WIREBUDDY_PORT`. It then execs
+  `python -m app.server`, which serves plain HTTP or the built-in HTTPS listener.
+- `node` execs the enrollment daemon.
 
 The container runs as **root**. WireGuard interface management, iptables, and
 Unbound's privilege drop all need capabilities that an unprivileged UID cannot
@@ -499,37 +497,6 @@ There is no Prometheus exporter, metrics endpoint family, or built-in alerting.
 Integrations consume the authenticated REST endpoints and the `/health` and
 `/ready` probes, or ingest container logs. See
 [Monitoring Configuration](../configuration/monitoring.md#external-monitoring).
-
-## Design Decisions
-
-### Why SQLite?
-
-✅ **Pros:**
-- Simple deployment (no separate DB server)
-- Fast for single-server workload
-- Embedded, no maintenance
-- ACID compliant
-
-❌ **Cons:**
-- No network access (must be local)
-- Limited concurrent writes
-- No replication
-
-### Why FastAPI?
-
-✅ **Pros:**
-- Modern async framework
-- Automatic OpenAPI docs
-- Type hints and validation
-- High performance
-
-### Why Unbound?
-
-✅ **Pros:**
-- Lightweight and fast
-- DNSSEC support
-- Easy configuration
-- Well-tested and secure
 
 ## Next Steps
 

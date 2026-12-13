@@ -28,7 +28,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -97,7 +97,6 @@ _NODE_COMMAND_REPLAY_AFTER_SECONDS = 30
 _NODE_COMMAND_CLAIM_LIMIT = 20
 _CLIENT_CERT_FP_HEADER = "X-Client-Cert-Fingerprint"
 _CLIENT_CERT_FP_RE = re.compile(r"^[a-f0-9]{64}$")
-T = TypeVar("T")
 
 
 def _get_socket_ip(request: Request) -> str | None:
@@ -167,23 +166,21 @@ def _parse_endpoint_ip(endpoint: str) -> str:
 				return ""
 		return ""
 
-	# Try to detect IPv4:port vs bare IP
-	last_colon = endpoint.rfind(":")
-	if last_colon > 0:
-		# Check if part before colon is a valid IP
-		candidate = endpoint[:last_colon]
-		try:
-			ipaddress.ip_address(candidate)
-			return candidate
-		except ValueError:
-			pass
-
-	# Validate bare value as IP (reject hostnames or malformed input)
+	# A bare IP comes first: an unbracketed IPv6 literal would otherwise lose its last group as a "port".
 	try:
 		ipaddress.ip_address(endpoint)
 		return endpoint
 	except ValueError:
-		return ""
+		pass
+
+	host, separator, _port = endpoint.rpartition(":")
+	if separator:
+		try:
+			ipaddress.ip_address(host)
+			return host
+		except ValueError:
+			pass
+	return ""
 
 
 def _resolve_country_from_url(server_url: str) -> str | None:
@@ -916,7 +913,7 @@ def _process_heartbeat_locked(
 		if new_metrics:
 			seqs = [m.seq for m in new_metrics]
 
-			# Boundary gap handling (P2.2). The first new sequence must be
+			# Boundary gap handling. The first new sequence must be
 			# last_seq + 1, otherwise seq last_seq+1 .. seqs[0]-1 would be
 			# skipped and the checkpoint advanced past them, losing them for
 			# good. Two cases:
@@ -974,7 +971,7 @@ def _process_heartbeat_locked(
 					return {"acked_seq": None, "failed": True}
 				observation_times.append(parsed_ts)
 
-			# Idempotent ingestion (P2.3): checkpoint after each metric so a
+			# Idempotent ingestion: checkpoint after each metric so a
 			# retry after a mid-batch failure re-sends only the unconfirmed
 			# tail. The node ACK-deletes the confirmed prefix via acked_seq.
 			# Residual duplicate window: a crash strictly between the two
@@ -1019,7 +1016,6 @@ def _process_heartbeat_locked(
 
 @router.post("/heartbeat", dependencies=[Depends(rate_limit(_NODE_RATE_LIMIT_POLL))])
 async def heartbeat(
-	request: Request,
 	body: HeartbeatRequest,
 	node: sqlite3.Row = Depends(get_current_node),
 	conn: sqlite3.Connection = Depends(get_conn),
@@ -1035,22 +1031,12 @@ async def heartbeat(
 	- Skips already-processed sequences (idempotency)
 	- Returns acked_seq to confirm receipt
 	"""
-	_ = request
 	result = await run_in_threadpool(_process_heartbeat, conn, tsdb_dir, node, body)
 
-	if result["failed"]:
-		# acked_seq carries the prefix that was durably checkpointed before the
-		# failure (None if nothing was). The node deletes only that confirmed
-		# prefix and retries the unconfirmed tail, so retries don't re-send
-		# already-persisted metrics (P2.3).
-		return ok_response(
-			data={"acked_seq": result["acked_seq"]},
-			message="Heartbeat received (metrics write partially failed)",
-		)
-	return ok_response(
-		data={"acked_seq": result["acked_seq"]},
-		message="Heartbeat received",
-	)
+	# On failure acked_seq is the prefix durably checkpointed before it (None if
+	# nothing was): the node deletes only that prefix and retries the tail.
+	message = "Heartbeat received (metrics write partially failed)" if result["failed"] else "Heartbeat received"
+	return ok_response(data={"acked_seq": result["acked_seq"]}, message=message)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1060,7 +1046,6 @@ async def heartbeat(
 
 @router.get("/config", dependencies=[Depends(rate_limit(_NODE_RATE_LIMIT_POLL))])
 def get_config_endpoint(
-	request: Request,
 	version: str | None = None,
 	node: sqlite3.Row = Depends(get_current_node),
 	conn: sqlite3.Connection = Depends(get_conn),
@@ -1070,7 +1055,6 @@ def get_config_endpoint(
 	If ``version`` matches the current ``config_version``, returns an
 	unchanged response with ``data=None`` for node-daemon compatibility.
 	"""
-	_ = request
 	node_id = node["id"]
 
 	# ETag-style: skip full payload if version matches
@@ -1107,8 +1091,8 @@ async def node_events(
 	- ``run_speedtest``: trigger an on-demand speedtest
 
 	Event format:
-	        event: <command_name>
-	        data: <payload>
+		event: <command_name>
+		data: <payload>
 	"""
 	node_id = node["id"]
 	db_path = request.app.state.db_path
@@ -1264,7 +1248,6 @@ class SpeedtestSubmission(BaseModel):
 
 @router.post("/speedtest", dependencies=[Depends(rate_limit(_NODE_RATE_LIMIT_POLL))])
 def submit_node_speedtest(
-	request: Request,
 	body: SpeedtestSubmission,
 	node: sqlite3.Row = Depends(get_current_node),
 	conn: sqlite3.Connection = Depends(get_conn),
@@ -1274,7 +1257,6 @@ def submit_node_speedtest(
 
 	The result is tagged with node_id to distinguish from master speedtests.
 	"""
-	_ = request
 	node_id = node["id"]
 	node_name = node["name"]
 

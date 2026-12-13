@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import base64
 import ipaddress
 import re
 from typing import Literal
@@ -45,12 +44,6 @@ def _validate_wg_key(value: str | None) -> str | None:
 	value = value.strip()
 	if not WG_KEY_RE.fullmatch(value):
 		raise ValueError("Invalid WireGuard key format")
-	try:
-		decoded = base64.b64decode(value, validate=True)
-	except Exception as exc:
-		raise ValueError("Invalid WireGuard key format") from exc
-	if len(decoded) != 32:
-		raise ValueError("WireGuard key must decode to exactly 32 bytes")
 	return value
 
 
@@ -67,7 +60,6 @@ def _parse_comma_separated_list(value: str, *, field_name: str) -> list[str]:
 	items = [item.strip() for item in value.split(",") if item.strip()]
 	if not items:
 		raise ValueError(f"{field_name} must not be empty")
-	# Remove duplicates while preserving order
 	return list(dict.fromkeys(items))
 
 
@@ -112,7 +104,6 @@ def _validate_hostname(host: str) -> str:
 		raise ValueError("Host contains an empty label")
 	if not all(_HOST_LABEL_RE.fullmatch(label) for label in labels):
 		raise ValueError("Host contains invalid characters")
-	# Normalize to lowercase
 	return host.lower()
 
 
@@ -147,10 +138,9 @@ def _validate_endpoint_value(value: str | None) -> str | None:
 		except ValueError:
 			_validate_hostname(host)
 
-	try:
-		port = int(port_raw)
-	except ValueError as exc:
-		raise ValueError(f"Endpoint port must be numeric: {port_raw!r}") from exc
+	if not (port_raw.isascii() and port_raw.isdigit()):
+		raise ValueError(f"Endpoint port must be numeric: {port_raw!r}")
+	port = int(port_raw)
 	if port < 1 or port > 65535:
 		raise ValueError(f"Endpoint port out of range: {port}")
 	return candidate
@@ -165,7 +155,6 @@ def _validate_blocklist_ids(value: list[str] | None) -> list[str] | None:
 		if not _BLOCKLIST_ID_RE.fullmatch(candidate):
 			raise ValueError(f"Invalid blocklist ID: {item!r}")
 		validated.append(candidate)
-	# Remove duplicates while preserving order
 	return list(dict.fromkeys(validated))
 
 
@@ -257,13 +246,7 @@ class PeerCreate(BaseModel):
 
 	@model_validator(mode="after")
 	def validate_key_consistency(self):
-		"""Require both keys together or neither, matching the create endpoint.
-
-		The endpoint imports an existing keypair when both are given, rejects a
-		lone key, and generates a fresh pair when neither is given. Rejecting
-		the both-set case here made keypair import impossible before the
-		endpoint ever ran. preshared_key stays independent.
-		"""
+		"""Require both keys together or neither; preshared_key stays independent."""
 		if bool(self.public_key) != bool(self.private_key):
 			raise ValueError("Provide both private and public key, or neither")
 		return self
@@ -272,7 +255,6 @@ class PeerCreate(BaseModel):
 	def validate_allowed_ips_mode_consistency(self):
 		"""Validate allowed_ips matches allowed_ips_mode."""
 		if self.allowed_ips_mode == "full":
-			# Full tunnel should route all traffic
 			expected = {"0.0.0.0/0", "::/0"}
 			actual = {ip.strip() for ip in self.allowed_ips.split(",")}
 			if not actual.issuperset(expected):

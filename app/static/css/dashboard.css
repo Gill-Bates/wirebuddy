@@ -513,11 +513,15 @@
         appearance: none;
         border: 0;
         border-radius: 999px;
-        background: rgb(255 255 255 / 35%);
+        background: rgb(0 0 0 / 25%);
         opacity: 0.75;
         transition: transform 0.15s ease, opacity 0.15s ease, background-color 0.15s ease;
         cursor: pointer;
         padding: 0;
+    }
+
+    [data-bs-theme="dark"] .network-page-dot {
+        background: rgb(255 255 255 / 35%);
     }
 
     .network-page-dot.active,

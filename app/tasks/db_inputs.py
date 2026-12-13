@@ -13,9 +13,9 @@ import logging
 import time
 from pathlib import Path
 
-from ..api.wireguard_utils import safe_int
+from ..api.wireguard_utils import _extract_client_ip, safe_int
 from ..db.sqlite_interfaces import list_interfaces
-from ..db.sqlite_peers import get_all_peers
+from ..db.sqlite_peers import get_all_peers, update_peers_last_seen_batch
 from ..db.sqlite_runtime import db_call, db_call_or
 from ..db.sqlite_settings import (
 	get_bool_setting,
@@ -41,6 +41,7 @@ __all__ = [
 	"load_blocklist_update_inputs_sync",
 	"load_peer_identity_map_sync",
 	"parse_wg_dump_counters",
+	"persist_peer_last_seen_sync",
 	"read_blocklist_enabled_sync",
 	"read_country_traffic_inputs_sync",
 	"read_dns_retention_days_sync",
@@ -50,13 +51,13 @@ __all__ = [
 ]
 
 
-def parse_wg_dump_counters(stdout: str) -> dict[str, tuple[int, int, int]]:
+def parse_wg_dump_counters(stdout: str) -> dict[str, tuple[int, int, int, str | None]]:
 	"""Parse `wg show all dump` and return counters per public key.
 
 	Returns:
-		Dict[public_key] -> (rx_bytes, tx_bytes, latest_handshake_ts)
+		Dict[public_key] -> (rx_bytes, tx_bytes, latest_handshake_ts, endpoint_ip or None)
 	"""
-	peers: dict[str, tuple[int, int, int]] = {}
+	peers: dict[str, tuple[int, int, int, str | None]] = {}
 	last_iface: str | None = None
 
 	for line in stdout.strip().splitlines():
@@ -74,6 +75,7 @@ def parse_wg_dump_counters(stdout: str) -> dict[str, tuple[int, int, int]]:
 		latest_handshake = 0
 		rx = 0
 		tx = 0
+		client_ip: str | None = None
 
 		# `wg show all dump` always emits 9-column peer lines:
 		# iface, pubkey, psk, endpoint, allowed-ips, hs, rx, tx, keepalive
@@ -86,13 +88,37 @@ def parse_wg_dump_counters(stdout: str) -> dict[str, tuple[int, int, int]]:
 			latest_handshake = safe_int(parts[5])
 			rx = safe_int(parts[6])
 			tx = safe_int(parts[7])
+			client_ip = _extract_client_ip(parts[3]) or None
 
 		if not public_key:
 			_log.debug("Malformed wg dump row ignored: %r", line)
 			continue
-		peers[public_key] = (rx, tx, latest_handshake)
+		peers[public_key] = (rx, tx, latest_handshake, client_ip)
 
 	return peers
+
+
+def persist_peer_last_seen_sync(db_path: Path, observed: list[tuple[str, int, str | None]]) -> int:
+	"""Persist last-seen for ``(public_key, handshake_ts, endpoint_ip)`` entries newer than the stored value.
+
+	Falls back to the stored last_client_ip when the dump has no endpoint. Returns the number of peers written.
+	"""
+
+	def _persist(conn) -> int:
+		stored = {row["public_key"]: row for row in get_all_peers(conn)}
+		updates: list[tuple[str, int, str]] = []
+		for public_key, handshake_ts, endpoint_ip in observed:
+			row = stored.get(public_key)
+			if row is None or handshake_ts <= (row["last_handshake_at"] or 0):
+				continue
+			client_ip = endpoint_ip or row["last_client_ip"]
+			if client_ip:
+				updates.append((client_ip, handshake_ts, public_key))
+		if updates:
+			update_peers_last_seen_batch(conn, updates)
+		return len(updates)
+
+	return db_call(db_path, _persist)
 
 
 def load_blocklist_update_inputs_sync(db_path: Path) -> tuple[list[str], str]:

@@ -12,23 +12,23 @@ We pledge to make participation in our project a harassment-free experience for 
 
 **Positive behavior:**
 
-- ✅ Using welcoming and inclusive language
-- ✅ Being respectful of differing viewpoints
-- ✅ Gracefully accepting constructive criticism
-- ✅ Focusing on what is best for the community
+- Using welcoming and inclusive language
+- Being respectful of differing viewpoints
+- Gracefully accepting constructive criticism
+- Focusing on what is best for the community
 
 **Unacceptable behavior:**
 
-- ❌ Trolling, insulting/derogatory comments, personal attacks
-- ❌ Public or private harassment
-- ❌ Publishing others' private information
-- ❌ Other conduct which could reasonably be considered inappropriate
+- Trolling, insulting/derogatory comments, personal attacks
+- Public or private harassment
+- Publishing others' private information
+- Other conduct which could reasonably be considered inappropriate
 
 ## How to Contribute
 
 ### Reporting Bugs
 
-Found a bug? Please open an issue on GitHub:
+Found a bug? Open an issue on GitHub:
 
 **Before creating an issue:**
 
@@ -76,7 +76,7 @@ DNS ad-blocking is not working. All queries are allowed even with blocklists ena
 - Browser: Chrome 120
 
 **Logs:**
-```
+```text
 2026-03-15 14:30:00 UTC | DEBUG    | wirebuddy | DNS query from 10.8.0.2: ad.doubleclick.net A
 2026-03-15 14:30:00 UTC | DEBUG    | wirebuddy | Blocklist check: not found in blocklist
 ```
@@ -398,7 +398,7 @@ When adding features, update relevant docs:
 
 Follow [Conventional Commits](https://www.conventionalcommits.org/):
 
-```
+```text
 <type>(<scope>): <subject>
 
 <body>
@@ -408,7 +408,7 @@ Follow [Conventional Commits](https://www.conventionalcommits.org/):
 
 **Examples:**
 
-```
+```text
 feat(dns): add DNS-over-HTTPS support
 
 Implement DoH in addition to DoT for upstream queries.
@@ -417,7 +417,7 @@ Includes configuration UI and Unbound integration.
 Closes #123
 ```
 
-```
+```text
 fix(auth): prevent session fixation attack
 
 Regenerate session ID after successful login to prevent
@@ -448,8 +448,8 @@ git rebase main
 
 All PRs are reviewed by maintainers:
 
-1. **Automated checks:** every job of `.github/workflows/ci.yml` (table below)
-   must pass; a PR that touches the documentation or its toolchain also runs
+1. **Automated checks:** every required job of `.github/workflows/ci.yml` (table
+   below) must pass; a PR that touches the documentation or its toolchain also runs
    `.github/workflows/docs-build.yml` (build, link check, dependency scan)
 2. **Code review:** Maintainer reviews code
 3. **Feedback:** Maintainer may request changes
@@ -461,8 +461,12 @@ All PRs are reviewed by maintainers:
 | `workflows` | actionlint and shellcheck of the workflows |
 | `zizmor` | Workflow security lint |
 | `container` | `bash -n` and shellcheck of `docker/entrypoint.sh` and `docker/healthcheck.sh`, `docker build --check -f docker/Dockerfile .` |
+| `stylelint` | Stylelint of the CSS |
 | `check` | `ruff check .`, `ruff format --check .`, `pytest` |
 | `source-scan` | Trivy secret scan of the source tree |
+| `changes` | Detects whether a push or PR touches the UI and so needs the `layout` job |
+| `layout` | Browser regression suite `tests/layout/`; non-blocking for now |
+| `dependency-gate` | Single verdict (always runs): fails unless `manifest`, `workflows`, `zizmor`, `container`, `stylelint`, `check`, `source-scan` and `changes` all succeeded; use this check for branch protection |
 
 ### Addressing Feedback
 
@@ -487,17 +491,28 @@ PR automatically updates.
 3. Merge the release commit into `main`
 4. Tag that commit `v<version>` (must match `pyproject.toml` exactly) and push
    the tag: `git push origin v<version>`
-5. `docker-build.yml` validates tag/version/branch ancestry, runs the CI gate,
-   builds, smoke-tests and Trivy-scans both architectures, checks that both
-   were built with the same toolchain, pushes a candidate index, verifies it
-   and only then promotes it to the version tag (and `latest` for the newest
-   stable release)
+5. `docker-build.yml` validates the tag or selected branch version and source
+   commit, runs the CI gate, builds, smoke-tests and Trivy-scans both architectures,
+   checks that both were built with the same toolchain, pushes a candidate index, verifies it
+   and only then promotes it to the version tag (and `latest` for the highest
+   stable release; pre-releases never move `latest`)
 6. The workflow then creates the GitHub release: a draft with the Trivy reports
    attached, published once name, size and SHA-256 of every report are
    verified. GitHub marks the release "Latest" only when Docker `latest` moved
 
 Rerunning the release workflow for a tag republishes its version tag onto the
 newly built image and updates the published GitHub release to match.
+
+To build from a branch, run `docker-build.yml` manually from `main` and choose
+the source branch in the `branch` input. The workflow rejects an existing image,
+GitHub release or version tag unless `override` is enabled. Override stops when
+a higher stable version exists. Higher pre-releases do not prevent `latest` from
+following a newer stable release. It snapshots all
+tagged manifests before building, removes every tag except the new version and
+`latest`, then deletes old index and child manifests that the remaining tags do
+not reference. A prerelease keeps the stable `latest` image. Docker Hub cannot
+list untagged orphan manifests. Configure `DOCKERHUB_DELETE_TOKEN` with registry
+read and delete access for cleanup jobs.
 
 `security.yml` rescans the newest published stable image every week and opens
 a tracking issue when the rescan fails.
@@ -506,8 +521,10 @@ a tracking issue when the rescan fails.
 
 **Do not open public issues for security vulnerabilities.**
 
-See the [security policy](https://github.com/Gill-Bates/wirebuddy/blob/main/SECURITY.md)
-for how to reach the maintainer privately.
+GitHub private vulnerability reporting is not enabled and no other private channel
+is published. Open a [GitHub issue](https://github.com/Gill-Bates/wirebuddy/issues)
+that only asks for a private contact and contains no technical details; the
+maintainer replies with a way to send the report.
 
 A report helps most with:
 
@@ -529,4 +546,4 @@ Contributors are recognized in:
 - `CHANGELOG.md` (for significant contributions)
 - Special thanks in release notes
 
-Thank you for contributing to WireBuddy! 🎉
+Thank you for contributing to WireBuddy.

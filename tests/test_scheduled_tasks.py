@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import OrderedDict
 from types import SimpleNamespace
 
 import gillbates_speedtest
@@ -189,3 +190,60 @@ def test_scheduled_speedtest_does_not_swallow_cancellation_before_the_run(monkey
 	_patch_speedtest(monkeypatch, acquire_error=asyncio.CancelledError())
 	with pytest.raises(asyncio.CancelledError):
 		asyncio.run(scheduled._execute_scheduled_speedtest_run(_ctx(tmp_path)))
+
+
+# ---------------------------------------------------------------------------
+# Peer last-seen persistence from the scheduled WireGuard dump
+# ---------------------------------------------------------------------------
+_PEER_KEY = "A" * 43 + "="
+
+
+def _dump(handshake: int, endpoint: str) -> str:
+	return f"wg0\tpriv\tpub\t51820\toff\nwg0\t{_PEER_KEY}\t(none)\t{endpoint}\t10.0.0.2/32\t{handshake}\t10\t20\toff\n"
+
+
+def _run_sample(monkeypatch, tmp_path, stdout: str) -> None:
+	async def _counters():
+		return scheduled.parse_wg_dump_counters(stdout)
+
+	monkeypatch.setattr(scheduled, "_get_wg_peer_counters", _counters)
+	monkeypatch.setattr(scheduled.tsdb, "append_point", lambda *a, **k: None)
+	ctx = SimpleNamespace(
+		cfg=SimpleNamespace(tsdb_dir=tmp_path, db_path=tmp_path / "wb.db"),
+		peer_connection_state=OrderedDict(),
+	)
+	asyncio.run(scheduled.sample_tsdb_metrics(ctx))
+
+
+def _stored_last_seen(db_path):
+	from app.db.sqlite_runtime import db_call
+
+	return db_call(
+		db_path,
+		lambda conn: tuple(conn.execute("SELECT last_handshake_at, last_client_ip FROM peers").fetchone()),
+	)
+
+
+def test_scheduled_dump_persists_newer_handshake_and_endpoint_ip(monkeypatch, tmp_path):
+	import time
+
+	from app.db.sqlite_runtime import db_call
+	from app.db.sqlite_schema import init_schema
+
+	db_path = tmp_path / "wb.db"
+	db_call(db_path, init_schema)
+	db_call(
+		db_path,
+		lambda conn: conn.execute(
+			"INSERT INTO peers (public_key, allowed_ips, created_at, updated_at) VALUES (?, '0.0.0.0/0', '2026-01-01 00:00:00', '2026-01-01 00:00:00')",
+			(_PEER_KEY,),
+		).connection.commit(),
+	)
+
+	handshake = int(time.time()) - 60
+	_run_sample(monkeypatch, tmp_path, _dump(handshake, "203.0.113.7:4000"))
+	assert _stored_last_seen(db_path) == (handshake, "203.0.113.7")
+
+	# A dump without a handshake leaves the stored values unchanged.
+	_run_sample(monkeypatch, tmp_path, _dump(0, "198.51.100.1:5000"))
+	assert _stored_last_seen(db_path) == (handshake, "203.0.113.7")

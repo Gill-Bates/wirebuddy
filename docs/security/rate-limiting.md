@@ -38,7 +38,10 @@ is provided on lockout responses where applicable.
 
 Each client IP accumulates a progressive delay after failed login attempts.
 Delay increases with each failure; subsequent attempts from the same IP during
-the lockout window return 429.
+the lockout window return 429. Defaults: lockout from 5 failures per IP (30 s
+base, 24 h cap). A second counter tracks each username and IP pair and starts at
+3 failures (30 s base, 1 h cap). The thresholds and delays are tunable, see
+[Login lockout tuning](../configuration/environment.md#login-lockout-tuning).
 
 ### Username-wide throttle
 
@@ -71,7 +74,7 @@ Returned when a route limit is exceeded. Clients should:
 ## Operational Guidance
 
 - Keep reverse-proxy client IP forwarding correct
-- Ensure trusted-proxy handling is configured properly
+- Configure trusted-proxy handling
 - Monitor repeated 401/429 patterns in logs
 - Avoid hardcoding request bursts in automation
 

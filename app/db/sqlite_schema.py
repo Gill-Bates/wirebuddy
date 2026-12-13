@@ -15,6 +15,7 @@ import sys
 
 from ..utils.crypto import hash_password
 from ..utils.time import utcnow
+from ..utils.wireguard_hooks import generated_hooks_outbound_iface
 from .sqlite_runtime import transaction
 
 _log = logging.getLogger(__name__)
@@ -34,24 +35,6 @@ def _print_bootstrap_credentials(username: str, password: str) -> None:
 	sys.stdout.write(banner)
 	sys.stdout.flush()
 
-
-_KNOWN_SCHEMA_TABLES = frozenset(
-	{
-		"auth_tokens",
-		"dashboard_layouts",
-		"interfaces",
-		"login_attempts",
-		"node_commands",
-		"node_interfaces",
-		"nodes",
-		"passkey_challenges",
-		"passkeys",
-		"peers",
-		"schema_version",
-		"settings",
-		"users",
-	}
-)
 
 _PRAGMA_TABLE_INFO = {
 	"auth_tokens": "PRAGMA table_info(auth_tokens)",
@@ -315,6 +298,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
 				dns TEXT,
 				post_up TEXT,
 				post_down TEXT,
+				hooks_auto INTEGER NOT NULL DEFAULT 0 CHECK (hooks_auto IN (0, 1)),
 				is_enabled INTEGER NOT NULL DEFAULT 1,
 				show_on_dashboard INTEGER NOT NULL DEFAULT 1,
 				created_at timestamp NOT NULL,
@@ -394,7 +378,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
 
 def _get_columns(conn: sqlite3.Connection, table: str) -> set[str]:
 	"""Return the set of column names currently defined on *table*."""
-	if table not in _KNOWN_SCHEMA_TABLES:
+	if table not in _PRAGMA_TABLE_INFO:
 		raise ValueError(f"Unknown table: {table!r}")
 	return {row[1] for row in conn.execute(_PRAGMA_TABLE_INFO[table])}
 
@@ -463,6 +447,27 @@ def _create_unique_index_if_no_duplicates(
 	if duplicate is not None:
 		raise RuntimeError(f"Cannot create unique index {label}: duplicate {table}.{column}={duplicate['value']!r} count={duplicate['cnt']}")
 	conn.execute(ddl)
+
+
+def _migrate_interface_hooks_auto(conn: sqlite3.Connection) -> None:
+	"""Add ``interfaces.hooks_auto`` and flag rows whose hooks are exactly the generated defaults.
+
+	The flag is only decided in the run that adds the column; a row whose hooks
+	differ in any character stays 0 and is treated as user-defined.
+	"""
+	if not _add_column_if_missing(
+		conn,
+		table="interfaces",
+		column="hooks_auto",
+		definition="INTEGER NOT NULL DEFAULT 0 CHECK (hooks_auto IN (0, 1))",
+		existing_columns=_get_columns(conn, "interfaces"),
+		log_message="Migrating interfaces table: adding hooks_auto flag for generated hooks",
+	):
+		return
+	rows = conn.execute("SELECT id, address, address6, post_up, post_down FROM interfaces").fetchall()
+	for row_id, address, address6, post_up, post_down in rows:
+		if generated_hooks_outbound_iface(address, address6, post_up, post_down) is not None:
+			conn.execute("UPDATE interfaces SET hooks_auto = 1 WHERE id = ?", (row_id,))
 
 
 def _run_migrations(conn: sqlite3.Connection) -> None:
@@ -576,22 +581,7 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
 	):
 		nodes_columns.add("show_on_dashboard")
 
-	conn.execute(
-		"""
-		CREATE TABLE IF NOT EXISTS node_commands (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			node_id TEXT NOT NULL,
-			command_type TEXT NOT NULL,
-			payload TEXT NOT NULL DEFAULT '{}',
-			created_at timestamp NOT NULL,
-			delivered_at timestamp,
-			acked_at timestamp,
-			FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE
-		)
-		"""
-	)
-	conn.execute("CREATE INDEX IF NOT EXISTS idx_node_commands_pending ON node_commands(node_id, acked_at, delivered_at, created_at)")
-	conn.execute("CREATE INDEX IF NOT EXISTS idx_node_commands_acked_at ON node_commands(acked_at)")
+	_migrate_interface_hooks_auto(conn)
 
 	_create_unique_index_if_no_duplicates(
 		conn,
@@ -626,7 +616,6 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
 		ddl=("CREATE UNIQUE INDEX IF NOT EXISTS idx_nodes_tunnel_peer_unique ON nodes(tunnel_peer_id) WHERE tunnel_peer_id IS NOT NULL"),
 		label="idx_nodes_tunnel_peer_unique",
 	)
-	conn.execute("CREATE INDEX IF NOT EXISTS idx_nodes_status_last_seen ON nodes(status, last_seen)")
 
 	# Per-user dashboard layout: one row per widget. The CHECKs mirror the API validation
 	# (x 0..11, w 1..12, x+w<=12, h 1..100, y+h<=1000 = DASHBOARD_MAX_Y in sqlite_dashboard.py).

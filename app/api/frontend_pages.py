@@ -127,7 +127,7 @@ async def _resolve_geo_fields_for_fqdns(fqdns: list[str | None]) -> dict[str, di
 		fqdn_key = str(fqdn or "")
 		if fqdn_key in resolved_ip_by_fqdn:
 			continue
-		resolved_ip = resolve_node_geo_ip(fqdn) if fqdn else None
+		resolved_ip = await asyncio.to_thread(resolve_node_geo_ip, fqdn) if fqdn else None
 		resolved_ip_by_fqdn[fqdn_key] = resolved_ip
 		if resolved_ip:
 			unique_ips.append(resolved_ip)
@@ -793,7 +793,7 @@ async def nodes_page(
 	for node in nodes:
 		geo_fields = geo_by_fqdn.get(str(node["fqdn"]), empty_geo)
 		meta = parse_node_metadata(node["metadata"], node_id=node["id"])
-		node_version = (meta or {}).get("version")
+		node_version = meta.get("version")
 		last_seen_epoch = parse_last_seen_epoch(node["last_seen"])
 		last_seen_label = format_last_seen_label(last_seen_epoch)
 		last_speedtest = speedtest_by_node.get(str(node["id"]))
@@ -943,7 +943,7 @@ async def settings_page(
 			scheme = "https" if gui_https_enabled else "http"
 			default_port = 443 if gui_https_enabled else 80
 			gui_port_raw = str(get_setting(conn, "gui_port", "8000") or "8000").strip()
-			gui_port = int(gui_port_raw) if gui_port_raw.isdigit() and 1 <= int(gui_port_raw) <= 65535 else 8000
+			gui_port = int(gui_port_raw) if gui_port_raw.isdecimal() and 1 <= int(gui_port_raw) <= 65535 else 8000
 			port_suffix = "" if gui_port == default_port else f":{gui_port}"
 			url_authority = f"{url_host}{port_suffix}"
 

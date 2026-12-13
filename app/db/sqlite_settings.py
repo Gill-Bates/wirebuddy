@@ -212,10 +212,7 @@ def get_setting(conn: sqlite3.Connection, key: str, default: str | None = None) 
 
 
 def set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
-	"""Set a setting value.
-
-	Note: Requires conn.row_factory = sqlite3.Row for get_setting to work correctly.
-	"""
+	"""Set a setting value; keys in ``_SECRET_SETTING_KEYS`` are encrypted before storage."""
 	now = utcnow()
 	stored_value = value
 	if key in _SECRET_SETTING_KEYS:
@@ -568,16 +565,12 @@ def get_enabled_blocklists(conn: sqlite3.Connection) -> list[str]:
 	list is a valid, intentional admin choice, not equivalent to "unset".
 	"""
 	raw = get_setting(conn, "dns_blocklists")
-	if raw is None:
-		from ..dns import constants as dns_constants
-
-		return list(dns_constants.DEFAULT_BLOCKLISTS)
-
-	try:
-		parsed = json.loads(raw)
-	except json.JSONDecodeError:
-		_log.warning("Failed to parse JSON list setting dns_blocklists")
-		parsed = None
+	parsed = None
+	if raw is not None:
+		try:
+			parsed = json.loads(raw)
+		except json.JSONDecodeError:
+			_log.warning("Failed to parse JSON list setting dns_blocklists")
 
 	if not isinstance(parsed, list):
 		from ..dns import constants as dns_constants
@@ -807,14 +800,14 @@ def get_dns_custom_rules(conn: sqlite3.Connection) -> str:
 
 def set_dns_custom_rules(conn: sqlite3.Connection, rules_text: str) -> None:
 	"""Persist the raw custom DNS rules text."""
-	normalized_rules = "" if not rules_text.strip() else rules_text.strip()
+	normalized_rules = rules_text.strip()
 	if len(normalized_rules) > MAX_CUSTOM_RULES_LENGTH:
 		raise ValueError("Custom rules text exceeds maximum allowed size")
 	set_setting(conn, "dns_custom_rules", normalized_rules)
 
 
 # ---------------------------------------------------------------------------
-# Speedtest / Bandwidth Measurement
+# GUI HTTPS and Speedtest / Bandwidth Measurement
 # ---------------------------------------------------------------------------
 
 

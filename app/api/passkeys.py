@@ -14,7 +14,7 @@ import json
 import logging
 import os
 import sqlite3
-from typing import Any
+from typing import Any, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
@@ -43,6 +43,7 @@ from ..db.sqlite_users import (
 	set_passkey_pending,
 	update_user_auth_method,
 )
+from ..utils.config import get_config
 from ..utils.deps import get_conn
 from ..utils.passkeys import (
 	InvalidChallengeError,
@@ -72,8 +73,6 @@ def _is_local_dev_host(hostname: str) -> bool:
 
 def _get_rp_id(request: Request) -> str:
 	"""Get RP ID from explicit config or trusted local-development fallback."""
-	from ..utils.config import get_config
-
 	cfg = get_config()
 	if rp_id_override := os.environ.get("PASSKEY_RP_ID"):
 		return rp_id_override
@@ -90,8 +89,6 @@ def _get_rp_id(request: Request) -> str:
 
 def _get_origin(request: Request) -> str:
 	"""Get expected origin from explicit config or local-development fallback."""
-	from ..utils.config import get_config
-
 	public_origin = get_config().public_origin
 	if public_origin:
 		return public_origin.rstrip("/")
@@ -128,7 +125,7 @@ def _auth_fail(
 	status_code: int,
 	detail: str,
 	log_msg: str,
-) -> None:
+) -> NoReturn:
 	"""Record a failed login attempt and raise an HTTP error.
 
 	Centralises the record_failed_login + HTTPException pattern used
@@ -377,7 +374,7 @@ def passkey_login_start(
 			if ids:
 				user_id = user["id"]
 		else:
-			_log.debug("PASSKEY_LOGIN_START unknown/inactive user=%s", payload.username)
+			_log.debug("PASSKEY_LOGIN_START unknown/inactive user=%r", payload.username)
 
 	options = get_authentication_options(
 		conn=conn,

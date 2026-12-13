@@ -134,7 +134,6 @@
     position: relative;
     height: 1.3em;
     margin: var(--rs-label-y) var(--rs-thumb-r) 0;
-    margin-bottom: 0;
     user-select: none;
     pointer-events: none;
 }
@@ -145,7 +144,6 @@
     align-items: flex-start;
     height: 1.3em;
     margin: var(--rs-label-y) var(--rs-thumb-r) 0;
-    margin-bottom: 0;
     user-select: none;
     pointer-events: none;
 }
@@ -726,19 +724,9 @@
     align-self: start;
 }
 
-@media (width >= 768px) {
-    #logs-pane .metrics-delete-copy {
-        min-height: 0;
-    }
-}
-
 @media (width <= 767.98px) {
     #logs-pane .metrics-delete-inner {
         grid-template-columns: 1fr;
         align-items: stretch;
-    }
-
-    #logs-pane .metrics-delete-copy {
-        min-height: 0;
     }
 }

@@ -400,7 +400,9 @@ def update_peer(
 	if allowed_ips is not UNSET:
 		_require_not_none(allowed_ips, "allowed_ips")
 		updates.append("allowed_ips = ?")
-		params.append(_normalize_cidr_csv(allowed_ips, field="allowed_ips", max_entries=_MAX_ALLOWED_IPS_ENTRIES))
+		# Reassign so the policy check below sees the same normalized value that is stored.
+		allowed_ips = _normalize_cidr_csv(allowed_ips, field="allowed_ips", max_entries=_MAX_ALLOWED_IPS_ENTRIES)
+		params.append(allowed_ips)
 	if allowed_ips_mode is not UNSET:
 		_require_not_none(allowed_ips_mode, "allowed_ips_mode")
 		updates.append("allowed_ips_mode = ?")

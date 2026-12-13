@@ -21,7 +21,7 @@
     /* Mobile line thickness */
 }
 
-/* ── Navbar Actions ─────────────────────────────────────────────────────── */
+/* ── Navbar Actions & Disabled Placeholder ──────────────────────────────── */
 .status-disabled-main {
     max-width: 640px;
 }
@@ -92,7 +92,7 @@
     box-shadow: 0 16px 32px rgb(15 23 42 / 10%);
 }
 
-/* Subtle top highlight for depth (light mode only, minimal visual impact) */
+/* Subtle top highlight for depth, weaker in dark mode */
 .flow-node::before {
     content: "";
     position: absolute;
@@ -322,7 +322,7 @@
         padding: 0.65rem;
     }
 
-    /* Keep grid but switch nodes to inline-flex for horizontal compact view */
+    /* Single column; each node becomes a horizontal flex row */
     .flow-wrapper {
         grid-template-columns: 1fr;
         gap: var(--wb-space-1, 0.5rem);

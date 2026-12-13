@@ -93,13 +93,11 @@
     white-space: nowrap;
 }
 
-.login-ip,
 .geo-ip-main {
     overflow-x: auto;
     max-width: 100%;
 }
 
-.login-ip code,
 .geo-ip-main code {
     white-space: nowrap;
     font-size: 0.8rem;

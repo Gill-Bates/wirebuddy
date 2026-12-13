@@ -103,8 +103,8 @@ check IP forwarding and the generated NAT rules. See
 ### DNS ad-blocking
 
 Open **Settings → DNS**, choose the upstream DNS-over-TLS servers and global
-blocklists, then update the blocklist. In the peer form, keep **Use Ad-blocking
-DNS (WireBuddy)** enabled and select the lists to apply. The **DNS** page shows
+blocklists, then update the blocklist. In the peer form, keep **Use DNS
+ad-blocking (WireBuddy)** enabled and select the lists to apply. The **DNS** page shows
 query and block statistics.
 
 ### Additional users and MFA

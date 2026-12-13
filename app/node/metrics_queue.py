@@ -33,7 +33,9 @@ Delivery Guarantees
   ``dropped_count``/``last_overflow_ts`` in ``metrics_queue_meta`` record
   that a drop happened — see ``_enforce_queue_limit()``.
 - **Idempotency**: Master tracks `last_metric_seq` per node, skips duplicates
-- **Crash-safe**: SQLite WAL mode ensures durability across restarts
+- **Restart-safe**: committed metrics survive a process crash or restart
+  (SQLite WAL). With synchronous=NORMAL the last commits before an OS crash
+  or power loss can be lost; the queue does not promise durability there.
 - **Offline-tolerant**: Queue grows up to MAX_QUEUE_SIZE during disconnection,
   then trades durability for bounded memory/disk usage via oldest-drop
 
@@ -56,9 +58,10 @@ Schema
 
 Performance Notes
 -----------------
-- Queue size enforcement uses exact COUNT(*) on the PRIMARY KEY table
+- Queue size enforcement reads the cached ``pending_count`` in
+  ``metrics_queue_meta`` and falls back to an exact COUNT(*) when it is missing
 - DELETE operations use direct seq comparison (indexed via PRIMARY KEY)
-- WAL mode with synchronous=NORMAL balances durability and speed
+- WAL mode with synchronous=NORMAL: no fsync per commit, see Delivery Guarantees
 - Batch size limited to 500 metrics per heartbeat
 
 Usage Example
@@ -264,7 +267,7 @@ def init_queue(data_dir: Path) -> sqlite3.Connection:
 	try:
 		conn.row_factory = sqlite3.Row
 		conn.execute("PRAGMA journal_mode=WAL")
-		conn.execute("PRAGMA synchronous=NORMAL")  # Faster, still durable with WAL
+		conn.execute("PRAGMA synchronous=NORMAL")  # Survives a process crash; power loss may drop the last commits
 
 		_init_schema(conn)
 		_ensure_schema_version(conn)

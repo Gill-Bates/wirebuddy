@@ -319,8 +319,6 @@ def sample_network_stats(tsdb_dir: Path) -> int:
 		tx_rate = iface.get("tx_rate", 0)
 		total_rate = rx_rate + tx_rate
 
-		# Only store if there's actual traffic (avoid storing mostly zeros)
-		# Store both individual rates and total for flexibility
 		metric_name = f"iface_{name}"
 		tsdb.append_point(
 			tsdb_dir,
@@ -386,7 +384,7 @@ async def get_network_stats_history(
 				peer_key=NETWORK_STATS_KEY,
 				metric=metric_name,
 				since=since,
-				limit=point_limit,  # 30s sampling: 120 points/hour + headroom
+				limit=point_limit,
 			)
 			return [
 				{

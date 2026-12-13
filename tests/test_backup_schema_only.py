@@ -525,3 +525,167 @@ def test_scheduler_config_does_not_read_the_process_zone():
 	source = inspect.getsource(scheduler_config)
 	assert "TZ" not in source.replace("UTC", "")
 	assert "zoneinfo" not in source.lower()
+
+
+# ─── Cancellation ─────────────────────────────────────────────────────────────
+def test_run_blocking_without_timeout_holds_cancellation_until_worker_finishes() -> None:
+	"""A cancelled caller must not return (and release locks) while its worker still runs."""
+	import asyncio
+	import threading
+
+	release = threading.Event()
+	started = threading.Event()
+	finished = threading.Event()
+
+	def worker() -> None:
+		started.set()
+		release.wait(5)
+		finished.set()
+
+	async def scenario() -> tuple[bool, bool]:
+		task = asyncio.create_task(backup._run_blocking(worker, timeout=None, operation="test"))
+		await asyncio.to_thread(started.wait, 5)
+		task.cancel()
+		await asyncio.sleep(0.1)
+		still_pending = not task.done()
+		release.set()
+		with pytest.raises(asyncio.CancelledError):
+			await task
+		return still_pending, finished.is_set()
+
+	still_pending, worker_finished = asyncio.run(scenario())
+	assert still_pending
+	assert worker_finished
+
+
+def test_cancelled_upload_leaves_no_temp_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	"""CancelledError (a BaseException) mid-upload must still remove the temp file."""
+	import asyncio
+	import tempfile
+
+	monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+	class _StallingUpload:
+		filename = "wirebuddy_backup_20260101_000000_" + "0" * backup._BACKUP_HMAC_HEX_LENGTH + ".tar.gz"
+
+		def __init__(self) -> None:
+			self.reads = 0
+			self.stalled = asyncio.Event()
+
+		async def read(self, size: int) -> bytes:
+			self.reads += 1
+			if self.reads == 1:
+				return b"\x1f\x8b" + b"\0" * (size - 2)
+			self.stalled.set()
+			await asyncio.sleep(3600)
+			return b""
+
+	def archives() -> list[Path]:
+		return list(tmp_path.glob("*.tar.gz"))
+
+	async def scenario() -> None:
+		upload = _StallingUpload()
+		task = asyncio.create_task(backup._receive_and_verify_upload(upload, "secret"))
+		await upload.stalled.wait()
+		assert archives()
+		task.cancel()
+		with pytest.raises(asyncio.CancelledError):
+			await task
+
+	asyncio.run(scenario())
+	assert not archives()
+
+
+def _restore_into(tmp_path: Path, src_db: Path) -> Path:
+	schema_sql = backup._export_sqlite_schema(src_db)
+	data_sql = backup._export_sqlite_data(src_db)
+	data_dir = tmp_path / "data"
+	data_dir.mkdir()
+	live_db = data_dir / "wirebuddy.db"
+	extracted = tmp_path / "extracted" / "data"
+	extracted.mkdir(parents=True)
+	backup._apply_restored_backup(data_dir, live_db, extracted, schema_sql, data_sql)
+	return live_db
+
+
+def test_restore_keeps_hooks_auto_and_derives_it_for_backups_without_the_column(tmp_path: Path) -> None:
+	"""A v2 backup keeps hooks_auto; an older backup without it is flagged by the migration on the next start."""
+	from app.db import sqlite_runtime as rt
+	from app.db.sqlite_schema import init_schema
+	from app.utils.wireguard_hooks import build_default_firewall_rules
+
+	up, down = build_default_firewall_rules("10.13.13.0/24", None, "ens3")
+
+	new_db = tmp_path / "new.db"
+	new_conn = sqlite3.connect(str(new_db))
+	new_conn.row_factory = sqlite3.Row
+	try:
+		init_schema(new_conn)
+		new_conn.execute(
+			"INSERT INTO interfaces (name, private_key, public_key, address, post_up, post_down, hooks_auto, created_at, updated_at)"
+			" VALUES ('wg0', 'k', 'p', '10.13.13.1/24', ?, ?, 1, '2026-01-01', '2026-01-01')",
+			(up, down),
+		)
+		new_conn.commit()
+	finally:
+		new_conn.close()
+	(tmp_path / "v2").mkdir()
+	live = _restore_into(tmp_path / "v2", new_db)
+	restored = sqlite3.connect(str(live))
+	try:
+		assert restored.execute("SELECT hooks_auto, post_up FROM interfaces").fetchone() == (1, up)
+	finally:
+		restored.close()
+
+	old_db = tmp_path / "old.db"
+	old_conn = sqlite3.connect(str(old_db))
+	try:
+		old_conn.execute(
+			"CREATE TABLE interfaces (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, private_key TEXT NOT NULL,"
+			" public_key TEXT NOT NULL, address TEXT NOT NULL, address6 TEXT, listen_port INTEGER NOT NULL DEFAULT 51820,"
+			" client_endpoint_port INTEGER, dns TEXT, post_up TEXT, post_down TEXT, is_enabled INTEGER NOT NULL DEFAULT 1,"
+			" show_on_dashboard INTEGER NOT NULL DEFAULT 1, created_at timestamp NOT NULL, updated_at timestamp NOT NULL)"
+		)
+		for name, hook in (("wg0", up), ("wg1", "iptables -A FORWARD -i %i -j ACCEPT")):
+			old_conn.execute(
+				"INSERT INTO interfaces (name, private_key, public_key, address, post_up, post_down, created_at, updated_at)"
+				" VALUES (?, 'k', 'p', '10.13.13.1/24', ?, ?, '2026-01-01', '2026-01-01')",
+				(name, hook, down),
+			)
+		old_conn.commit()
+	finally:
+		old_conn.close()
+	(tmp_path / "v1").mkdir()
+	live = _restore_into(tmp_path / "v1", old_db)
+	rt._ensure_sqlite_adapters()
+	conn = sqlite3.connect(str(live), detect_types=sqlite3.PARSE_DECLTYPES)
+	conn.row_factory = sqlite3.Row
+	try:
+		assert conn.execute("SELECT COUNT(*) FROM interfaces").fetchone()[0] == 2
+		init_schema(conn)
+		flags = {r["name"]: r["hooks_auto"] for r in conn.execute("SELECT name, hooks_auto FROM interfaces")}
+		assert flags == {"wg0": 1, "wg1": 0}
+	finally:
+		conn.close()
+
+
+def test_restore_leaves_the_applied_hook_snapshot_alone(tmp_path: Path) -> None:
+	"""A restore replaces the database only; the snapshot of a still running interface must stay usable."""
+	from app.api.wireguard_utils import applied_snapshot_path, wg_quick_down_target
+	from app.db.sqlite_schema import init_schema
+
+	conf_dir = tmp_path / "wg"
+	snapshot = applied_snapshot_path("wg0", conf_dir)
+	snapshot.parent.mkdir(parents=True)
+	snapshot.write_text("[Interface]\nPostDown = iptables -D FORWARD -i wg0 -j ACCEPT\n")
+	before = snapshot.read_text()
+	src_db = tmp_path / "src.db"
+	src = sqlite3.connect(str(src_db))
+	try:
+		init_schema(src)
+		src.commit()
+	finally:
+		src.close()
+	_restore_into(tmp_path, src_db)
+	assert snapshot.read_text() == before
+	assert wg_quick_down_target("wg0", conf_dir) == str(snapshot)

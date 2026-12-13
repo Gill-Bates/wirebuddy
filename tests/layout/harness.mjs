@@ -336,14 +336,7 @@ export async function collectPageErrors(page, sink, pageId, origin, browserName 
 
 // axe findings accepted on a page: { page, rule, selector (substring of the axe target), reason }.
 // Starts empty; an entry must be as narrow as the observed node and say why it is not fixed.
-export const KNOWN_AXE = [
-    // Pre-existing: the muted text of an empty chart/list placeholder is below the 4.5:1 contrast ratio. Remove the
-    // entries once the app fixes the colour of .chart-empty-state-text.
-    { page: "dashboard", rule: "color-contrast", selector: "#speedtest-chart-empty", reason: "empty-state placeholder text contrast (app CSS, not fixed by this suite)" },
-    { page: "dns", rule: "color-contrast", selector: "#top-queried-unavailable", reason: "empty-state placeholder text contrast (app CSS, not fixed by this suite)" },
-    { page: "dns", rule: "color-contrast", selector: "#top-blocked-unavailable", reason: "empty-state placeholder text contrast (app CSS, not fixed by this suite)" },
-    { page: "dns", rule: "color-contrast", selector: "#log-unavailable", reason: "empty-state placeholder text contrast (app CSS, not fixed by this suite)" },
-];
+export const KNOWN_AXE = [];
 
 // ---------------------------------------------------------------------------------------------
 // Overflow audit

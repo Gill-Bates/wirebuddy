@@ -91,16 +91,3 @@
 .mermaid {
     background-color: transparent;
 }
-
-/* Light/Dark mode logo switching */
-.wb-logo-dark {
-    display: none;
-}
-
-[data-md-color-scheme="slate"] .wb-logo-light {
-    display: none;
-}
-
-[data-md-color-scheme="slate"] .wb-logo-dark {
-    display: inline;
-}

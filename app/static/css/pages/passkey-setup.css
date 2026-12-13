@@ -13,10 +13,6 @@
     color: var(--bs-primary);
 }
 
-.passkey-icon-sm {
-    font-size: 18px;
-}
-
 .passkey-feature-list {
     list-style: none;
     padding-left: 0;

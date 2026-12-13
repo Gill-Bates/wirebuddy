@@ -24,6 +24,7 @@ import json
 import logging
 import os
 import random
+import re
 import signal
 import sqlite3
 import ssl
@@ -100,6 +101,7 @@ except ValueError as _env_err:
 SESSION_PROPAGATION_DELAY = 0.5  # Delay after enrollment to ensure master has committed session secret
 
 _SPEEDTEST_RUN_TIMEOUT_SECONDS = 120
+_SPEEDTEST_RETRY_DELAY_SECONDS = 300
 _SPEEDTEST_LAST_RUN_FILE = "speedtest_last_run"
 DATA_DIR = Path("/app/data")
 STATE_FILE = DATA_DIR / "node_state.json"
@@ -111,6 +113,7 @@ _MAX_PENDING_CONFIG_COMMANDS = 256  # Cap unacked config_changed command ids awa
 _MAX_RECONNECT_DELAY = 60  # Maximum SSE reconnection delay in seconds
 _MAX_DECODED_ENROLLMENT_TOKEN_SIZE = 65_536
 _MAX_SSE_EVENT_SIZE = 64 * 1024
+_SSE_LINE_END_RE = re.compile(rb"[\r\n]")
 _MAX_CONFIG_SIZE = 5 * 1024 * 1024
 
 
@@ -636,13 +639,15 @@ async def _speedtest_scheduler(
 			success = await _run_node_speedtest(client, master_url, api_secret, cert_fingerprint)
 			if success:
 				await asyncio.to_thread(_write_last_speedtest_run, time.time())
+			# Inside the night window the wait above is 0, so a failed run would retry at once.
+			elif await _interruptible_sleep(_SPEEDTEST_RETRY_DELAY_SECONDS, shutdown_event):
+				return
 
 		except asyncio.CancelledError:
 			raise
 		except Exception:
 			_log.exception("NODE_SPEEDTEST scheduler error")
-			# Wait a bit before retrying
-			if await _interruptible_sleep(300, shutdown_event):
+			if await _interruptible_sleep(_SPEEDTEST_RETRY_DELAY_SECONDS, shutdown_event):
 				return
 
 
@@ -1398,19 +1403,28 @@ async def _aiter_bounded_lines(response: httpx.Response, max_line_size: int):
 	httpx's aiter_lines() buffers a full line in memory before yielding it,
 	so a line with no newline could grow unboundedly before any size check
 	runs. This reads raw bytes instead and enforces max_line_size on the
-	in-progress buffer as data arrives.
+	in-progress buffer as data arrives. Lines end with CRLF, LF or CR, as
+	the SSE specification allows.
 	"""
 	buf = bytearray()
+	# A CR may be the first half of a CRLF split across two chunks.
+	skip_lf = False
 	async for chunk in response.aiter_bytes():
 		buf.extend(chunk)
 		while True:
-			newline_idx = buf.find(b"\n")
-			if newline_idx == -1:
+			if skip_lf and buf:
+				if buf[0] == 0x0A:
+					del buf[0]
+				skip_lf = False
+			match = _SSE_LINE_END_RE.search(buf)
+			if match is None:
 				break
-			if newline_idx > max_line_size:
+			end_idx = match.start()
+			if end_idx > max_line_size:
 				raise RuntimeError("SSE line exceeds maximum size")
-			raw_line = bytes(buf[:newline_idx])
-			del buf[: newline_idx + 1]
+			raw_line = bytes(buf[:end_idx])
+			skip_lf = buf[end_idx] == 0x0D
+			del buf[: end_idx + 1]
 			yield raw_line.decode("utf-8", errors="replace")
 		if len(buf) > max_line_size:
 			raise RuntimeError("SSE line exceeds maximum size")

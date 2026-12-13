@@ -34,6 +34,7 @@ from .db_inputs import (
 	load_blocklist_update_inputs_sync,
 	load_peer_identity_map_sync,
 	parse_wg_dump_counters,
+	persist_peer_last_seen_sync,
 	read_blocklist_enabled_sync,
 	read_country_traffic_inputs_sync,
 	read_dns_retention_days_sync,
@@ -160,7 +161,7 @@ async def sample_tsdb_metrics(ctx: main.LifespanContext) -> None:
 			points = 0
 			failures = 0
 			candidates: list[tuple[str, bool]] = []
-			for public_key, (rx, tx, latest_handshake) in peer_counters.items():
+			for public_key, (rx, tx, latest_handshake, _client_ip) in peer_counters.items():
 				if WG_KEY_RE.fullmatch(public_key) is None:
 					_log.warning("TSDB_SAMPLE skipped invalid WireGuard public key: %r", public_key[:16])
 					continue
@@ -186,6 +187,17 @@ async def sample_tsdb_metrics(ctx: main.LifespanContext) -> None:
 		_points, failures, candidates = await asyncio.to_thread(_write_and_detect_changes)
 		if failures:
 			_log.warning("TSDB_SAMPLE completed with %d per-peer write failure(s)", failures)
+
+		observed = [
+			(public_key, latest_handshake, client_ip)
+			for public_key, (_rx, _tx, latest_handshake, client_ip) in peer_counters.items()
+			if latest_handshake > 0 and WG_KEY_RE.fullmatch(public_key) is not None
+		]
+		if observed:
+			try:
+				await asyncio.to_thread(persist_peer_last_seen_sync, ctx.cfg.db_path, observed)
+			except Exception:
+				_log.warning("TSDB_SAMPLE failed to persist peer last-seen", exc_info=True)
 
 		# asyncio runs one coroutine at a time per loop. Because there is no
 		# await between returning from to_thread() and this loop, no other
@@ -398,7 +410,7 @@ async def get_speedtest_initial_delay(db_path: str) -> tuple[float, float | None
 	return delay, hours_since_last, is_overdue
 
 
-async def _get_wg_peer_counters() -> dict[str, tuple[int, int, float]] | None:
+async def _get_wg_peer_counters() -> dict[str, tuple[int, int, int, str | None]] | None:
 	"""Get WireGuard peer counters via generic subprocess helper."""
 	try:
 		wg_binary = _resolve_wg_binary()

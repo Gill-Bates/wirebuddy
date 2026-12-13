@@ -74,7 +74,7 @@ the server interface configuration.
 
 ## DNS and isolation
 
-When **Use Ad-blocking DNS (WireBuddy)** is enabled, generated configurations
+When **Use DNS ad-blocking (WireBuddy)** is enabled, generated configurations
 use the WireGuard interface address as DNS and can apply selected blocklists.
 When disabled, the configured fallback DNS servers are used.
 

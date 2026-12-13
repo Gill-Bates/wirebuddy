@@ -26,10 +26,11 @@ from starlette.requests import Request
 
 from app.api import auth as auth_api
 from app.api import passkeys as passkeys_api
-from app.db.sqlite_auth import create_auth_token
+from app.api import users as users_api
+from app.db.sqlite_auth import create_auth_token, get_user_by_token
 from app.db.sqlite_schema import init_schema
 from app.db.sqlite_users import create_user, set_user_otp_secret, update_user
-from app.models.users import OTPConfirmRequest
+from app.models.users import OTPConfirmRequest, RecoveryDownloadRequest
 from app.tasks import maintenance
 from app.utils.crypto import MAX_PASSWORD_BYTES
 from app.utils.time import utcnow
@@ -106,6 +107,33 @@ def test_self_otp_confirm_keeps_sessions_when_the_code_is_wrong(conn, monkeypatc
 	# A failed activation must not log the user out either.
 	assert _token_count(conn) == 1
 	assert conn.execute("SELECT otp_enabled FROM users WHERE id = ?", (user_id,)).fetchone()[0] == 0
+
+
+def _confirm_via_auth(conn, user, code, response):
+	return auth_api.confirm_my_otp_setup(_request("/api/auth/me/otp/confirm"), response, OTPConfirmRequest(code=code), conn, user)
+
+
+def _confirm_via_users(conn, user, code, response):
+	return users_api.confirm_user_otp_setup(_request("/api/users/1/otp/confirm"), response, user["id"], OTPConfirmRequest(code=code), conn, user)
+
+
+@pytest.mark.parametrize("confirm", [_confirm_via_auth, _confirm_via_users])
+def test_both_otp_confirm_endpoints_leave_a_session_that_can_download_recovery_codes(conn, monkeypatch, confirm):
+	user_id = create_user(conn, "erin", "Correct-Horse-Battery-9")
+	secret = pyotp.random_base32()
+	assert set_user_otp_secret(conn, user_id, secret)
+	_issue_token(conn, user_id, "old-" + "x" * 32)
+	user = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+	monkeypatch.setattr(auth_api, "_get_client_ip", lambda request: "198.51.100.7")
+	monkeypatch.setattr(auth_api, "_is_https", lambda request: False)
+	response = Response()
+	result = confirm(conn, user, pyotp.TOTP(secret).now(), response)
+	token = response.headers["set-cookie"].split("auth_token=", 1)[1].split(";", 1)[0]
+	assert get_user_by_token(conn, "old-" + "x" * 32) is None
+	session_user = get_user_by_token(conn, token)
+	assert session_user is not None
+	download = auth_api.download_my_recovery_codes_zip(RecoveryDownloadRequest(token=result["data"]["recovery_download_token"]), session_user)
+	assert download.status_code == 200
 
 
 # ---------------------------------------------------------------------------

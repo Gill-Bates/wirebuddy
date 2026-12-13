@@ -1,4 +1,4 @@
-<!-- Generated: 2026-09-21 | Updated: 2026-11-22 -->
+<!-- Generated: 2026-09-21 | Updated: 2026-12-13 -->
 
 # WireBuddy
 
@@ -8,8 +8,11 @@ WireBuddy is a self-hosted WireGuard management platform ("Use WireGuard with ea
 ## Key Files
 | File | Description |
 |------|-------------|
-| `pyproject.toml` | Single source of truth for the release version and Python dependencies (runtime + `dev`/`docs` extras); also read by the Docker build. It pins six private `gillbates-*` packages (`country-flags`, `geoip`, `logging`, `public-ip`, `shutdown-handler`, `speedtest`) by git tag from `Gill-Bates/python-libraries`; installing needs git plus a token (`RELEASE_TOKEN` in CI, BuildKit secret `python_libraries_token` in `docker build`; local dev: `pip install -e /opt/python-libraries/packages/<dir>`) |
+| `pyproject.toml` | Single source of truth for the release version and the declared Python dependencies (runtime + `dev`/`docs` dependency groups); `uv.lock` pins the resolved set, which CI and the Docker build install with `uv sync --locked`. It pins six private `gillbates-*` packages (`country-flags`, `geoip`, `logging`, `public-ip`, `shutdown-handler`, `speedtest`) by git tag from `Gill-Bates/python-libraries`; installing needs git plus a token (`RELEASE_TOKEN` in CI, BuildKit secret `python_libraries_token` in `docker build`; local dev: `uv sync` with git credentials such as `gh auth setup-git`) |
+| `uv.lock` | uv lock file of the Python dependencies (runtime, `dev`, `docs`); regenerate with `uv lock` (needs git access to the private `gillbates-*` repository), CI fails on a stale lock (`uv sync --locked`). Never edit by hand |
 | `package.json`, `package-lock.json` | Repository-local Playwright install for the browser regression suite `tests/layout/` (exact pins, `npm ci`) and the scripts `test:layout` and `test:js`; nothing here is shipped, `node_modules/` is git-ignored |
+| `.gitattributes` | Forces LF line endings for `*.sh`, `*.py`, `*.yml`, `*.yaml`, `*.js`, `*.css` and `*.html` |
+| `.prettierignore` | Paths a formatter must not touch: Jinja2 templates (`app/templates/`), pre-minified `app/static/vendor/` and the generated `site/` |
 | `.env-example` | Template for the git-ignored `.env` that Docker Compose reads (`cp .env-example .env`) |
 | `zensical.toml` | Zensical config of the documentation site built from `docs/` (see `docs/AGENTS.md`) |
 | `.dockerignore` | Keeps local state, caches and `.git/` out of the image build context; the Dockerfile's `COPY app ./app` relies on it |
@@ -27,8 +30,8 @@ WireBuddy is a self-hosted WireGuard management platform ("Use WireGuard with ea
 | `docker/` | Dockerfile, entrypoint and compose files (see `docker/AGENTS.md`) |
 | `docs/` | User/developer documentation site sources (see `docs/AGENTS.md`) |
 | `tests/` | pytest suite for the backend, the `tests/layout/` Playwright regression suite (runs in CI) and the `tests/e2e/` browser drivers (see `tests/AGENTS.md`) |
-| `tools/` | Developer tooling: the Playwright-based UI linter, a standalone Stylelint setup for the CSS, plus two helpers, `pyproject-deps.py` (CI) and `ci-seed-admin.py` (local audit seeding) (see `tools/AGENTS.md`) |
-| `.github/` | CI workflows (PR gate, release, weekly image rescan, docs), their tested helper scripts, Renovate/actionlint/zizmor config and README images (see `.github/AGENTS.md`) |
+| `tools/` | Developer tooling: the Playwright-based UI linter, a standalone Stylelint setup for the CSS, plus the helper `ci-seed-admin.py` (local audit seeding) (see `tools/AGENTS.md`) |
+| `.github/` | CI workflows (PR gate, release, weekly image rescan, docs), their tested helper scripts, actionlint/zizmor config and README images (see `.github/AGENTS.md`) |
 
 ## For AI Agents
 
@@ -40,7 +43,7 @@ WireBuddy is a self-hosted WireGuard management platform ("Use WireGuard with ea
 - WireBuddy is run in Docker; for a local start inside the venv use `python -m app.server` (see `setup.conf`), which requires an exported `WIREBUDDY_SECRET_KEY` (a `.env` file is not loaded).
 
 ### Testing Requirements
-- Backend: `pytest` from the repo root (tests in `tests/`). Gated on every PR by `.github/workflows/ci.yml`.
+- Setup: `uv sync` creates `.venv` with the `dev` group; run tools through `uv run` or the activated venv. Backend: `pytest` from the repo root (tests in `tests/`). Gated on every PR by `.github/workflows/ci.yml`.
 - Lint: `ruff check .`; format: `ruff format .`, checked by `ruff format --check .` in CI. The **full** configured rule set gates every PR and the tree is at zero findings. Deliberate exemptions live in `pyproject.toml` with the reasoning beside each one; narrower cases carry a per-line `# noqa` naming the reason. Fix rather than exempt, and if a rule genuinely does not apply, annotate the line instead of widening the ignore list.
 - Browser formatting (`app/static/js/core/format.js`, locale and time zone): `npm run test:js` (`node --test "tests/js/*.test.mjs"`, Node built-ins only, no `npm ci`); gated on every push and PR by the `manifest` job of `ci.yml`.
 - Container: the PR checks of `docker/` are listed in `docker/AGENTS.md`; they gate in `ci.yml` because `docker-build.yml` builds the image only from a version tag.

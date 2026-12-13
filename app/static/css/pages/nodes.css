@@ -58,8 +58,7 @@
     white-space: normal;
 }
 
-.node-fqdn-meta .node-meta-city,
-.node-fqdn-meta .node-meta-provider {
+.node-fqdn-meta .node-meta-city {
     display: inline;
 }
 
@@ -274,7 +273,6 @@
         grid-area: name;
         align-self: center;
         font-weight: 600;
-        min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;

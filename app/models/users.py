@@ -50,11 +50,10 @@ _PASSWORD_MIN_LENGTH = 8
 
 
 def _normalize_username(v: str) -> str:
-	"""Shared username normalization for all username fields."""
+	"""Strip, lowercase and reject unprintable or too-short usernames."""
 	normalized = v.strip().lower()
 	if not normalized or not normalized.isprintable():
 		raise ValueError("Invalid username")
-	# Enforce minimum length after normalization
 	if len(normalized) < 3:
 		raise ValueError("Username must be at least 3 characters after normalization")
 	return normalized
@@ -90,7 +89,6 @@ def _validate_opaque_token(v: str) -> str:
 
 def _validate_password_strength(v: str) -> str:
 	"""Validate basic password strength and encoding-safe length."""
-	# Enforce minimum length for adequate entropy
 	if len(v) < _PASSWORD_MIN_LENGTH:
 		raise ValueError(f"Password must be at least {_PASSWORD_MIN_LENGTH} characters")
 
@@ -145,10 +143,9 @@ class MFAVerifyRequest(BaseModel):
 	def normalize_code(cls, v: str) -> str:
 		"""Normalize and validate TOTP/recovery code."""
 		normalized = v.strip().replace(" ", "").replace("-", "")
-		# TOTP codes are 6-8 digits, recovery codes may be alphanumeric
 		if not normalized:
 			raise ValueError("Code cannot be empty")
-		# Validate format: either pure digits (TOTP) or alphanumeric (recovery)
+		# TOTP codes are 6-8 digits, recovery codes may be alphanumeric
 		if not normalized.isalnum():
 			raise ValueError("Code must contain only letters and numbers")
 		return normalized
@@ -177,15 +174,6 @@ class OTPDisableRequest(BaseModel):
 
 	current_password: str | None = Field(None, min_length=1, max_length=256)
 	code: str | None = Field(None, min_length=1, max_length=64)
-
-	@field_validator("current_password")
-	@classmethod
-	def validate_current_password(cls, v: str | None) -> str | None:
-		if v is None:
-			return v
-		if not v:
-			raise ValueError("Current password cannot be empty")
-		return v
 
 	@field_validator("code")
 	@classmethod

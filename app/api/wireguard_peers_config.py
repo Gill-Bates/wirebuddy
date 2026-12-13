@@ -51,6 +51,7 @@ DUMP_PEER_MIN_FIELDS = 7  # columns 0..6 are required; keepalive (7) is optional
 
 # Security limits
 _MAX_FILENAME_LENGTH = 64
+_KEY_MISMATCH_DETAIL = "Cannot decrypt peer configuration. WIREBUDDY_SECRET_KEY does not match the database encryption key."
 _SECRET_RESPONSE_HEADERS = {
 	"Cache-Control": "no-store",
 	"Pragma": "no-cache",
@@ -152,7 +153,7 @@ async def _build_peer_config(
 		_log.error("KEY_MISMATCH: Cannot decrypt peer private key for peer_id=%d: %s", peer_id, e)
 		raise HTTPException(
 			status_code=503,
-			detail="Cannot decrypt peer configuration. WIREBUDDY_SECRET_KEY does not match the database encryption key.",
+			detail=_KEY_MISMATCH_DETAIL,
 		)
 	preshared_key_plain = None
 	if peer["preshared_key"]:
@@ -162,7 +163,7 @@ async def _build_peer_config(
 			_log.error("KEY_MISMATCH: Cannot decrypt peer PSK for peer_id=%d: %s", peer_id, e)
 			raise HTTPException(
 				status_code=503,
-				detail="Cannot decrypt peer configuration. WIREBUDDY_SECRET_KEY does not match the database encryption key.",
+				detail=_KEY_MISMATCH_DETAIL,
 			)
 
 	# Get server public key and endpoint — differs for node-assigned peers
@@ -252,7 +253,6 @@ async def get_peer_stats(
 	_: sqlite3.Row = Depends(require_admin),
 ):
 	"""Get live statistics for a peer from WireGuard (admin only)."""
-	# Use threadpool for blocking DB call
 	peer = await asyncio.to_thread(get_peer_by_id, conn, peer_id)
 	if not peer:
 		raise HTTPException(status_code=404, detail="Peer not found")
@@ -320,7 +320,7 @@ async def get_peer_qrcode(
 	try:
 		from ..utils.qrimage import QR_SECRET_RESPONSE_HEADERS, generate_qr_png
 
-		# Serialize inside try – avoid decrypting for nothing when deps are missing
+		# Import first so missing deps fail before the config is rendered to text
 		config_text = config.to_wg_config()
 		peer_name = peer["name"] or "Peer"
 

@@ -25,15 +25,15 @@ from pathlib import Path
 try:
 	import httpx
 except ImportError:
-	httpx = None  # type: ignore
+	httpx = None  # type: ignore[assignment]  # optional import, callers check for None
 
 try:
 	import idna
 
 	_IDNAError: type[Exception] = idna.IDNAError
 except ImportError:
-	idna = None  # type: ignore
-	_IDNAError = UnicodeError  # type: ignore[misc,assignment]
+	idna = None  # type: ignore[assignment]  # optional import, callers check for None
+	_IDNAError = UnicodeError  # type: ignore[misc,assignment]  # fallback for the missing idna package
 
 from ..utils.network import is_unsafe_outbound_address
 from . import unbound_config

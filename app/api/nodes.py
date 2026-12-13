@@ -247,11 +247,7 @@ async def _send_node_command(
 ) -> dict[str, Any]:
 	"""Send a node command over SSE, after checking the node is online.
 
-	``notify_func`` is what decides which command is sent, so there is no
-	separate command argument: the former ``command=`` parameter named the
-	``nodes.pending_command`` column, which is a legacy compatibility column
-	nothing writes any more (see app/db/sqlite_schema.py) - it was passed in and
-	dropped on the floor.
+	``notify_func`` decides which command is sent.
 	"""
 	node = get_node(conn, node_id)
 	if not node:
@@ -289,16 +285,15 @@ def _get_master_url(conn: sqlite3.Connection) -> str:
 
 	# Prefer external port (reverse proxy), fall back to internal GUI port
 	external_port = str(get_setting(conn, "gui_external_port", "") or "").strip()
-	if external_port and external_port.isdigit() and 1 <= int(external_port) <= 65535:
+	if external_port and external_port.isdigit() and _PORT_MIN <= int(external_port) <= _PORT_MAX:
 		port = int(external_port)
 	else:
 		port_raw = str(get_setting(conn, "gui_port", "8000") or "8000").strip()
-		if not port_raw.isdigit() or not (1 <= int(port_raw) <= 65535):
+		if not port_raw.isdigit() or not (_PORT_MIN <= int(port_raw) <= _PORT_MAX):
 			_log.error("Invalid gui_port setting for node enrollment URL: %r", port_raw)
 			raise HTTPException(status_code=500, detail="Server GUI port setting is invalid")
 		port = int(port_raw)
 
-	# Omit port for HTTPS default
 	try:
 		normalized_host = _format_host_for_url(host)
 	except ValueError as exc:
@@ -309,6 +304,7 @@ def _get_master_url(conn: sqlite3.Connection) -> str:
 			detail="Server FQDN/IP in settings is invalid. Please update it in Settings.",
 		)
 
+	# Omit the port for the HTTPS default
 	if port == 443:
 		return f"https://{normalized_host}"
 	return f"https://{normalized_host}:{port}"
@@ -391,15 +387,11 @@ def _node_to_dict(
 	resolved_geo_ip = resolve_node_geo_ip(row["fqdn"])
 	geo_fields = extract_geo_fields(lookup_ip_cached(resolved_geo_ip) if resolved_geo_ip else None)
 
-	# Extract version from metadata
 	node_version = None
 	metadata = _parse_node_metadata(row["metadata"], node_id=row["id"])
 	if isinstance(metadata, dict):
 		node_version = metadata.get("version")
 
-	# Convert last_seen datetime to formatted label
-	# Bug fix: naive datetimes (no tz suffix) are assumed to be UTC to avoid
-	# local-time misinterpretation on servers not running UTC.
 	last_seen_epoch = parse_last_seen_epoch(row["last_seen"])
 	last_seen_label = format_last_seen_label(last_seen_epoch)
 
@@ -581,16 +573,14 @@ def update_node_endpoint(
 	user: sqlite3.Row = Depends(require_admin),
 ) -> dict[str, Any]:
 	"""Update a node's name, FQDN, port, or dashboard visibility."""
-	# exclude_unset distinguishes "not sent" from "sent as null"
-	updates = body.model_dump(exclude_unset=True)
+	# An explicit null means "unchanged"; update_node raises when it gets no field at all.
+	updates = {key: value for key, value in body.model_dump(exclude_unset=True).items() if value is not None}
 	if not updates:
 		raise HTTPException(status_code=422, detail="No fields to update")
 
-	# Validate unique name if changing
 	if body.name is not None:
 		_assert_node_name_unique(conn, body.name, exclude_id=node_id)
 
-	# Validate unique FQDN if changing
 	if body.fqdn is not None:
 		_assert_node_fqdn_unique(conn, body.fqdn, exclude_id=node_id)
 
@@ -672,7 +662,7 @@ async def delete_node_endpoint(
 	# The removal signal above is irreversible for the node (it wipes its local
 	# enrollment state). If the final DB delete now fails, flag the row as
 	# 'error' so it stops showing as online and the operator can retry the
-	# delete, instead of leaving a half-removed cluster member behind (P3.1).
+	# delete, instead of leaving a half-removed cluster member behind.
 	try:
 		unassigned_peer_count = delete_node(conn, node_id)
 	except Exception:
@@ -812,11 +802,12 @@ async def stream_node_speedtest_progress(
 			detail=f"Node is '{node['status']}', cannot stream speedtest progress",
 		)
 
+	bus = getattr(request.app.state, "node_event_bus", None)
+	if bus is None:
+		raise HTTPException(status_code=503, detail="Node event runtime unavailable")
+
 	async def event_generator():
 		"""Generate SSE events for node speedtest progress."""
-		bus = getattr(request.app.state, "node_event_bus", None)
-		if bus is None:
-			raise HTTPException(status_code=503, detail="Node event runtime unavailable")
 		subscription = await bus.subscribe_speedtest(node_id)
 
 		try:

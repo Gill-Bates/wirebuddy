@@ -810,21 +810,17 @@ def get_otp_setup_info(user: sqlite3.Row = Depends(get_current_user)):
 	)
 
 
-@router.post("/me/otp/confirm", dependencies=[Depends(rate_limit(RATE_LIMIT_AUTH))])
-def confirm_my_otp_setup(
+def complete_otp_confirmation(
+	conn: sqlite3.Connection,
 	request: Request,
 	response: Response,
-	payload: OTPConfirmRequest,
-	conn: sqlite3.Connection = Depends(get_conn),
-	user: sqlite3.Row = Depends(get_current_user),
-):
-	"""Confirm OTP setup for the current user."""
-	plaintext_secret = _require_otp_setup_pending(user)
+	user: sqlite3.Row,
+) -> str:
+	"""Enable OTP for *user* (the authenticated caller) and return a recovery download token.
 
-	otp_step = verify_otp_step(plaintext_secret, payload.code)
-	if otp_step is None or not consume_otp_step(conn, user["id"], otp_step):
-		raise HTTPException(status_code=401, detail="Invalid OTP code")
-
+	Shared by both self-service confirm endpoints. Raises 409 when a parallel
+	confirm already enabled OTP.
+	"""
 	recovery_codes = generate_recovery_codes()
 	serialized_codes = serialize_recovery_codes(recovery_codes)
 	client_ip = _get_client_ip(request)
@@ -840,7 +836,25 @@ def confirm_my_otp_setup(
 		_issue_session(conn, request, response, int(user["id"]), client_ip)
 
 	_log.info("USER_OTP_SELF_CONFIRMED user_id=%d username=%s sessions_revoked=1", user["id"], user["username"])
-	recovery_download_token = store_recovery_download(user["id"], user["username"], recovery_codes)
+	return store_recovery_download(user["id"], user["username"], recovery_codes)
+
+
+@router.post("/me/otp/confirm", dependencies=[Depends(rate_limit(RATE_LIMIT_AUTH))])
+def confirm_my_otp_setup(
+	request: Request,
+	response: Response,
+	payload: OTPConfirmRequest,
+	conn: sqlite3.Connection = Depends(get_conn),
+	user: sqlite3.Row = Depends(get_current_user),
+):
+	"""Confirm OTP setup for the current user."""
+	plaintext_secret = _require_otp_setup_pending(user)
+
+	otp_step = verify_otp_step(plaintext_secret, payload.code)
+	if otp_step is None or not consume_otp_step(conn, user["id"], otp_step):
+		raise HTTPException(status_code=401, detail="Invalid OTP code")
+
+	recovery_download_token = complete_otp_confirmation(conn, request, response, user)
 	# SECURITY: Do not return plaintext recovery codes in JSON - they should only
 	# be accessed via the secure ZIP download endpoint to prevent logging/caching
 	return ok_response(

@@ -92,12 +92,6 @@ Passkeys are optional; password login stays available. See
 - Delete individual passkeys.
 - Admin reset of all passkeys for a user.
 
-### Not Currently Available
-
-- Passkey rename endpoint.
-- Global passkey policy UI (attestation/user-verification toggles in settings).
-- "Enforce passkeys" switch in the web settings UI.
-
 ## Configuration
 
 Passkey RP behavior is controlled by environment variables:

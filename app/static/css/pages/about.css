@@ -43,13 +43,6 @@
         min-height: 14rem;
     }
 
-    .about-deps-col .card-body {
-        flex: 1 1 0;
-        min-height: 0;
-        display: flex;
-        flex-direction: column;
-    }
-
     .about-deps-col .dependencies-scroll {
         flex: 1 1 0;
         min-height: 0;
@@ -209,7 +202,6 @@
 
 [data-bs-theme="dark"] .dependencies-table thead th {
     background-color: var(--bs-body-bg);
-    color: var(--bs-body-color);
 }
 
 .dependencies-table td {

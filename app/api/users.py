@@ -24,7 +24,6 @@ from ..db.sqlite_runtime import transaction
 from ..db.sqlite_users import (
 	LastAdminError,
 	UpdateResult,
-	confirm_user_otp,
 	consume_otp_step,
 	decrypt_otp_secret,
 	disable_user_otp,
@@ -57,12 +56,10 @@ from ..utils.deps import get_conn
 from ..utils.otp import (
 	build_provisioning_uri,
 	generate_otp_secret,
-	generate_recovery_codes,
-	serialize_recovery_codes,
 	verify_otp_step,
 )
 from ..utils.rate_limit import RATE_LIMIT_AUTH, rate_limit
-from .auth import get_current_user, require_admin, store_recovery_download
+from .auth import complete_otp_confirmation, get_current_user, require_admin
 from .response import ok_response
 
 logger = logging.getLogger(__name__)
@@ -468,6 +465,8 @@ def enable_user_otp(
 
 @router.post("/{user_id}/otp/confirm", dependencies=[Depends(rate_limit(RATE_LIMIT_AUTH))])
 def confirm_user_otp_setup(
+	request: Request,
+	response: Response,
 	user_id: int,
 	payload: OTPConfirmRequest,
 	conn: sqlite3.Connection = Depends(get_conn),
@@ -492,14 +491,9 @@ def confirm_user_otp_setup(
 	if otp_step is None or not consume_otp_step(conn, user_id, otp_step):
 		raise HTTPException(status_code=401, detail="Invalid OTP code")
 
-	recovery_codes = generate_recovery_codes()
-	serialized_codes = serialize_recovery_codes(recovery_codes)
-	if not confirm_user_otp(conn, user_id, serialized_codes):
-		raise HTTPException(status_code=500, detail="Unable to enable OTP")
-
-	delete_user_tokens(conn, user_id)
-	logger.info("USER_OTP_ENABLED user_id=%d by_user=%d", user_id, current_user["id"])
-	recovery_download_token = store_recovery_download(user_id, user["username"], recovery_codes)
+	# Self only (checked above): same revoke-and-reissue as /auth/me/otp/confirm,
+	# so the caller keeps a session for the recovery-code download.
+	recovery_download_token = complete_otp_confirmation(conn, request, response, current_user)
 	return ok_response(
 		data={
 			"otp_enabled": True,

@@ -5,9 +5,11 @@
 #
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import release_tags
 from release_tags import ReleaseTagsError
@@ -26,6 +28,40 @@ def page(names, next_url=None):
 
 
 class VersionRuleTest(unittest.TestCase):
+	def test_override_guard_refuses_existing_image_tags(self):
+		release_tags.require_version_available("1.8.0", ["1.7.0", "latest"])
+		with self.assertRaisesRegex(release_tags.ReleaseTagsError, "enable override"):
+			release_tags.require_version_available("1.8.0", ["1.8.0", "latest"])
+
+	def test_full_override_must_not_remove_a_newer_latest(self):
+		with self.assertRaisesRegex(release_tags.ReleaseTagsError, "latest must remain greatest"):
+			release_tags.require_override_safe("1.8.0", ["1.8.0", "1.9.0", "latest"], "image")
+
+		def matching_latest(reference):
+			return ("sha256:" + "a" * 64, {}) if reference.endswith((":latest", ":1.8.0")) else ("sha256:" + "b" * 64, {})
+
+		release_tags.require_override_safe("1.8.0", ["1.8.0", "latest"], "image", matching_latest)
+
+		def mismatching_latest(reference):
+			return "sha256:" + ("b" if reference.endswith(":latest") else "a") * 64, {}
+
+		with self.assertRaisesRegex(release_tags.ReleaseTagsError, "latest does not match"):
+			release_tags.require_override_safe("1.8.0", ["1.8.0", "latest"], "image", mismatching_latest)
+		release_tags.require_override_safe("1.9.0-rc.1", ["1.8.0", "latest"], "image", lambda _ref: self.fail("prerelease overrides preserve latest"))
+		release_tags.require_override_safe("1.8.0", ["1.8.0", "2.0.0-rc.1", "latest"], "image", matching_latest)
+
+	def test_override_resumes_a_promotion_that_stopped_before_latest(self):
+		def digests(mapping):
+			return lambda reference: (mapping[reference.rsplit(":", 1)[1]], {})
+
+		interrupted = digests({"latest": AMD, "1.7.0": AMD, "1.8.0": ARM})
+		release_tags.require_override_safe("1.8.0", ["1.7.0", "1.8.0", "latest"], "image", interrupted)
+		# Only the version being overridden may be ahead of latest, and latest must be the stable release before it.
+		with self.assertRaisesRegex(ReleaseTagsError, "latest does not match"):
+			release_tags.require_override_safe("1.8.0", ["1.7.0", "1.8.0", "latest"], "image", digests({"latest": OTHER, "1.7.0": AMD, "1.8.0": ARM}))
+		with self.assertRaisesRegex(ReleaseTagsError, "latest does not match"):
+			release_tags.require_override_safe("1.8.0", ["1.8.0", "latest"], "image", digests({"latest": AMD, "1.8.0": ARM}))
+
 	def test_fragments_candidates_and_latest_are_not_releases(self):
 		for tag in ("1.8.0-amd64", "1.8.0-rc.1-arm64", "latest", CANDIDATE, "sha-abc"):
 			self.assertIsNone(release_tags.version_key(tag), tag)
@@ -44,7 +80,7 @@ class VersionRuleTest(unittest.TestCase):
 		self.assertEqual(release_tags.newer_release_tags("1.8.0-rc.1", tags), [])
 
 	def test_release_version_must_be_strict(self):
-		for bad in ("1.8", "v1.8.0", "1.8.0-", ""):
+		for bad in ("1.8", "v1.8.0", "1.8.0-", "1.8.0-amd64", "1.8.0-build.3", ""):
 			with self.assertRaises(ReleaseTagsError, msg=bad):
 				release_tags.release_version_key(bad)
 
@@ -152,6 +188,56 @@ class DigestAndManifestTest(unittest.TestCase):
 			release_tags.resolve_platforms("ref", "linux/amd64 linux/arm64", inspect=lambda _ref: (INDEX, {"linux/amd64": AMD}))
 
 
+class RescanResolveTest(unittest.TestCase):
+	"""The rescan always scans `latest`; a release mismatch is reported, never a reason to skip the scan."""
+
+	def run_resolve(self, served):
+		def docker(arguments, **_kwargs):
+			index, children = served[arguments[3]]
+			manifests = [{"digest": digest, "platform": {"os": "linux", "architecture": name.split("/")[1]}} for name, digest in children.items()]
+			return json.dumps({"digest": index, "manifests": manifests})
+
+		with tempfile.TemporaryDirectory() as tmp:
+			output = Path(tmp) / "output"
+			env = {"VERSION": "1.8.0", "IMAGE_NAME": IMAGE, "EXPECTED_PLATFORMS": "linux/amd64 linux/arm64", "GITHUB_OUTPUT": str(output)}
+			with patch.dict(os.environ, env), patch.object(release_tags, "docker_command", side_effect=docker):
+				self.assertEqual(release_tags.run_resolve(), 0)
+			return dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+
+	def test_matching_release_scans_latest_without_mismatch(self):
+		outputs = self.run_resolve({f"{IMAGE}:latest": (INDEX, EXPECTED), f"{IMAGE}:1.8.0": (INDEX, EXPECTED)})
+		self.assertEqual(outputs["index_digest"], INDEX)
+		self.assertEqual(json.loads(outputs["matrix"])["include"], [{"arch": "amd64", "digest": AMD}, {"arch": "arm64", "digest": ARM}])
+		self.assertEqual(outputs["mismatch"], "")
+
+	def test_mismatching_release_still_scans_latest_and_reports_both_digests(self):
+		latest_children = {"linux/amd64": OTHER, "linux/arm64": ARM}
+		outputs = self.run_resolve({f"{IMAGE}:latest": (OTHER, latest_children), f"{IMAGE}:1.8.0": (INDEX, EXPECTED)})
+		self.assertEqual(outputs["index_digest"], OTHER)
+		self.assertEqual(json.loads(outputs["matrix"])["include"][0], {"arch": "amd64", "digest": OTHER})
+		for part in (f"{IMAGE}:latest", OTHER, "1.8.0", INDEX):
+			self.assertIn(part, outputs["mismatch"])
+
+	def test_uninspectable_release_tag_is_a_mismatch_not_an_abort(self):
+		def inspect(_ref):
+			raise ReleaseTagsError("Docker command failed with exit code 1")
+
+		self.assertIn("could not be inspected", release_tags.latest_mismatch(IMAGE, "1.8.0", INDEX, inspect=inspect))
+
+	def test_latest_fallback_has_nothing_to_compare(self):
+		self.assertEqual(release_tags.latest_mismatch(IMAGE, "latest", INDEX, inspect=self.fail), "")
+
+	def test_latest_with_wrong_platform_set_still_fails_the_resolve(self):
+		with self.assertRaises(ReleaseTagsError):
+			self.run_resolve({f"{IMAGE}:latest": (INDEX, {"linux/amd64": AMD}), f"{IMAGE}:1.8.0": (INDEX, EXPECTED)})
+
+	def test_require_consistent_fails_only_on_a_mismatch(self):
+		with patch.dict(os.environ, {"RELEASE_MISMATCH": ""}):
+			self.assertEqual(release_tags.run_require_consistent(), 0)
+		with patch.dict(os.environ, {"RELEASE_MISMATCH": f"{IMAGE}:latest serves {OTHER}"}), self.assertRaisesRegex(ReleaseTagsError, OTHER):
+			release_tags.run_require_consistent()
+
+
 class ListingTest(unittest.TestCase):
 	base = "https://hub.docker.com/v2/namespaces/owner/repositories/wirebuddy/tags"
 
@@ -252,6 +338,38 @@ class PromoteTest(unittest.TestCase):
 		self.assertEqual(self.promote("1.9.0-rc.1", ["1.8.0", "latest"], candidate), (True, False))
 		self.assertNotIn("latest", self.tags)
 
+	def test_stable_release_moves_latest_when_only_a_newer_prerelease_exists(self):
+		version = "1.9.0"
+		candidate = release_tags.candidate_tag(version, "42", "1")
+		self.tags[candidate] = INDEX
+		result = release_tags.promote_release(
+			IMAGE, version, candidate, INDEX, EXPECTED, list_tags=self.listing(["1.8.0", "2.0.0-rc.1", "latest"]), inspect=self.inspect, retag=self.retag
+		)
+		self.assertEqual(result, (False, True))
+		self.assertEqual(self.tags["latest"], INDEX)
+
+	def test_interrupted_latest_write_resumes_on_override(self):
+		self.tags["1.7.0"] = AMD
+		self.tags["latest"] = AMD
+		should_fail = True
+
+		def fail_first_latest_write(_image, tag, digest):
+			nonlocal should_fail
+			if tag == "latest" and should_fail:
+				should_fail = False
+				raise ReleaseTagsError("latest write interrupted")
+			self.retag(_image, tag, digest)
+
+		with self.assertRaisesRegex(ReleaseTagsError, "latest write interrupted"):
+			release_tags.promote_release(
+				IMAGE, "1.8.0", CANDIDATE, INDEX, EXPECTED, list_tags=lambda: list(self.tags), inspect=self.inspect, retag=fail_first_latest_write
+			)
+		self.assertEqual(self.tags["1.8.0"], INDEX)
+		self.assertEqual(self.tags["latest"], AMD)
+		release_tags.require_override_safe("1.8.0", list(self.tags), IMAGE, inspect=self.inspect)
+		release_tags.promote_release(IMAGE, "1.8.0", CANDIDATE, INDEX, EXPECTED, list_tags=lambda: list(self.tags), inspect=self.inspect, retag=self.retag)
+		self.assertEqual(self.tags["latest"], INDEX)
+
 	def test_candidate_change_between_reads_aborts_before_any_write(self):
 		def list_tags():
 			self.tags[CANDIDATE] = OTHER
@@ -307,11 +425,41 @@ class CleanupAndPruneTest(unittest.TestCase):
 		self.assertEqual(sorted(deleted), ["1.7.0", "candidate-1.7.0-1-1"])
 		self.assertEqual(state, {"1.8.0", "latest"})
 
+	def test_override_prune_removes_all_tags_except_version_and_latest(self):
+		state, list_tags, delete, present = self.make_registry(["1.7.0", "1.8.0", "1.8.0-build.3", "latest"])
+		deleted = release_tags.prune_tags("1.8.0", list_tags=list_tags, delete=delete, present=present, sleep=lambda _: None, clear_all=True)
+		self.assertEqual(set(deleted), {"1.7.0", "1.8.0-build.3"})
+		self.assertEqual(state, {"1.8.0", "latest"})
+
+	def test_override_prune_removes_newer_prereleases_but_guards_higher_stable(self):
+		state, list_tags, delete, present = self.make_registry(["1.8.0", "2.0.0-rc.1", "latest"])
+		release_tags.prune_tags("1.8.0", list_tags=list_tags, delete=delete, present=present, sleep=lambda _: None, clear_all=True)
+		self.assertEqual(state, {"1.8.0", "latest"})
+		state, list_tags, delete, present = self.make_registry(["1.8.0", "1.9.0", "latest"])
+		with self.assertRaisesRegex(ReleaseTagsError, "newer stable releases"):
+			release_tags.prune_tags("1.8.0", list_tags=list_tags, delete=delete, present=present, sleep=lambda _: None, clear_all=True)
+		self.assertEqual(state, {"1.8.0", "1.9.0", "latest"})
+
+	def test_prerelease_override_preserves_highest_stable_alias(self):
+		state, list_tags, delete, present = self.make_registry(["1.8.0", "1.9.0-rc.1", "latest"])
+		release_tags.prune_tags("1.9.0-rc.1", list_tags=list_tags, delete=delete, present=present, sleep=lambda _: None, clear_all=True)
+		self.assertEqual(state, {"1.8.0", "1.9.0-rc.1", "latest"})
+
+	def test_prerelease_prune_keeps_the_stable_tag_latest_serves(self):
+		for clear_all in (False, True):
+			state, list_tags, delete, present = self.make_registry(["1.6.0", "1.7.0", "1.8.0-rc.1", "1.8.0-rc.0", "latest"])
+			deleted = release_tags.prune_tags("1.8.0-rc.1", list_tags=list_tags, delete=delete, present=present, sleep=lambda _: None, clear_all=clear_all)
+			self.assertEqual(set(deleted), {"1.6.0", "1.8.0-rc.0"})
+			self.assertEqual(state, {"1.7.0", "1.8.0-rc.1", "latest"})
+
 	def test_prune_refuses_when_newer_release_appears(self):
 		state, list_tags, delete, present = self.make_registry(["1.7.0", "1.8.0", "1.9.0-rc.1", "latest"])
 		with self.assertRaises(ReleaseTagsError):
 			release_tags.prune_tags("1.8.0", list_tags=list_tags, delete=delete, present=present, sleep=lambda _: None)
 		self.assertIn("1.7.0", state)
+		deleted = release_tags.prune_tags("1.8.0", list_tags=list_tags, delete=delete, present=present, sleep=lambda _: None, clear_all=True)
+		self.assertEqual(set(deleted), {"1.7.0", "1.9.0-rc.1"})
+		self.assertEqual(state, {"1.8.0", "latest"})
 
 	def test_prune_fails_on_remaining_tag_and_missing_latest(self):
 		_, list_tags, delete, present = self.make_registry(["1.8.0", "latest", "1.7.0"])
@@ -326,6 +474,193 @@ class CleanupAndPruneTest(unittest.TestCase):
 	def test_deletion_must_propagate(self):
 		with self.assertRaises(ReleaseTagsError):
 			release_tags.wait_until_absent(lambda _tag: True, "1.7.0", attempts=2, sleep=lambda _: None)
+
+
+SOURCE = "1" * 40
+BASE = "python:3.14-slim@sha256:" + "e" * 64
+
+
+class MaintenanceIdentityTest(unittest.TestCase):
+	def test_build_tags_are_evidence_not_releases(self):
+		for tag in ("1.8.0-build.1", "1.8.0-build.42", "1.8.0-build.42-amd64", "candidate-1.8.0-build.42"):
+			self.assertIsNone(release_tags.version_key(tag), tag)
+		self.assertEqual(release_tags.newer_release_tags("1.7.0", ["1.7.0", "1.7.0-build.3"]), [])
+		self.assertEqual(release_tags.newest_stable_tag(["1.8.0", "1.8.0-build.3", "1.7.0"]), "1.8.0")
+		with self.assertRaises(ReleaseTagsError):
+			release_tags.release_version_key("1.8.0-build.1")
+
+	def test_tag_names_and_generations(self):
+		self.assertEqual(release_tags.build_tag("1.8.0", 42), "1.8.0-build.42")
+		self.assertEqual(release_tags.maintenance_candidate_tag("1.8.0", 42), "candidate-1.8.0-build.42")
+		self.assertEqual(release_tags.check_candidate_tag("1.8.0", "candidate-1.8.0-build.42"), "candidate-1.8.0-build.42")
+		for bad in ("candidate-1.7.0-build.42", "candidate-1.8.0-build.0", "1.8.0-build.42"):
+			with self.assertRaises(ReleaseTagsError, msg=bad):
+				release_tags.check_candidate_tag("1.8.0", bad)
+		tags = ["1.8.0", "1.8.0-build.2", "1.8.0-build.10", "1.7.0-build.99", "candidate-1.8.0-build.11", "candidate-1.8.0-1-1"]
+		self.assertEqual(release_tags.build_generations("1.8.0", tags), {2, 10})
+		self.assertEqual(release_tags.candidate_generations("1.8.0", tags), {11})
+		for bad in ("0", "01", "x", ""):
+			with self.assertRaises(ReleaseTagsError, msg=bad):
+				release_tags.parse_generation(bad)
+
+	def test_intent_depends_on_source_and_rebuild_token_only(self):
+		base = release_tags.build_intent("1.8.0", SOURCE, "")
+		self.assertEqual(base, release_tags.build_intent("1.8.0", SOURCE, ""))
+		self.assertNotEqual(base, release_tags.build_intent("1.8.0", "2" * 40, ""))
+		self.assertNotEqual(base, release_tags.build_intent("1.8.0", SOURCE, "os-2026-12"))
+		for source, token in (("abc", ""), (SOURCE, "bad token")):
+			with self.assertRaises(ReleaseTagsError):
+				release_tags.build_intent("1.8.0", source, token)
+
+	def test_inputs_record_source_version_base_and_rebuild_inputs(self):
+		record = json.loads(release_tags.build_inputs("1.8.0", SOURCE, BASE, "2" * 40, "2026-12-11", "t1"))
+		self.assertEqual(
+			record, {"version": "1.8.0", "source": SOURCE, "base": BASE, "wireguard_tools": "2" * 40, "apt_cache_date": "2026-12-11", "rebuild": "t1"}
+		)
+		with self.assertRaises(ReleaseTagsError):
+			release_tags.build_inputs("1.8.0", SOURCE, "python:3.14-slim", "2" * 40, "2026-12-11", "")
+
+	def test_intent_label_parsing(self):
+		label = release_tags.INTENT_LABEL
+		single = json.dumps({"config": {"Labels": {label: "abc"}}})
+		multi = json.dumps({"linux/amd64": {"config": {"Labels": {label: "abc"}}}, "linux/arm64": {"config": {"Labels": {label: "abc"}}}})
+		self.assertEqual(release_tags.parse_intent_label(single), "abc")
+		self.assertEqual(release_tags.parse_intent_label(multi), "abc")
+		self.assertIsNone(release_tags.parse_intent_label(json.dumps({"config": {"Labels": {label: ""}}})))
+		disagree = json.dumps({"a": {"config": {"Labels": {label: "x"}}}, "b": {"config": {"Labels": {label: "y"}}}})
+		with self.assertRaises(ReleaseTagsError):
+			release_tags.parse_intent_label(disagree)
+
+	def test_eligibility_holds_unreleased_and_prerelease_versions(self):
+		release_tags.check_maintenance_eligible("1.8.0", ["1.8.0", "latest"])
+		for version, tags in (("1.9.0", ["1.8.0"]), ("1.9.0-rc.1", ["1.9.0-rc.1"])):
+			with self.assertRaisesRegex(ReleaseTagsError, "held"):
+				release_tags.check_maintenance_eligible(version, tags)
+
+	def test_fragment_and_prune_handle_build_tags(self):
+		arches = ("amd64", "arm64")
+		self.assertEqual(release_tags.fragment_tags("1.8.0", arches, None, 3), ["1.8.0-build.3-amd64", "1.8.0-build.3-arm64"])
+		with self.assertRaises(ReleaseTagsError):
+			release_tags.fragment_tags("1.8.0", arches, "1.8.0-build.3")
+		published = ["1.8.0", "latest", "1.8.0-build.1", "1.8.0-build.2", "1.7.0-build.5", "1.8.0-build.2-amd64"]
+		deleted = []
+		release_tags.prune_tags(
+			"1.8.0",
+			list_tags=lambda: [t for t in published if t not in deleted],
+			delete=lambda tag: deleted.append(tag) or True,
+			present=lambda _tag: False,
+		)
+		self.assertEqual(sorted(deleted), ["1.7.0-build.5", "1.8.0-build.2-amd64"])
+
+
+class GenerationAllocationTest(unittest.TestCase):
+	INTENT = "i" * 32
+
+	def allocate(self, tags, intents):
+		return release_tags.allocate_generation("1.8.0", self.INTENT, tags, intent_of=intents.get)
+
+	def test_first_build_gets_generation_one(self):
+		self.assertEqual(self.allocate(["1.8.0", "latest"], {}), ("build", 1, ""))
+
+	def test_new_generation_follows_the_highest_published_or_pending(self):
+		tags = ["1.8.0", "1.8.0-build.4", "candidate-1.8.0-build.6"]
+		self.assertEqual(self.allocate(tags, {}), ("build", 7, ""))
+
+	def test_recorded_candidate_of_the_same_intent_is_resumed(self):
+		tags = ["1.8.0", "1.8.0-build.4", "candidate-1.8.0-build.5"]
+		intents = {"1.8.0-build.4": "other", "candidate-1.8.0-build.5": self.INTENT}
+		self.assertEqual(self.allocate(tags, intents), ("resume", 5, "candidate-1.8.0-build.5"))
+
+	def test_published_build_of_the_same_intent_resumes_the_remaining_stages(self):
+		tags = ["1.8.0", "1.8.0-build.4"]
+		self.assertEqual(self.allocate(tags, {"1.8.0-build.4": self.INTENT}), ("resume", 4, "1.8.0-build.4"))
+
+	def test_stale_candidate_below_the_published_generation_is_not_resumed(self):
+		tags = ["1.8.0", "1.8.0-build.4", "candidate-1.8.0-build.3"]
+		self.assertEqual(self.allocate(tags, {"candidate-1.8.0-build.3": self.INTENT}), ("build", 5, ""))
+
+	def test_candidate_with_another_intent_is_skipped_not_reused(self):
+		tags = ["1.8.0", "candidate-1.8.0-build.2"]
+		self.assertEqual(self.allocate(tags, {"candidate-1.8.0-build.2": "other"}), ("build", 3, ""))
+
+
+class MaintenancePromoteTest(unittest.TestCase):
+	SOURCE_TAG = "candidate-1.8.0-build.5"
+
+	def setUp(self):
+		self.events = []
+		self.tags = {self.SOURCE_TAG: INDEX, "1.8.0": OTHER, "latest": OTHER, "1.8.0-build.4": OTHER}
+
+	def inspect(self, reference):
+		self.events.append(("inspect", reference.rsplit(":", 1)[1]))
+		return self.tags[reference.rsplit(":", 1)[1]], EXPECTED
+
+	def retag(self, _image, tag, digest):
+		self.events.append(("tag", tag))
+		self.tags[tag] = digest
+
+	def promote(self, *, generation=5, source=None, extra_listing=()):
+		return release_tags.promote_maintenance(
+			IMAGE,
+			"1.8.0",
+			generation,
+			source or self.SOURCE_TAG,
+			INDEX,
+			EXPECTED,
+			list_tags=lambda: [tag for tag in self.tags if tag != "latest"] + ["latest"] + list(extra_listing),
+			inspect=self.inspect,
+			retag=self.retag,
+		)
+
+	def written(self):
+		return [tag for kind, *rest in self.events if kind == "tag" for tag in rest]
+
+	def test_build_tag_then_version_then_latest(self):
+		self.assertTrue(self.promote())
+		self.assertEqual(self.written(), ["1.8.0-build.5", "1.8.0", "latest"])
+		self.assertEqual({self.tags[t] for t in ("1.8.0-build.5", "1.8.0", "latest")}, {INDEX})
+
+	def test_same_generation_and_digest_is_a_no_op(self):
+		self.promote()
+		self.events.clear()
+		self.assertTrue(self.promote(source="1.8.0-build.5"))
+		self.assertEqual(self.written(), [])
+
+	def test_interrupted_run_writes_only_the_remaining_stages(self):
+		self.tags.update({"1.8.0-build.5": INDEX, "1.8.0": INDEX})
+		self.promote()
+		self.assertEqual(self.written(), ["latest"])
+
+	def test_older_generation_cannot_supersede_a_newer_one(self):
+		self.tags["1.8.0-build.7"] = OTHER
+		with self.assertRaisesRegex(ReleaseTagsError, "refusing to supersede"):
+			self.promote()
+		self.assertEqual(self.written(), [])
+
+	def test_different_digest_for_an_immutable_build_tag_is_a_conflict(self):
+		self.tags["1.8.0-build.5"] = OTHER
+		with self.assertRaisesRegex(ReleaseTagsError, "immutable tag"):
+			self.promote()
+		self.assertEqual(self.written(), [])
+
+	def test_newer_release_keeps_latest_in_place(self):
+		self.assertFalse(self.promote(extra_listing=["1.9.0"]))
+		self.assertEqual(self.written(), ["1.8.0-build.5", "1.8.0"])
+		self.assertEqual(self.tags["latest"], OTHER)
+
+	def test_unreleased_version_is_held_before_any_write(self):
+		del self.tags["1.8.0"]
+		with self.assertRaisesRegex(ReleaseTagsError, "held"):
+			self.promote()
+		self.assertEqual(self.written(), [])
+
+	def test_source_must_belong_to_the_generation_and_match_the_digest(self):
+		with self.assertRaises(ReleaseTagsError):
+			self.promote(source="candidate-1.8.0-build.6")
+		self.tags[self.SOURCE_TAG] = OTHER
+		with self.assertRaisesRegex(ReleaseTagsError, "no longer references"):
+			self.promote()
+		self.assertEqual(self.written(), [])
 
 
 if __name__ == "__main__":

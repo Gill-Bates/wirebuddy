@@ -440,6 +440,16 @@ def _parse_iso_ts(value: str) -> datetime | None:
 	return ts.astimezone(UTC)
 
 
+async def _store_dns_leak_result(cache_key: tuple[str, str], result: tuple[str, str], now_mono: float) -> None:
+	"""Cache a leak-indicator result and prune expired entries once the cache is full."""
+	async with _dns_leak_cache_lock:
+		_dns_leak_cache[cache_key] = (result[0], result[1], now_mono)
+		if len(_dns_leak_cache) > _STATUS_DNS_LEAK_CACHE_MAX_SIZE:
+			cutoff = now_mono - _STATUS_DNS_LEAK_CACHE_TTL
+			for k in [k for k, v in _dns_leak_cache.items() if v[2] < cutoff]:
+				del _dns_leak_cache[k]
+
+
 async def _dns_leak_indicator(
 	client_ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
 	iface: sqlite3.Row | None,
@@ -475,13 +485,7 @@ async def _dns_leak_indicator(
 			result = (CheckState.WARN, (f"{config_detail}; runtime verification unavailable (could not read recent DNS logs)"))
 		else:
 			result = (CheckState.WARN, config_detail)
-		async with _dns_leak_cache_lock:
-			_dns_leak_cache[cache_key] = (result[0], result[1], now_mono)
-			if len(_dns_leak_cache) > _STATUS_DNS_LEAK_CACHE_MAX_SIZE:
-				cutoff = now_mono - _STATUS_DNS_LEAK_CACHE_TTL
-				stale_keys = [k for k, v in _dns_leak_cache.items() if v[2] < cutoff]
-				for k in stale_keys:
-					del _dns_leak_cache[k]
+		await _store_dns_leak_result(cache_key, result, now_mono)
 		return result
 
 	# Perform the expensive work outside the lock so parallel requests don't block.
@@ -505,25 +509,13 @@ async def _dns_leak_indicator(
 	if best_age is not None:
 		age_label = "just now" if best_age < 60 else f"{best_age // 60}m ago"
 		result = (CheckState.OK, f"Verified via WireBuddy DNS logs ({age_label})")
-		async with _dns_leak_cache_lock:
-			_dns_leak_cache[cache_key] = (result[0], result[1], now_mono)
-			if len(_dns_leak_cache) > _STATUS_DNS_LEAK_CACHE_MAX_SIZE:
-				cutoff = now_mono - _STATUS_DNS_LEAK_CACHE_TTL
-				stale_keys = [k for k, v in _dns_leak_cache.items() if v[2] < cutoff]
-				for k in stale_keys:
-					del _dns_leak_cache[k]
+		await _store_dns_leak_result(cache_key, result, now_mono)
 		return result
 
 	# No recent DNS queries found from this client
 	window_min = max(1, window // 60)
 	result = (CheckState.WARN, (f"No DNS query from this client seen in WireBuddy logs within last {window_min} minutes"))
-	async with _dns_leak_cache_lock:
-		_dns_leak_cache[cache_key] = (result[0], result[1], now_mono)
-		if len(_dns_leak_cache) > _STATUS_DNS_LEAK_CACHE_MAX_SIZE:
-			cutoff = now_mono - _STATUS_DNS_LEAK_CACHE_TTL
-			stale_keys = [k for k, v in _dns_leak_cache.items() if v[2] < cutoff]
-			for k in stale_keys:
-				del _dns_leak_cache[k]
+	await _store_dns_leak_result(cache_key, result, now_mono)
 	return result
 
 

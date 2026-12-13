@@ -45,9 +45,7 @@
     }
 
     /**
-     * Format a byte count into a human-readable string.
-     * Uses iterative division to avoid floating-point precision issues at exact
-     * power-of-1024 boundaries.
+     * Format a byte count into a human-readable string (negative values clamp to 0).
      * @param {number} bytes
      * @returns {string}
      */

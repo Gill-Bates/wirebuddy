@@ -154,7 +154,7 @@ def connect(db_path: Path) -> sqlite3.Connection:
 			)
 
 		conn.row_factory = sqlite3.Row
-		# Set busy timeout via PRAGMA for consistency with checkpoint_wal (30s = 30000ms)
+		# Wait up to 30 s (30000 ms) for competing writers before raising "database is locked".
 		conn.execute("PRAGMA busy_timeout=30000")
 
 		# Enable WAL mode with retry logic for multi-worker safety
@@ -165,7 +165,7 @@ def connect(db_path: Path) -> sqlite3.Connection:
 				result = conn.execute("PRAGMA journal_mode=WAL").fetchone()
 				new_mode = str(result[0]).upper() if result and result[0] is not None else ""
 				if new_mode != "WAL":
-					raise sqlite3.OperationalError(f"Failed to enable WAL mode (got {result[0]!r})")
+					raise sqlite3.OperationalError(f"Failed to enable WAL mode (got {new_mode!r})")
 				break
 			except sqlite3.OperationalError as e:
 				if "locked" in str(e).lower() and attempt < max_retries - 1:

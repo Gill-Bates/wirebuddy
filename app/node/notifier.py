@@ -20,7 +20,7 @@ import logging
 import sqlite3
 from collections.abc import AsyncGenerator, Callable
 
-from anyio import EndOfStream
+from anyio import CancelScope, EndOfStream
 
 from .events import NodeCommandPayload, NodeEventBus, NodeEventType, _validate_node_id
 
@@ -173,7 +173,10 @@ async def subscribe(
 		raise
 	finally:
 		try:
-			await subscription.aclose()
+			# Shielded: in a cancelled anyio scope every await re-raises, which
+			# would leave the subscriber registered and exhaust the per-node cap.
+			with CancelScope(shield=True):
+				await subscription.aclose()
 		except asyncio.CancelledError:
 			_log.debug("Cleanup cancelled for node %s", node_id)
 		_log.debug("Node %s unsubscribed from config events", node_id)
@@ -346,9 +349,6 @@ async def notify_restart(node_id: str) -> int:
 
 	The node daemon will exit and Docker/systemd will restart it.
 	Returns the number of clients notified (>0 if delivered or queued).
-
-	Multi-worker safe: If no SSE clients in current worker, checks DB
-	for SSE connection in other workers and queues command if present.
 	"""
 	return await _notify_or_queue(
 		node_id=node_id,
@@ -361,9 +361,6 @@ async def notify_run_speedtest(node_id: str) -> int:
 	"""Notify a node to run an immediate speedtest.
 
 	Returns the number of clients notified (>0 if delivered or queued).
-
-	Multi-worker safe: If no SSE clients in current worker, checks DB
-	for SSE connection in other workers and queues command if present.
 	"""
 	return await _notify_or_queue(
 		node_id=node_id,
@@ -380,8 +377,6 @@ async def notify_node_removed(node_id: str) -> int:
 
 	Returns the number of clients notified (>0 if delivered or queued).
 
-	Multi-worker safe: If no SSE clients in current worker, checks DB
-	for SSE connection in other workers and queues command if present.
 	Fallback: Node will detect removal on next heartbeat (401 response).
 	"""
 	return await _notify_or_queue(

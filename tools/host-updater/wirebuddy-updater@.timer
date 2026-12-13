@@ -1,0 +1,11 @@
+# One timer per enrolled target; start it with: systemctl enable --now wirebuddy-updater@<target>.timer
+[Unit]
+Description=Daily WireBuddy digest update check for target %i
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

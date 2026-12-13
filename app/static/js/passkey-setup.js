@@ -127,7 +127,6 @@
         try {
             const url = new URL(raw, window.location.origin);
             if (url.origin !== window.location.origin) return '/';
-            if (url.protocol === 'javascript:') return '/';
             return url.pathname + url.search + url.hash;
         } catch {
             return '/';
@@ -135,7 +134,7 @@
     }
 
     // ============================================================================
-    // Base64URL Encoding/Decoding (Fixed for Large Buffers)
+    // Base64URL Encoding/Decoding
     // ============================================================================
 
     function base64UrlToArrayBuffer(base64url) {
@@ -300,13 +299,6 @@
     async function registerPasskey() {
         if (registering) return;
 
-        const btn = _ui.registerBtn;
-        const btnText = _ui.registerBtnText;
-        if (!btn || !btnText) {
-            registering = false;
-            return;
-        }
-
         registering = true;
         _toggleError(false);
         _setRegisterButton(true);
@@ -333,9 +325,7 @@
             }
 
             // 3. Send credential to server
-            const deviceName = sanitizeDeviceName(
-                document.getElementById('device-name')?.value
-            );
+            const deviceName = sanitizeDeviceName(_ui.deviceName?.value);
             const credentialJSON = credentialToJSON(credential);
 
             await api('POST', '/api/passkeys/register/finish', {

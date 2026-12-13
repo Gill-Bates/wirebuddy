@@ -337,6 +337,42 @@ def test_psk_temp_file_removed_when_runner_fails(tmp_path, monkeypatch):
 	assert list(tmp_path.iterdir()) == []
 
 
+def test_psk_temp_file_removed_when_caller_cancelled_during_write(tmp_path, monkeypatch):
+	import asyncio
+	import tempfile
+	import threading
+
+	from app.api import wireguard_utils
+
+	write_started = threading.Event()
+	gate = threading.Event()
+	real_write = wireguard_utils.write_secret_temp_file
+
+	def _slow_write(*args, **kwargs):
+		write_started.set()
+		gate.wait(5)
+		return real_write(*args, **kwargs)
+
+	async def _run(*_a, **_k):
+		raise AssertionError("runner must not start after cancellation")
+
+	monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+	monkeypatch.setattr(wireguard_utils, "write_secret_temp_file", _slow_write)
+	monkeypatch.setattr(wireguard_utils, "run_wg_command", _run)
+
+	async def _main():
+		task = asyncio.ensure_future(wireguard_utils.wg_set_peer_with_psk("wg0", "pub", "10.0.0.2/32", "psk"))
+		assert await asyncio.to_thread(write_started.wait, 5)
+		task.cancel()
+		with pytest.raises(asyncio.CancelledError):
+			await task
+		gate.set()
+
+	# asyncio.run joins the default executor, so the worker has finished here.
+	asyncio.run(_main())
+	assert list(tmp_path.iterdir()) == []
+
+
 def test_banner_text_links_to_the_release_repository(monkeypatch):
 	from app.utils import banner, version
 

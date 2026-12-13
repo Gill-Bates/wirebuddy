@@ -254,7 +254,7 @@
         }
     }
 
-    // Theme toggle (moved from inline handler)
+    // Theme toggle
     function initThemeToggle() {
         const themeToggleBtn = document.getElementById('theme-toggle-btn');
         if (themeToggleBtn && typeof toggleTheme === 'function') {

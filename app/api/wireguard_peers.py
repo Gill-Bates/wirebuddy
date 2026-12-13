@@ -370,11 +370,8 @@ def _extract_peer_client_scopes(peer_address: str | None) -> set[str]:
 			continue
 		with contextlib.suppress(ValueError):
 			scopes.add(normalize_client_scope(candidate))
-		try:
-			iface = ipaddress.ip_interface(candidate)
-			scopes.add(normalize_client_scope(str(iface.ip)))
-		except ValueError:
-			pass
+		with contextlib.suppress(ValueError):
+			scopes.add(normalize_client_scope(str(ipaddress.ip_interface(candidate).ip)))
 
 	return scopes
 
@@ -1073,34 +1070,28 @@ async def delete_peer(
 
 	# NOTE: WG runtime and SQLite are separate systems and cannot be fully atomic.
 	# If DB deletion fails after runtime removal, attempt best-effort WG rollback.
+	async def _restore_runtime_peer() -> None:
+		if not (peer_enabled and peer_address):
+			return
+		try:
+			await _wg_add_peer_runtime(
+				interface_name,
+				public_key,
+				peer_address,
+				safe_row_get(peer, "preshared_key"),
+				cfg.secret_key,
+			)
+		except Exception:
+			_log.exception("PEER_DELETE_WG_ROLLBACK_FAILED peer=%s", public_key[:8])
+
 	try:
 		await run_in_threadpool(db_delete_peer, conn, peer_id)
 	except ValueError as e:
-		if peer_enabled and peer_address:
-			try:
-				await _wg_add_peer_runtime(
-					interface_name,
-					public_key,
-					peer_address,
-					safe_row_get(peer, "preshared_key"),
-					cfg.secret_key,
-				)
-			except Exception:
-				_log.exception("PEER_DELETE_WG_ROLLBACK_FAILED peer=%s", public_key[:8])
+		await _restore_runtime_peer()
 		raise HTTPException(status_code=409, detail=str(e))
 	except Exception:
 		_log.exception("PEER_DELETE_DB_FAILED after runtime removal peer=%s", public_key[:8])
-		if peer_enabled and peer_address:
-			try:
-				await _wg_add_peer_runtime(
-					interface_name,
-					public_key,
-					peer_address,
-					safe_row_get(peer, "preshared_key"),
-					cfg.secret_key,
-				)
-			except Exception:
-				_log.exception("PEER_DELETE_WG_ROLLBACK_FAILED peer=%s", public_key[:8])
+		await _restore_runtime_peer()
 		raise HTTPException(
 			status_code=500,
 			detail="Failed to delete peer from database after runtime removal",

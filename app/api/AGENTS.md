@@ -1,5 +1,5 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-21 | Updated: 2026-11-22 -->
+<!-- Generated: 2026-09-21 | Updated: 2026-12-13 -->
 
 # api
 
@@ -14,13 +14,13 @@ FastAPI routers for every HTTP surface of WireBuddy: authentication (password, T
 | `users.py` | User CRUD, password change/reset, admin OTP enable/confirm/disable; `require_self_or_admin` |
 | `wireguard.py` | Aggregator router including the `wireguard_*` routers that define endpoints (order matters: CRUD before interfaces) |
 | `wireguard_interfaces.py` | List/get/up/down/restart/config for interfaces |
-| `wireguard_interfaces_crud.py` | Create/update/delete interfaces (10/min), next-subnet suggestion, default firewall rules |
+| `wireguard_interfaces_crud.py` | Create/update/delete interfaces (10/min), next-subnet suggestion. Default PostUp/PostDown hooks come from `app/utils/wireguard_hooks.py`: the `hooks_auto` flag marks generated hooks, which follow an address change on PATCH (`_resolve_update_hooks`); a hook the user supplied clears the flag and is never overwritten |
 | `wireguard_peers.py` | Peer CRUD, IP allocation, runtime `wg set`, node notification and tag regeneration |
 | `wireguard_peers_config.py` | Per-peer stats, QR code and client config download |
 | `wireguard_settings.py` | Global WG settings, global PSK (masked/reveal/generate), update check, traffic accounting status |
 | `wireguard_config.py` | Writes `wgX.conf` files to `/etc/wireguard` (contains decrypted keys; regenerated from the encrypted DB on each start, not tmpfs), regenerate/sync helpers |
 | `wireguard_isolation.py` | Builds/applies/cleans client-isolation iptables/ip6tables rules |
-| `wireguard_utils.py` | Helpers: interface-name validation, `wg` command runners with timeouts, `wg show dump` parsing, keypair/PSK generation, blocklist ID filtering |
+| `wireguard_utils.py` | Helpers: interface-name validation, `wg` command runners with timeouts, `wg show dump` parsing, keypair/PSK generation, blocklist ID filtering. `wg_quick_up` writes the applied config as snapshot `<WG_CONFIG_PATH>/.applied/<name>.conf` after a successful start; `wg_quick_down` runs against that snapshot, so the hooks that were applied are torn down even after the config was rewritten, and removes it only on success |
 | `wireguard_stats.py` | Admin traffic and connection statistics from the TSDB |
 | `wireguard_stats_country.py` | Traffic by country/ASN from conntrack snapshots + GeoLite2, with TTL cache |
 | `wireguard_stats_geo.py` | Peer locations, enriched peer list, TSDB stats/retention/reset/maintenance, peer log deletion |

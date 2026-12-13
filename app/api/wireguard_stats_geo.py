@@ -15,7 +15,6 @@ import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import TypeVar
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, field_validator
@@ -60,7 +59,6 @@ __all__ = ["router"]
 # ---------------------------------------------------------------------------
 
 _CACHE_MISS = object()  # Sentinel distinguishing a cached None/[] from a cache miss
-_T = TypeVar("_T")
 _geo_inflight: dict[str, asyncio.Future] = {}  # Per-IP deduplication for geo lookups
 
 
@@ -75,16 +73,16 @@ class _AsyncTTLCache[T]:
 	def __init__(self, ttl: float) -> None:
 		self._ttl = ttl
 		self._lock = asyncio.Lock()
-		self._entry: tuple[float, _T] | None = None
+		self._entry: tuple[float, T] | None = None
 
-	def get_if_fresh(self) -> _T | object:
+	def get_if_fresh(self) -> T | object:
 		"""Fast-path read without lock; returns _CACHE_MISS when stale or empty."""
 		entry = self._entry
 		if entry is not None and (time.monotonic() - entry[0]) < self._ttl:
 			return entry[1]
 		return _CACHE_MISS
 
-	async def get_or_compute(self, compute: Callable[[], Awaitable[_T]]) -> _T:
+	async def get_or_compute(self, compute: Callable[[], Awaitable[T]]) -> T:
 		"""Return cached value or call *compute*, store the result, and return it.
 
 		On compute() failure:
@@ -590,7 +588,7 @@ async def update_tsdb_retention(
 	_: sqlite3.Row = Depends(require_admin),
 ):
 	"""Update TSDB retention period (admin only)."""
-	days = int(request_body.retention_days)
+	days = request_body.retention_days
 	await run_in_threadpool(set_tsdb_retention_days, conn, days)
 	return ok_response(
 		message=f"TSDB retention set to {days} days",

@@ -213,7 +213,7 @@ def _calculate_lockout_seconds(failed_count: int, policy: _LockoutPolicy) -> int
 	Formula: BASE * 2^(attempts - MIN_FAILURES)
 	- first lockout starts at the configured base seconds
 	- each subsequent failure doubles the duration
-	- the duration is capped at the policy's ``max_seconds`` (24 h, 1 h or 5 min)
+	- the duration is capped at the policy's ``max_seconds`` (defaults: 24 h, 1 h or 5 min)
 	"""
 	if failed_count < policy.min_failures:
 		return 0
@@ -281,11 +281,11 @@ def record_failed_login(conn: sqlite3.Connection, ip_address: str, username: str
 				INSERT INTO login_attempts (ip_address, failed_count, last_attempt_at, created_at, locked_until)
 				VALUES (?, ?, ?, ?, ?)
 				ON CONFLICT(ip_address) DO UPDATE SET
-					failed_count = ?,
+					failed_count = excluded.failed_count,
 					last_attempt_at = excluded.last_attempt_at,
 					locked_until = excluded.locked_until
 				""",
-				(key, new_count, now, now, locked_until, new_count),
+				(key, new_count, now, now, locked_until),
 			)
 
 

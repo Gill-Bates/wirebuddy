@@ -44,11 +44,9 @@ The all-peer chart limits visual density on large installations; selecting a
 single peer shows separate receive and transmit series.
 
 For very long ranges the country and ASN totals may exceed the TSDB point cap.
-When that happens the response does not silently cut the window: it flags the
-result as truncated and reports the effective window the returned data actually
-covers (`truncated`, `requested_hours`, and `effective_hours` on
-`/stats/traffic-by-country` and `/stats/traffic-by-asn`), so a partial total is
-never presented as complete.
+In that case the response flags the result as truncated and reports the window
+the data actually covers. The fields are `truncated`, `requested_hours`, and
+`effective_hours` on `/stats/traffic-by-country` and `/stats/traffic-by-asn`.
 
 ## Collection Intervals
 

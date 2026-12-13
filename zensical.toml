@@ -33,6 +33,7 @@ nav = [
     { "Installation" = "getting-started/installation.md" },
     { "First Steps" = "getting-started/first-steps.md" },
     { "Docker Setup" = "getting-started/docker.md" },
+    { "Automatic Host Updates" = "getting-started/host-updater.md" },
   ] },
   { "Features" = [
     { "WireGuard Management" = "features/wireguard.md" },
@@ -72,6 +73,11 @@ nav = [
   ] },
   { "Troubleshooting" = "troubleshooting.md" },
 ]
+
+# Defaults, stated so nobody turns them off unnoticed.
+[project.validation]
+invalid_links = true
+invalid_link_anchors = true
 
 [project.theme]
 # classic keeps the Material look and the custom CSS of the MkDocs site.
@@ -141,7 +147,6 @@ pymdownx.tilde = {}
 
 [project.extra]
 homepage = "https://gill-bates.github.io/wirebuddy/"
-generator = false
 
 [[project.extra.social]]
 icon = "fontawesome/brands/github"

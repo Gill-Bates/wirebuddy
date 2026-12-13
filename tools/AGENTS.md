@@ -10,8 +10,9 @@ Developer tooling outside the WireBuddy application runtime: two Python helpers 
 
 | File | Purpose |
 |---|---|
-| `pyproject-deps.py` | Prints one dependency group from `pyproject.toml` as a flat pip requirements list (`dev`, `docs`, or the runtime set when no group is given; `--exclude NAME` is repeatable). Exists because pip's `-r` and Trivy's filesystem scanner want a flat file. Standard library only |
 | `ci-seed-admin.py` | Creates a ready-to-use admin in a **fresh** database so a local UI audit can log in. Run it *before* the server starts: a pre-existing user makes `ensure_default_admin()` a no-op, which is what keeps the first-boot bootstrap gate closed. Refuses, before any write, to run against a database that already has any user (active or not) or a mismatched secret key. Local audit helper only |
+
+The `host-updater/` directory holds the host-side digest updater for enrolled hosts (script, systemd units, enrolment example); documented in `docs/getting-started/host-updater.md`, tested by `tests/test_host_updater.py` with a faked container engine.
 
 ## Subdirectories
 
@@ -32,7 +33,7 @@ Developer tooling outside the WireBuddy application runtime: two Python helpers 
 ### Testing Requirements
 
 - Each Node tool documents its own test command; see `ui-lint/AGENTS.md`. Python tests live in `/opt/wirebuddy/tests`, not here.
-- The Python helpers are covered by `ruff check .`; `pyproject-deps.py` runs in `ci.yml` and `docs-build.yml`, `ci-seed-admin.py` only locally (also through `tests/e2e/run_server.py`). There are no unit tests for them.
+- The Python helper is covered by `ruff check .`; `ci-seed-admin.py` runs only locally (also through `tests/e2e/run_server.py`). There are no unit tests for them.
 - Preferred: the isolated runner `tests/e2e/ui_lint_isolated.mjs` does all of the following in one command (see `tests/e2e/AGENTS.md`). Manual equivalent for a full UI audit:
 
   ```bash
@@ -57,11 +58,10 @@ Developer tooling outside the WireBuddy application runtime: two Python helpers 
 ### Internal
 
 - `app/` (the frontend under test is served by the WireBuddy app at runtime; `ci-seed-admin.py` does import `app.db` and `app.utils.config`)
-- `../pyproject.toml` — the dependency and version source `pyproject-deps.py` reads
-- `../.github/workflows/` — `ci.yml` and `docs-build.yml` call `pyproject-deps.py`; `ci-seed-admin.py` is run locally only
+- `ci-seed-admin.py` is run locally only
 
 ### External
 
-- Node.js (ES modules), Playwright; Python 3.14 standard library for `pyproject-deps.py`
+- Node.js (ES modules), Playwright; Python 3.14 standard library for `ci-seed-admin.py`
 
 <!-- MANUAL: Any manually added notes below this line are preserved on regeneration -->

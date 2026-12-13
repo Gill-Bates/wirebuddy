@@ -14,9 +14,7 @@ const USER_ZOOM_RESET_MS = 45000;
 const MAX_RECENT_PEERS = 25;
 const PEER_MAP_FLYTO_DURATION_SEC = 1.2;
 const PEER_MAP_POPUP_DELAY_MS = 1250;
-const BYTES_PER_KB = 1024;
-const BYTES_PER_MB = BYTES_PER_KB ** 2;
-const BYTES_PER_GB = BYTES_PER_KB ** 3;
+const MARKER_POPUP_OPTIONS = { maxWidth: 240, closeOnClick: true, autoPan: true, autoPanPadding: [20, 20] };
 let cachedPeerLocations = [];
 let peerMarkerMap = new Map();
 let userZoomedToPeer = false;
@@ -805,21 +803,11 @@ async function refreshPeerLocations(signal) {
                 if (marker.getPopup()) {
                     marker.setPopupContent(popupContent);
                 } else {
-                    marker.bindPopup(popupContent, {
-                        maxWidth: 240,
-                        closeOnClick: true,
-                        autoPan: true,
-                        autoPanPadding: [20, 20],
-                    });
+                    marker.bindPopup(popupContent, MARKER_POPUP_OPTIONS);
                 }
             } else {
                 marker = L.marker([lat, lon], { icon: pulseIcon });
-                marker.bindPopup(popupContent, {
-                    maxWidth: 240,
-                    closeOnClick: true,
-                    autoPan: true,
-                    autoPanPadding: [20, 20],
-                });
+                marker.bindPopup(popupContent, MARKER_POPUP_OPTIONS);
                 markerLayer.addLayer(marker);
             }
             nextPeerMarkerMap.set(markerKey, marker);
@@ -1499,7 +1487,7 @@ async function refreshSpeedtestChart(signal) {
 
 // ─── NETWORK STATS ──────────────────────────────────────────
 const NETWORK_STATS_REFRESH_MS = 2000;
-const SPARKLINE_HISTORY_LENGTH = 120; // 1 hour @ 30s intervals
+const SPARKLINE_HISTORY_LENGTH = 120; // points per sparkline: seeded from the 1h history, then shifted by live ticks
 const SPARKLINE_ANIMATION_MS = 300; // Smooth transition duration
 
 let networkGauges = {}; // { interfaceName: true }
@@ -1656,7 +1644,7 @@ function formatRate(bytesPerSec) {
 /**
  * Load historical network stats for an interface (1 hour of data)
  * @param {string} ifaceName - Interface name
- * @returns {Promise<number[]>} Array of total rate values
+ * @returns {Promise<number[] | null>} Array of total rate values, or null if none were loaded
  */
 async function loadNetworkHistory(ifaceName) {
     if (networkHistoryLoaded[ifaceName]) return null;

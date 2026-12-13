@@ -8,7 +8,7 @@ Guide for setting up a local WireBuddy development environment.
 
 - **Python 3.14+**
 - **Git**
-- **pip and venv**
+- **[uv](https://docs.astral.sh/uv/)**
 
 ### System Dependencies
 
@@ -17,8 +17,7 @@ Guide for setting up a local WireBuddy development environment.
     releases (for example Debian 13 or Ubuntu 24.04), install
     [uv](https://docs.astral.sh/uv/getting-started/installation/) and run
     `uv python install 3.14`; it provides `python3.14` in `~/.local/bin`. Skip
-    `python3.14` and `python3.14-venv` in the package list below, and create the
-    virtual environment with `uv venv --python 3.14 .venv` instead of `python3.14 -m venv`.
+    `python3.14` and `python3.14-venv` in the package list below; uv needs neither.
 
     ```bash
     sudo apt update
@@ -54,23 +53,28 @@ cd wirebuddy
 ### Create Virtual Environment
 
 ```bash
-python3.14 -m venv .venv
+uv venv --python 3.14
 source .venv/bin/activate
 ```
+
+`uv sync` below creates the same environment if it does not exist yet.
 
 ### Install Dependencies
 
 `pyproject.toml` is the single manifest: it holds the release version, the runtime
-dependencies, and the `dev` and `docs` extras.
+dependencies, and the `dev` and `docs` dependency groups. `uv.lock` pins the resolved
+set.
 
 Six runtime dependencies are `gillbates-*` packages from the private
 `Gill-Bates/python-libraries` repository, pinned by git tag. Installing them needs git and
 read access to that repository, for example through `gh auth setup-git`.
 
 ```bash
-# Editable install with development dependencies (pytest, pytest-asyncio, pytest-cov, httpx2, questionary, ruff)
-pip install -e ".[dev]"
+# Creates .venv and installs the locked runtime and dev dependencies (pytest, pytest-asyncio, pytest-cov, httpx2, questionary, ruff)
+uv sync
 ```
+
+After changing a dependency in `pyproject.toml`, run `uv lock` and commit `uv.lock`.
 
 ## Configuration
 
@@ -198,7 +202,7 @@ Install recommended extensions:
 
 ## Project Structure
 
-```
+```text
 wirebuddy/
 ├── app/                    # Application code
 │   ├── __init__.py
@@ -215,11 +219,11 @@ wirebuddy/
 │   ├── static/            # CSS design system, vanilla JS
 │   └── templates/         # Jinja2 templates
 ├── tests/                 # Flat pytest suite (test_*.py), e2e/ browser drivers
-├── tools/                 # UI linter, Stylelint setup, CI helpers
+├── tools/                 # UI linter, Stylelint setup, host updater, CI helpers
 ├── docker/                # Dockerfile, entrypoint, compose files
 ├── docs/                  # Zensical documentation sources
 ├── data/                  # Runtime data (gitignored)
-├── pyproject.toml         # Project metadata, version, dependencies, dev/docs extras
+├── pyproject.toml         # Project metadata, version, dependencies, dev/docs groups
 ├── README.md
 ├── LICENSE
 └── .gitignore
@@ -436,8 +440,8 @@ The other drivers are `ui_lint_isolated.mjs` (full `tools/ui-lint` audit) and
 ### Build Docs Locally
 
 ```bash
-# Install only the docs toolchain (the "docs" extra in pyproject.toml)
-pip install -r <(python3 tools/pyproject-deps.py docs)
+# Install only the docs toolchain (the "docs" group in pyproject.toml)
+uv sync --only-group docs
 
 # docs-build.yml publishes these two root files as documentation pages.
 cp CHANGELOG.md docs/changelog.md
@@ -504,11 +508,11 @@ docker run -d \
 ### Import Errors
 
 ```bash
-# Ensure virtual environment is activated
+# Activate the virtual environment
 source .venv/bin/activate
 
 # Reinstall dependencies
-pip install -e ".[dev]"
+uv sync
 ```
 
 ### Database Locked

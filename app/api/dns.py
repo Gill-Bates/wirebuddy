@@ -35,7 +35,7 @@ from starlette.concurrency import run_in_threadpool
 from ..db import tsdb
 from ..db.sqlite_interfaces import list_interfaces
 from ..db.sqlite_peers import get_all_peers
-from ..db.sqlite_runtime import transaction
+from ..db.sqlite_runtime import close_connection, connect, thread_connection, transaction
 from ..db.sqlite_settings import (
 	DNS_LOG_RETENTION_OPTIONS,
 	clear_blocklist_disabled_until,
@@ -412,8 +412,6 @@ def _regenerate_peer_tags_safe(db_path: str | Path) -> None:
 	Creates its own DB connection for use in asyncio.to_thread(),
 	since SQLite connections are not thread-safe by default.
 	"""
-	from ..db.sqlite_runtime import thread_connection
-
 	with thread_connection(Path(db_path) if isinstance(db_path, str) else db_path) as conn:
 		regenerate_all_peer_tags(conn)
 
@@ -441,10 +439,6 @@ async def _background_reload_for_blocklist() -> None:
 	"""Background task: write full Unbound config and reload using current DB state."""
 	async with _dns_reload_lock:
 		try:
-			# Import here to avoid circular dependency
-			from ..db.sqlite_runtime import close_connection, connect
-			from ..utils.config import get_config
-
 			db_path = get_config().db_path
 
 			def _sync_work() -> bool:
@@ -956,7 +950,7 @@ async def dns_selftest(
 			data = {"running": False, "reachable": False, "detail": "unbound not running"}
 			return ok_response(data=data)
 
-		ipv4_gateways, ipv6_gateways = _collect_listen_addresses(conn)
+		ipv4_gateways, ipv6_gateways = await _db_call(_collect_listen_addresses, conn)
 		target_ip = ipv4_gateways[0] if ipv4_gateways else (ipv6_gateways[0] if ipv6_gateways else None)
 		if not target_ip:
 			data = {"running": True, "reachable": False, "detail": "no DNS listen address configured"}
@@ -1146,8 +1140,6 @@ async def update_dns_config(
 			# Regenerate peer tags so blocking takes effect immediately (thread-safe).
 			# Background reload is handled below (fast path: background task,
 			# standard path: synchronous reload — do NOT spawn background task here).
-			from ..utils.config import get_config
-
 			await asyncio.to_thread(_regenerate_peer_tags_safe, str(get_config().db_path))
 		if payload.upstream_dns is not None:
 			upstream_dns = payload.upstream_dns
@@ -1194,7 +1186,7 @@ async def update_dns_config(
 		# Standard path: Write full config and wait for reload
 		# Bind ONLY to WireGuard interface IPs to avoid conflicts with host DNS
 		# when running in Docker host network mode.
-		ipv4_gateways, ipv6_gateways = _collect_listen_addresses(conn)
+		ipv4_gateways, ipv6_gateways = await _db_call(_collect_listen_addresses, conn)
 		if not ipv4_gateways and not ipv6_gateways:
 			response_data = _dns_config_response_data(
 				reloaded=False,
@@ -1494,8 +1486,8 @@ def _ensure_rebuild_worker() -> None:
 		_rebuild_worker_task = asyncio.create_task(_rebuild_worker(), name="dns-rebuild-worker")
 
 
-async def _queue_rebuild(urls: list[str], rules_text: str) -> bool:
-	"""Queue a rebuild using latest-wins pattern. Always returns True.
+async def _queue_rebuild(urls: list[str], rules_text: str) -> None:
+	"""Queue a rebuild using latest-wins pattern.
 
 	If a rebuild is in progress and another is pending, this overwrites the
 	pending request so the most recent configuration is always applied.
@@ -1508,7 +1500,6 @@ async def _queue_rebuild(urls: list[str], rules_text: str) -> bool:
 		_rebuild_latest = (urls, rules_text)
 		if _rebuild_event is not None:
 			_rebuild_event.set()
-	return True
 
 
 async def shutdown_dns_tasks() -> None:
@@ -1679,7 +1670,7 @@ async def dns_logs(
 ):
 	"""Get recent DNS query log entries.
 
-	Returns the most recent queries with blocked status from TSDB.
+	Returns the most recent queries with blocked status from the JSONL query logs.
 	Client names are resolved from peer_address→name mapping.
 	"""
 	lines = min(max(lines, 10), 5000)
@@ -1692,7 +1683,7 @@ async def dns_logs(
 	)
 	# Build peer IP→name mapping for client name resolution
 	# peer_address can be dual-stack: "10.13.13.2/32, fd13:13:13::2/128"
-	peer_ip_map = _build_peer_ip_map(conn)
+	peer_ip_map = await _db_call(_build_peer_ip_map, conn)
 
 	def _normalize_client_ip(value: str) -> str:
 		"""Return canonical client IP text for matching/display."""
@@ -2067,7 +2058,7 @@ async def get_adblocker_status(
 ):
 	"""Return current ad-blocker state including any active timer."""
 	now = int(time.time())
-	return ok_response(data=_get_adblocker_status_sync(conn, now))
+	return ok_response(data=await _db_call(_get_adblocker_status_sync, conn, now))
 
 
 def _next_utc_midnight_epoch(now: int) -> int:
@@ -2129,8 +2120,3 @@ async def set_adblocker_mode(
 		message=f"Ad-Blocker disabled for {label}",
 		data={"enabled": False, "disabled_until": until, "remaining_seconds": remaining},
 	)
-
-
-# ---------------------------------------------------------------------------
-# Custom Rules
-# ---------------------------------------------------------------------------

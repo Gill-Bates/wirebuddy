@@ -2,8 +2,8 @@
 
 Authoritative route list generated from mounted FastAPI routers.
 
-- Generated: 2026-11-22
-- Total endpoints: 134
+- Generated: 2026-12-11
+- Total endpoints: 136
 
 ## Authentication Model
 

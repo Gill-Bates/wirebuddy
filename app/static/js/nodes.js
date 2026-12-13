@@ -393,12 +393,12 @@
 
     /**
      * Returns true if the speedtest for the given entry has completed.
-        * Completion compares the latest result timestamp against the stored baseline.
-        * If baselineTs is set, any different timestamp means the run finished. If it is
-        * empty, any timestamp at or after startedAt (minus 5s skew tolerance) counts.
+     * Completion compares the latest result timestamp against the stored baseline.
+     * If baselineTs is set, any different timestamp means the run finished. If it is
+     * empty, any timestamp at or after startedAt (minus 5s skew tolerance) counts.
      * @param {object} entry - Active speedtest state from activeSpeedtests
-        * @param {string} latestTs - Pre-normalized ISO timestamp of the latest result, or empty string
-        * @returns {boolean}
+     * @param {string} latestTs - Pre-normalized ISO timestamp of the latest result, or empty string
+     * @returns {boolean}
      */
     function hasSpeedtestCompleted(entry, latestTs) {
         if (!latestTs) return false;
@@ -428,10 +428,10 @@
     }
 
     /**
-        * Attach error handlers and dimension guards to all .node-country-flag images in root.
-        * Idempotent: already initialized images are skipped via data-flag-initialized.
-        * Used for server-rendered rows; JS-built rows use createFlagImage() directly.
-        * @param {Document|Element} [root=document]
+     * Attach error handlers and dimension guards to all .node-country-flag images in root.
+     * Idempotent: already initialized images are skipped via data-flag-initialized.
+     * Used for server-rendered rows; JS-built rows use createFlagImage() directly.
+     * @param {Document|Element} [root=document]
      */
     function initFlagImages(root = document) {
         const scope = root && typeof root.querySelectorAll === 'function' ? root : document;
@@ -823,7 +823,6 @@
                 nodeName: node.name,
                 icon: 'vpn_key',
                 label: 'Regenerate token',
-                ariaLabel: `Regenerate token for ${node.name}`,
             }),
             createMenuActionItem({
                 action: 'edit-node',
@@ -831,7 +830,6 @@
                 nodeName: node.name,
                 icon: 'edit',
                 label: 'Edit node',
-                ariaLabel: `Edit ${node.name}`,
                 extraData: {
                     nodeFqdn: node.fqdn,
                     nodePort: node.wg_port,
@@ -844,7 +842,6 @@
                 nodeName: node.name,
                 icon: 'delete',
                 label: 'Delete node',
-                ariaLabel: `Delete ${node.name}`,
                 danger: true,
             }),
         );
@@ -879,9 +876,9 @@
     }
 
     /**
-        * Programmatically build a node table row mirroring the Jinja structure,
-        * including the hidden mobile-meta cell between Last Seen and Actions.
-        * Used when adding new nodes without full page reload.
+     * Programmatically build a node table row mirroring the Jinja structure,
+     * including the hidden mobile-meta cell between Last Seen and Actions.
+     * Used when adding new nodes without full page reload.
      */
     function buildNodeRow(node) {
         const tr = document.createElement('tr');
@@ -1097,9 +1094,9 @@
     }
 
     /**
-        * Return the nodes tbody element, creating the full table structure if needed.
-        * Uses a cached reference and falls back to getElementById if the cache is stale.
-        * Returns null only if the .card-body container is missing from the DOM.
+     * Return the nodes tbody element, creating the full table structure if needed.
+     * Uses a cached reference and falls back to getElementById if the cache is stale.
+     * Returns null only if the .card-body container is missing from the DOM.
      */
     function ensureTableExists() {
         // Fast path: cached reference is valid
@@ -1439,6 +1436,12 @@
     // ========================================================================
     // POLLING LOGIC
     // ========================================================================
+    function resetPollFailures() {
+        const wasBackedOff = pollFailureCount >= MAX_POLL_FAILURES;
+        pollFailureCount = 0;
+        if (wasBackedOff) startPolling(); // Restore normal interval
+    }
+
     async function refreshNodes() {
         const seq = ++_pollSeq; // Stamp this request to detect stale responses
         pollController?.abort();
@@ -1455,11 +1458,17 @@
             toggleEmptyState(nodes.length > 0);
 
             // If no nodes, we're done (empty state is shown)
-            if (nodes.length === 0) return;
+            if (nodes.length === 0) {
+                resetPollFailures();
+                return;
+            }
 
             // Ensure table exists for rendering nodes
             const tbody = ensureTableExists();
-            if (!tbody) return;
+            if (!tbody) {
+                resetPollFailures();
+                return;
+            }
 
             removeStaleRows(nodes.map((node) => String(node.id || '')));
 
@@ -1539,13 +1548,7 @@
                 renderSpeedtestCell(row.querySelector('td[data-label="Speedtest"]'), node.last_speedtest);
             }
 
-            // Reset failure count on success
-            if (pollFailureCount >= MAX_POLL_FAILURES) {
-                pollFailureCount = 0;
-                startPolling(); // Restore normal interval
-            } else {
-                pollFailureCount = 0;
-            }
+            resetPollFailures();
         } catch (err) {
             if (err instanceof DOMException && err.name === 'AbortError') return;
             // Restart with backoff interval at the threshold only; subsequent failures

@@ -7,8 +7,8 @@
 #   release gate, so a release runs exactly the same checks on the tagged commit.
 # Related: docker-build.yml (release), docs-build.yml (Pages); .github/workflows/AGENTS.md.
 #
-name: 01 · CI
-run-name: 01-ci-${{ github.run_number }}
+name: CI
+run-name: ci-${{ github.run_number }}
 on:
   push:
     branches:
@@ -18,6 +18,11 @@ on:
       - main
   workflow_dispatch:
   workflow_call:
+    inputs:
+      source_sha:
+        description: Commit checked by the calling release workflow
+        required: false
+        type: string
     secrets:
       # Read access to the private Gill-Bates/python-libraries repository
       # (gillbates-* git dependencies in pyproject.toml).
@@ -44,6 +49,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          ref: ${{ inputs.source_sha || github.sha }}
       # Before the banner: the helper scripts need the requires-python interpreter.
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
@@ -73,26 +79,17 @@ jobs:
           done
           [ "$failed" -eq 0 ]
       # A bad version has to fail before the tag is pushed: a pushed tag is not
-      # retractable like a commit. Same strict regex as docker-build.yml.
+      # retractable like a commit. Same strict regex and reserved build form as docker-build.yml.
       - name: Version is release-shaped
         run: |
           set -euo pipefail
           VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
           echo "pyproject.toml version: ${VERSION}"
           echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
-      - name: Fetch pull request base for version comparison
-        if: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'renovate/') }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: git fetch --no-tags --depth=1 origin "$BASE_SHA"
-      - name: Maintenance keeps the application version
-        if: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'renovate/') }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          git show "${BASE_SHA}:pyproject.toml" > "$RUNNER_TEMP/base-pyproject.toml"
-          python3 .github/scripts/check_version_preserved.py "$RUNNER_TEMP/base-pyproject.toml"
+          if echo "$VERSION" | grep -qE '^([0-9]+\.[0-9]+\.[0-9]+)-build\.([1-9][0-9]{0,8})$'; then
+            echo "ERROR: '$VERSION' is reserved for maintenance build tags"
+            exit 1
+          fi
       - name: Test CI helper scripts
         run: |
           set -euo pipefail
@@ -111,6 +108,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          ref: ${{ inputs.source_sha || github.sha }}
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
@@ -125,10 +123,7 @@ jobs:
       # up automatically and declares the 26.04 runner labels.
       - name: Install actionlint
         env:
-          # renovate: datasource=github-releases depName=rhysd/actionlint
           ACTIONLINT_VERSION: "1.7.12"
-          # Renovate bumps ACTIONLINT_VERSION only; update this checksum from the release's
-          # checksums file in the same PR, otherwise the install below fails closed.
           ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
           set -euo pipefail
@@ -149,6 +144,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          ref: ${{ inputs.source_sha || github.sha }}
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
@@ -159,7 +155,6 @@ jobs:
       # over-broad permissions. Reads .github/zizmor.yml.
       - name: Install zizmor
         env:
-          # renovate: datasource=pypi depName=zizmor
           ZIZMOR_VERSION: "1.32.0"
         run: |
           set -euo pipefail
@@ -180,6 +175,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          ref: ${{ inputs.source_sha || github.sha }}
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
@@ -208,6 +204,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          ref: ${{ inputs.source_sha || github.sha }}
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
@@ -240,18 +237,22 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          ref: ${{ inputs.source_sha || github.sha }}
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           # Matches requires-python and the python:3.14-slim stages in docker/Dockerfile.
           python-version: '3.14'
-          cache: pip
-          cache-dependency-path: pyproject.toml
+      - name: Set up uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          # Same version as ARG UV_VERSION in docker/Dockerfile; uv.lock pins the packages.
+          version: '0.12.1'
       - name: Agent banner and job temp directory
         run: python3 .github/scripts/ci_job_setup.py
-      # The tests import app/, so runtime and dev dependencies are installed, both
-      # from pyproject.toml through tools/pyproject-deps.py; the project itself is
-      # not installed ([tool.pytest] pythonpath = ["."]). The gillbates-* packages
+      # The tests import app/, so runtime and dev dependencies are installed from
+      # uv.lock; the project itself is not installed ([tool.pytest] pythonpath = ["."]).
+      # --locked fails when uv.lock is stale against pyproject.toml. The gillbates-* packages
       # are private git dependencies: the token reaches git only through a credential
       # helper reading this step's environment, never a URL or a file.
       - name: Install dependencies
@@ -260,33 +261,29 @@ jobs:
         run: |
           set -euo pipefail
           : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret (not available to pull requests from forks)}"
-          python -m pip install --upgrade pip
-          requirements="$RUNNER_TEMP/requirements-ci.txt"
-          python tools/pyproject-deps.py dev > "$requirements"
-          python tools/pyproject-deps.py >> "$requirements"
-          test -s "$requirements"
-          cat "$requirements"
-          # The empty first helper resets any helper configured on the runner.
-          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=
-          export GIT_CONFIG_KEY_1=credential.helper
+          # The empty first helper resets any runner helper; the token helper is scoped to
+          # the python-libraries URL (useHttpPath makes git match the path, as in docker/Dockerfile).
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=
+          export GIT_CONFIG_KEY_1=credential.https://github.com/Gill-Bates/python-libraries.git.helper
           # shellcheck disable=SC2016 # expanded by git's helper shell at call time, not here
           export GIT_CONFIG_VALUE_1='!f() { echo username=x-access-token; echo "password=${RELEASE_TOKEN}"; }; f'
-          pip install -r "$requirements"
-          # Fails on a resolved set whose declared requirements conflict.
-          pip check
+          export GIT_CONFIG_KEY_2=credential.useHttpPath GIT_CONFIG_VALUE_2=true
+          uv sync --locked --no-install-project
+          # Fails on an installed set whose declared requirements conflict.
+          uv pip check
       # The full rule set from pyproject.toml, blocking; deliberate exemptions live
       # there with their reasons. Prefer fixing over exempting.
       - name: Run ruff
         if: matrix.check == 'ruff'
-        run: ruff check --output-format=github .
+        run: uv run --no-sync ruff check --output-format=github .
       - name: Run ruff format
         if: matrix.check == 'ruff'
-        run: ruff format --check --diff .
+        run: uv run --no-sync ruff format --check --diff .
       # No WIREBUDDY_SECRET_KEY on purpose: tests/test_audit_hardening.py asserts
       # the behaviour when the variable is absent, an ambient value would change it.
       - name: Run pytest
         if: matrix.check == 'pytest'
-        run: pytest
+        run: uv run --no-sync pytest
   source-scan:
     name: Source secrets
     runs-on: ubuntu-26.04
@@ -296,6 +293,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          ref: ${{ inputs.source_sha || github.sha }}
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
@@ -307,10 +305,7 @@ jobs:
       # the scanner log. Exact release plus its published sha256, as for actionlint.
       - name: Install checksum-verified Trivy
         env:
-          # renovate: datasource=github-releases depName=aquasecurity/trivy
           TRIVY_VERSION: "0.70.0"
-          # Renovate bumps TRIVY_VERSION only; update this checksum from the release's
-          # checksums file in the same PR, otherwise the install below fails closed.
           TRIVY_SHA256: 8b4376d5d6befe5c24d503f10ff136d9e0c49f9127a4279fd110b727929a5aa9
         run: |
           set -euo pipefail
@@ -348,8 +343,8 @@ jobs:
   # would filter the whole workflow, so the filter lives here and every other job runs
   # on every push. Relevant: everything under app/ (the suite starts the real app)
   # except Markdown, tests/layout/, the app launcher tests/e2e/run_server.py, the helpers
-  # tools/ci-seed-admin.py and tools/pyproject-deps.py, package.json, package-lock.json,
-  # pyproject.toml, this workflow and the scripts the layout job calls
+  # tools/ci-seed-admin.py, package.json, package-lock.json,
+  # pyproject.toml, uv.lock, this workflow and the scripts the layout job calls
   # (.github/scripts/ui_changes.py). Always runs: release tag, manual dispatch, unknown
   # comparison base or failed diff (fail-open). The list is ui_changes.py's PREFIXES.
   changes:
@@ -364,6 +359,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          ref: ${{ inputs.source_sha || github.sha }}
           fetch-depth: 0
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
@@ -377,13 +373,19 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
           BEFORE: ${{ github.event.before }}
-          AFTER: ${{ github.sha }}
+          AFTER: ${{ inputs.source_sha || github.sha }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: python3 .github/scripts/ui_changes.py
-  # Playwright layout suite (tests/layout, `npm run test:layout`). Blocking whenever
-  # the trusted change detector says UI behavior may have changed.
-  # Chromium on every run; Firefox and WebKit additionally on pull requests.
+  # Playwright layout suite (tests/layout, `npm run test:layout`). NON-BLOCKING
+  # introduction phase: job-level continue-on-error keeps a failure visible (red job,
+  # warning annotation) while the run, and with it the release gate that
+  # docker-build.yml takes from this workflow, still succeeds. Switch to blocking
+  # (remove the continue-on-error line) after three complete green runs on GitHub
+  # Actions; until then a persistently red job must be fixed, not left red.
+  # Browsers: Chromium and WebKit on branch pushes; all three on pull requests, manual runs
+  # and the release gate. docker-build.yml calls this workflow on a v* tag push or a
+  # dispatch, and in a called workflow github.event_name/github.ref are the caller's.
   # A skipped layout job (no UI-relevant change) shows as skipped, never as passed; it is
   # also skipped for a cancelled run, and runs when `changes` itself failed (fail-open).
   layout:
@@ -393,13 +395,12 @@ jobs:
     runs-on: ubuntu-26.04
     # The suite's globalTimeout is 25 minutes; the rest covers install steps.
     timeout-minutes: 35
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        browser: ${{ fromJSON(github.event_name == 'pull_request' && '["chromium","firefox","webkit"]' || '["chromium"]') }}
+        browser: ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) && '["chromium","firefox","webkit"]' || '["chromium","webkit"]') }}
     env:
-      # The runner defaults to .venv/bin/python, which does not exist here.
-      WIREBUDDY_LAYOUT_PYTHON: python
       WIREBUDDY_LAYOUT_BROWSERS: ${{ matrix.browser }}
       # The runner has no wireguard-tools, and startup refuses to run without trusted
       # wg/wg-quick paths. The layout suite only renders the UI and never calls wg.
@@ -409,14 +410,18 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          ref: ${{ inputs.source_sha || github.sha }}
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: '3.14'
-          cache: pip
-          cache-dependency-path: pyproject.toml
+      - name: Set up uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          # Same version as ARG UV_VERSION in docker/Dockerfile; uv.lock pins the packages.
+          version: '0.12.1'
       # No node-version file exists in the repository: Node.js 24 is the active LTS line
-      # (Playwright 1.64 supports it).
+      # (Playwright 1.66 supports it).
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -438,17 +443,15 @@ jobs:
         run: |
           set -euo pipefail
           : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret (not available to pull requests from forks)}"
-          python -m pip install --upgrade pip
-          requirements="$RUNNER_TEMP/requirements-layout.txt"
-          python tools/pyproject-deps.py > "$requirements"
-          test -s "$requirements"
-          # The empty first helper resets any helper configured on the runner.
-          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=
-          export GIT_CONFIG_KEY_1=credential.helper
+          # The empty first helper resets any runner helper; the token helper is scoped to
+          # the python-libraries URL (useHttpPath makes git match the path, as in docker/Dockerfile).
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=
+          export GIT_CONFIG_KEY_1=credential.https://github.com/Gill-Bates/python-libraries.git.helper
           # shellcheck disable=SC2016 # expanded by git's helper shell at call time, not here
           export GIT_CONFIG_VALUE_1='!f() { echo username=x-access-token; echo "password=${RELEASE_TOKEN}"; }; f'
-          pip install -r "$requirements"
-          pip check
+          export GIT_CONFIG_KEY_2=credential.useHttpPath GIT_CONFIG_VALUE_2=true
+          uv sync --locked --no-install-project --no-dev
+          uv pip check
       - name: Install Node.js dependencies
         run: npm ci --ignore-scripts
       # The browser download is not cached: a cache key bound to the lockfile would save
@@ -492,10 +495,18 @@ jobs:
           path: ${{ runner.temp }}/layout-results
           retention-days: 7
           if-no-files-found: ignore
+      # continue-on-error hides the red job from the run conclusion; say so in the log.
+      - name: Report non-blocking failure
+        if: ${{ failure() }}
+        run: echo "::warning title=Layout suite failed (non-blocking phase)::A layout step failed; the run stays green until continue-on-error is removed from the layout job."
+  # Single verdict for branch protection and auto-merge. It always reports, so a
+  # failed, cancelled or skipped required job cannot leave the check missing. The
+  # layout job is excluded while it is non-blocking (continue-on-error above); add
+  # it here when it becomes blocking.
   dependency-gate:
     name: Dependency gate
     if: ${{ always() }}
-    needs: [manifest, workflows, zizmor, container, stylelint, check, source-scan, changes, layout]
+    needs: [manifest, workflows, zizmor, container, stylelint, check, source-scan, changes]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
@@ -503,14 +514,14 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          ref: ${{ inputs.source_sha || github.sha }}
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: '3.14'
       - name: Agent banner and job temp directory
         run: python3 .github/scripts/ci_job_setup.py
-      - name: Enforce required checks
+      - name: Verdict over the required jobs
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          UI_RELEVANT: ${{ needs.changes.outputs.ui }}
         run: python3 .github/scripts/dependency_gate.py

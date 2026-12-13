@@ -1,0 +1,17 @@
+# Updates one enrolled target (the instance name) to the digest of its tracked tag.
+# Enable the timer only after the owner filled and checked the enrolment file.
+[Unit]
+Description=WireBuddy digest updater for target %i
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/wirebuddy-updater/host-updater.py run --config /etc/wirebuddy-updater/enrolment.toml --target %i
+# Exit 3 means the digest is quarantined; the failing run already reported it.
+SuccessExitStatus=3
+TimeoutStartSec=2h
+UMask=0077
+ProtectHome=true
+PrivateTmp=true

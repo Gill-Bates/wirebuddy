@@ -15,21 +15,6 @@ const MAX_API_ERROR_MESSAGE_LENGTH = 500;
 const LOGOUT_REQUEST_TIMEOUT_MS = 5000;
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
-function startReconnectModeSafe() {
-    window.WBReconnect?.start?.();
-}
-
-function stopReconnectModeSafe() {
-    window.WBReconnect?.stop?.();
-}
-
-function getReconnectStateSafe() {
-    if (window.WBReconnect?.isActive?.()) {
-        return { active: true };
-    }
-    return null;
-}
-
 // CSRF token helper
 function getCsrfToken() {
     const token = document.querySelector('meta[name="csrf-token"]')?.content
@@ -49,7 +34,6 @@ function getRequiredCsrfToken() {
     return token;
 }
 
-// Ensure specific session cleanup rather than nuking all sessionStorage
 function clearSessionData() {
     // Clear the onboarding "shown this session" marker so it reappears after the
     // next login. The key is versioned (wb_onboarding_shown_<version>), so remove
@@ -66,7 +50,6 @@ function clearSessionData() {
     } catch (_err) {
         // Restricted browser modes may disable storage entirely.
     }
-    // Add targeted removeItem() calls here in the future
 }
 
 // Logout
@@ -173,7 +156,7 @@ async function api(method, url, data = null, opts = {}) {
             throw new ApiError('Request timed out', 'TIMEOUT');
         }
         // Actual network failure (connection refused, DNS, etc.)
-        startReconnectModeSafe();
+        window.WBReconnect?.start?.();
         throw new ApiError('Trying to reconnect ...', 'NETWORK_ERROR');
     } finally {
         if (timeoutId) clearTimeout(timeoutId);
@@ -183,11 +166,11 @@ async function api(method, url, data = null, opts = {}) {
     }
 
     if ([502, 503, 504].includes(res.status)) {
-        startReconnectModeSafe();
+        window.WBReconnect?.start?.();
         throw new ApiError('Trying to reconnect ...', 'SERVER_UNAVAILABLE');
     } else if (res.ok) {
-        if (getReconnectStateSafe()?.active) {
-            stopReconnectModeSafe();
+        if (window.WBReconnect?.isActive?.()) {
+            window.WBReconnect?.stop?.();
         }
     }
 

@@ -110,7 +110,7 @@ The page can reveal:
 
 The page does **not** expose user lists, peer configuration, or administrative controls.
 
-Because the endpoint is intentionally lightweight and unauthenticated for VPN clients, it should still be treated as operational telemetry and exposed carefully behind the intended network boundary.
+The endpoint is unauthenticated for VPN clients. Treat it as operational telemetry and expose it only inside the intended network boundary.
 
 ## Rate Limiting
 
@@ -122,7 +122,7 @@ If you maintain external monitoring checks, keep that limit in mind when choosin
 
 ## Monitoring Guidance
 
-This page is HTML-only today. For monitoring, prefer simple HTTP checks such as:
+The page is HTML-only. For monitoring, use HTTP checks such as:
 
 - Expect HTTP `200` when the page is enabled and accessible
 - Expect HTTP `403` from unauthorized networks
@@ -152,7 +152,7 @@ If the page identifies the wrong client IP:
 
 1. Check whether the socket peer is loopback or inside `WIREBUDDY_TRUSTED_PROXIES`.
 2. Confirm the proxy sends `X-Forwarded-For` or `X-Real-IP`.
-3. Ensure the forwarded IP actually belongs to a WireGuard client network.
+3. Check that the forwarded IP belongs to a WireGuard client network.
 
 ### Disabled Page Appears
 

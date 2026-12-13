@@ -11,6 +11,7 @@ Onboarding path for new operators: choosing an installation method, a fast Docke
 | `installation.md` | Installation methods overview: Docker installation, then links to `quick-start.md` / `docker.md` for sysctl, `.env`, Compose, docker run and updating; local development, post-installation, reverse proxy tabs (Caddy reproduces the root `Caddyfile`, plus Nginx and Traefik), firewall, next steps |
 | `quick-start.md` | Step-by-step: prerequisites, clone, configure `.env` (secret key generation), enable IP forwarding and conntrack accounting, start, sign in, reverse proxy; troubleshooting and updating |
 | `docker.md` | Docker setup: prerequisites, compose file, included security hardening, persistent data, custom port/bind address, reverse proxy, docker run, health checks, updating, managing the container, remote node, troubleshooting |
+| `host-updater.md` | Optional digest-pinned host updater for enrolled hosts (`tools/host-updater/`): run sequence, enrolment checklist, timer, canary/fleet rollout, limits |
 | `first-steps.md` | After first login: replace the temporary admin password (printed once on the console at first start), set public server address, create/start an interface, add a peer, import client config, verify tunnel, optional services |
 
 ## For AI Agents

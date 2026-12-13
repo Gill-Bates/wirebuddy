@@ -119,7 +119,7 @@ class ParsedRule:
 			# Exact match or subdomain match
 			if d == self.domain:
 				return True
-			return bool(d.endswith("." + self.domain))
+			return d.endswith("." + self.domain)
 		if self.wildcard is not None:
 			# Match against full domain and all parent segments
 			# e.g., ||ads*.com^ should match "ads1.com" and "sub.ads1.com"
@@ -128,8 +128,6 @@ class ParsedRule:
 			for i in range(len(parts)):
 				candidate = ".".join(parts[i:])
 				if matcher is not None and matcher.match(candidate):
-					return True
-				if matcher is None and fnmatch.fnmatch(candidate, self.wildcard):
 					return True
 			return False
 		if self.regex is not None:

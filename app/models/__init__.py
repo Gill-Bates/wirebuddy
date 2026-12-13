@@ -22,11 +22,9 @@ from .users import (
 )
 
 __all__ = [
-	# Users
 	"LoginRequest",
 	"PasswordChangeRequest",
 	"PeerConfig",
-	# Peers
 	"PeerCreate",
 	"PeerPublic",
 	"PeerStats",

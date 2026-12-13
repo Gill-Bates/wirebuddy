@@ -15,6 +15,7 @@ token-refresh helpers reject non-positive durations.
 from __future__ import annotations
 
 import importlib
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -396,16 +397,18 @@ def test_connect_tightens_group_writable_data_dir(tmp_path):
 class _FakeWireGuardHost:
 	"""In-memory stand-in for wg, wg-quick and ip, tracking files, peers and routes."""
 
-	def __init__(self, wg, conf_dir, *, fail_up: dict[str, int], show_interfaces_fails: bool = False):
+	def __init__(self, wg, conf_dir, *, fail_up: dict[str, int], show_interfaces_fails: bool = False, fail_peer_set: frozenset[str] = frozenset()):
 		self.wg = wg
 		self.conf_dir = conf_dir
 		self.fail_up = fail_up
+		self.fail_peer_set = fail_peer_set
 		self.show_interfaces_fails = show_interfaces_fails
 		self.running: set[str] = set()
 		self.runtime_conf: dict[str, str] = {}
 		self.peers: dict[str, dict[str, tuple[str, str, str]]] = {}
 		self.routes: set[tuple[str, str]] = set()
 		self.quick_calls: list[tuple[str, str]] = []
+		self.down_conf: list[tuple[str, str]] = []
 
 	def start(self, name: str, peers: dict[str, str]) -> None:
 		self.running.add(name)
@@ -430,6 +433,11 @@ class _FakeWireGuardHost:
 		raise AssertionError(f"unexpected command {cmd}")
 
 	def _quick(self, verb, name):
+		if verb == "down":
+			# wg-quick takes the hooks from the file it is pointed at (a snapshot path or the live <name>.conf).
+			source = Path(name) if "/" in name else self.conf_dir / f"{name}.conf"
+			name = source.stem
+			self.down_conf.append((name, source.read_text()))
 		self.quick_calls.append((verb, name))
 		if verb == "up":
 			if self.fail_up.get(name, 0) > 0:
@@ -458,6 +466,8 @@ class _FakeWireGuardHost:
 			iface, key = args[1], args[3]
 			if args[4] == "remove":
 				self.peers.get(iface, {}).pop(key, None)
+			elif key in self.fail_peer_set:
+				return 1, "", "simulated wg set failure"
 			else:
 				ip = args[5]
 				endpoint = args[args.index("endpoint") + 1] if "endpoint" in args else "(none)"
@@ -547,6 +557,88 @@ def test_apply_config_failure_restores_files_peers_and_routes_of_three_interface
 	assert ("down", "wg0") not in host.quick_calls and ("up", "wg0") not in host.quick_calls
 	for name in host.running:
 		assert host.runtime_conf[name] == host.files()[f"{name}.conf"]
+
+
+def test_apply_config_peer_sync_failure_after_reload_restores_interface_and_peers(wg_host):
+	"""A failing `wg set` in the peer phase rolls back the already reloaded interface, not only its peers."""
+	wg, _conf_dir, make = wg_host
+	old_peer, new_peer = _wg_key(100), _wg_key(101)
+	host = make(fail_up={}, fail_peer_set=frozenset({new_peer}))
+	wg._write_interface_config("wg0", _wg_iface(wg, "wg0", 1, 51820), "eth0")
+	host.start("wg0", {old_peer: "10.1.0.2/32"})
+	before = host.state()
+	payload = {
+		"config_version": "v2",
+		"interfaces": [_wg_iface_payload("wg0", 1, 51999)],
+		"peers": [{"interface": "wg0", "public_key": new_peer, "peer_address": "10.1.0.3/32"}],
+	}
+
+	with pytest.raises(RuntimeError, match="wg set failure"):
+		wg._apply_config_locked(payload)
+
+	assert ("up", "wg0") in host.quick_calls, "the reload must have succeeded before the peer phase failed"
+	assert host.state() == before
+	assert host.runtime_conf["wg0"] == host.files()["wg0.conf"]
+
+
+def _phy_of(conf: str) -> str:
+	return re.search(r"POSTROUTING -o (\S+) -j MASQUERADE", next(line for line in conf.splitlines() if line.startswith("PostDown")))[1]
+
+
+def test_node_reload_tears_down_with_the_hooks_that_were_applied(wg_host, monkeypatch):
+	"""A changed default-route interface rewrites the hooks before the reload; down must still run the old PostDown."""
+	wg, conf_dir, make = wg_host
+	host = make(fail_up={})
+	payload = {"config_version": "v1", "interfaces": [_wg_iface_payload("wg0", 1, 51820)], "peers": []}
+	wg._apply_config_locked(payload)
+	assert (conf_dir / ".applied" / "wg0.conf").is_file()
+
+	monkeypatch.setattr(wg, "_get_default_route_iface", lambda: "eth1")
+	wg._apply_config_locked({**payload, "config_version": "v2"})
+
+	assert _phy_of(host.files()["wg0.conf"]) == "eth1"
+	assert [(n, _phy_of(c)) for n, c in host.down_conf] == [("wg0", "eth0")]
+	assert _phy_of((conf_dir / ".applied" / "wg0.conf").read_text()) == "eth1"
+
+
+def test_node_snapshot_is_dropped_by_down_and_follows_failed_up_by_real_state(wg_host):
+	wg, conf_dir, make = wg_host
+	host = make(fail_up={"wg0": 1})
+	wg._write_interface_config("wg0", _wg_iface(wg, "wg0", 1, 51820), "eth0")
+	snapshot = conf_dir / ".applied" / "wg0.conf"
+
+	with pytest.raises(RuntimeError, match="wg-quick"):
+		wg._wg_quick_up("wg0")
+	assert not snapshot.exists(), "a failed up of an interface that is not running leaves no snapshot"
+
+	wg._wg_quick_up("wg0")
+	assert snapshot.is_file()
+	assert wg._wg_quick_down("wg0")[0] == 0
+	assert not snapshot.exists()
+
+	# A timed-out up that actually brought the interface up keeps a snapshot.
+	real_quick = host._quick
+
+	def up_then_fail(verb, name):
+		if verb == "up":
+			real_quick("up", name)
+			host.fail_up["wg0"] = 0
+			return -1, "", "timeout"
+		return real_quick(verb, name)
+
+	host._quick = up_then_fail
+	with pytest.raises(RuntimeError, match="timeout"):
+		wg._wg_quick_up("wg0")
+	assert snapshot.is_file()
+
+	# A failed up on an interface that already runs must not replace the snapshot.
+	wg._write_interface_config("wg0", _wg_iface(wg, "wg0", 1, 51820), "eth0")
+	snapshot.write_text("# applied\n")
+	host.fail_up["wg0"] = 1
+	host._quick = real_quick
+	with pytest.raises(RuntimeError):
+		wg._wg_quick_up("wg0")
+	assert snapshot.read_text() == "# applied\n"
 
 
 def test_apply_config_aborts_untouched_when_running_interfaces_cannot_be_queried(wg_host):
@@ -650,3 +742,136 @@ def test_node_speedtest_passes_no_geoip_country_resolver(monkeypatch):
 	monkeypatch.setattr(gillbates_speedtest, "run_speedtest", run)
 	assert asyncio.run(daemon._run_node_speedtest(_Client(), "https://master.example", "secret", "")) is True
 	assert "country_resolver" not in seen
+
+
+def test_failed_nightly_speedtest_backs_off_before_retrying(monkeypatch):
+	"""Inside the night window the scheduled wait is 0, so a failed run must not retry back-to-back."""
+	import asyncio
+
+	_import_wg_manager()
+	from app.node import daemon
+
+	shutdown = asyncio.Event()
+	runs: list[int] = []
+	sleeps: list[float] = []
+
+	async def failing_run(*_args):
+		runs.append(1)
+		if len(runs) >= 2:
+			shutdown.set()
+		return False
+
+	async def recording_sleep(seconds, _event):
+		sleeps.append(seconds)
+		return seconds > 0
+
+	monkeypatch.setattr(daemon, "_read_last_speedtest_run", lambda: None)
+	monkeypatch.setattr(daemon, "_seconds_until_night_window", lambda: 0.0)
+	monkeypatch.setattr(daemon, "_run_node_speedtest", failing_run)
+	monkeypatch.setattr(daemon, "_interruptible_sleep", recording_sleep)
+
+	asyncio.run(daemon._speedtest_scheduler(None, "https://master.example", "secret", "", shutdown))
+
+	assert len(runs) == 1
+	assert sleeps == [0.0, daemon._SPEEDTEST_RETRY_DELAY_SECONDS]
+
+
+@pytest.mark.parametrize(
+	"chunks",
+	[
+		[b"event: a\ndata: x\n\n"],
+		[b"event: a\r\ndata: x\r\n\r\n"],
+		[b"event: a\rdata: x\r\r"],
+		[b"event: a\r", b"\ndata: x\r", b"\n\r", b"\n"],
+	],
+	ids=["lf", "crlf", "cr", "crlf-split-across-chunks"],
+)
+def test_sse_line_reader_accepts_every_spec_line_ending(chunks):
+	import asyncio
+
+	_import_wg_manager()
+	from app.node import daemon
+
+	class _Response:
+		async def aiter_bytes(self):
+			for chunk in chunks:
+				yield chunk
+
+	async def collect():
+		return [line async for line in daemon._aiter_bounded_lines(_Response(), 1024)]
+
+	assert asyncio.run(collect()) == ["event: a", "data: x", ""]
+
+
+def _generated_hooks(address: str, address6: str | None = None, outbound: str = "ens3") -> tuple[str, str]:
+	import ipaddress
+
+	from app.utils.wireguard_hooks import build_default_firewall_rules
+
+	v6 = str(ipaddress.ip_interface(address6).network) if address6 else None
+	return build_default_firewall_rules(str(ipaddress.ip_interface(address).network), v6, outbound)
+
+
+def _legacy_interfaces_db() -> sqlite3.Connection:
+	"""In-memory database whose interfaces table predates the hooks_auto column."""
+	rt._ensure_sqlite_adapters()
+	old = sqlite3.connect(":memory:", detect_types=sqlite3.PARSE_DECLTYPES)
+	old.row_factory = sqlite3.Row
+	old.execute(
+		"""
+		CREATE TABLE interfaces (
+			id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, private_key TEXT NOT NULL,
+			public_key TEXT NOT NULL, address TEXT NOT NULL, address6 TEXT, listen_port INTEGER NOT NULL DEFAULT 51820,
+			client_endpoint_port INTEGER, dns TEXT, post_up TEXT, post_down TEXT,
+			is_enabled INTEGER NOT NULL DEFAULT 1, show_on_dashboard INTEGER NOT NULL DEFAULT 1,
+			created_at timestamp NOT NULL, updated_at timestamp NOT NULL
+		)
+		"""
+	)
+	return old
+
+
+def _insert_legacy_interface(old: sqlite3.Connection, name: str, address: str, address6: str | None, post_up, post_down) -> None:
+	old.execute(
+		"INSERT INTO interfaces (name, private_key, public_key, address, address6, post_up, post_down, created_at, updated_at) "
+		"VALUES (?, 'k', 'p', ?, ?, ?, ?, ?, ?)",
+		(name, address, address6, post_up, post_down, utcnow(), utcnow()),
+	)
+
+
+def test_init_schema_flags_only_exact_generated_hooks_on_existing_interfaces():
+	"""Existing rows get hooks_auto=1 only when both hooks equal the generated defaults for their own subnets."""
+	old = _legacy_interfaces_db()
+	try:
+		up, down = _generated_hooks("10.13.13.1/24", "fd13::1/64")
+		_insert_legacy_interface(old, "wg0", "10.13.13.1/24", "fd13::1/64", up, down)
+		# Edited hook, stale subnet, one NULL hook and a custom pair must all stay user-defined.
+		_insert_legacy_interface(
+			old, "wg1", "10.13.14.1/24", None, _generated_hooks("10.13.14.1/24")[0] + "; ip link show %i", _generated_hooks("10.13.14.1/24")[1]
+		)
+		_insert_legacy_interface(old, "wg2", "10.13.15.1/24", None, *_generated_hooks("10.13.99.1/24"))
+		_insert_legacy_interface(old, "wg3", "10.13.16.1/24", None, _generated_hooks("10.13.16.1/24")[0], None)
+		_insert_legacy_interface(old, "wg4", "10.13.17.1/24", None, "iptables -A FORWARD -i %i -j ACCEPT", "iptables -D FORWARD -i %i -j ACCEPT")
+		old.commit()
+		init_schema(old)
+		flags = {r["name"]: r["hooks_auto"] for r in old.execute("SELECT name, hooks_auto FROM interfaces")}
+		assert flags == {"wg0": 1, "wg1": 0, "wg2": 0, "wg3": 0, "wg4": 0}
+		# A second run neither re-decides nor fails.
+		old.execute("UPDATE interfaces SET hooks_auto = 0 WHERE name = 'wg0'")
+		old.commit()
+		init_schema(old)
+		assert old.execute("SELECT hooks_auto FROM interfaces WHERE name = 'wg0'").fetchone()[0] == 0
+	finally:
+		old.close()
+
+
+def test_fresh_schema_has_hooks_auto_and_db_layer_round_trips_it(conn):
+	from app.db.sqlite_interfaces import create_interface, get_interface, update_interface
+
+	create_interface(conn, "wg0", "k", "p", "10.13.13.1/24", post_up="u", post_down="d", hooks_auto=True)
+	assert get_interface(conn, "wg0")["hooks_auto"] == 1
+	# Omitted hooks_auto keeps the stored value; an explicit False clears it.
+	update_interface(conn, "wg0", "10.13.13.1/24", None, 51820, None, "u", "d")
+	assert get_interface(conn, "wg0")["hooks_auto"] == 1
+	update_interface(conn, "wg0", "10.13.13.1/24", None, 51820, None, "u2", "d", hooks_auto=False)
+	assert get_interface(conn, "wg0")["hooks_auto"] == 0

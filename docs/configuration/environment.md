@@ -377,10 +377,10 @@ Default: disabled. With the flag off and the built-in HTTPS listener off,
 plaintext authentication is allowed but logs a warning, so plain-HTTP LAN
 installs keep working.
 
-This flag is independent of **Settings → General → Serve GUI over HTTPS**:
-enabling the built-in HTTPS listener already forces the same rejection, and
-this variable additionally enforces it when the listener is off (for example
-behind a TLS-terminating reverse proxy). See
+This flag is independent of **Settings → General → Serve GUI over HTTPS**.
+The built-in HTTPS listener already forces the same rejection. The variable
+enforces it when the listener is off, for example behind a TLS-terminating
+reverse proxy. See
 [Security Configuration](security.md).
 
 ### `WIREBUDDY_RATE_LIMIT_UI_HEAVY`

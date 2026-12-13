@@ -157,17 +157,7 @@ async function startPasskeyLogin() {
 
 // Conditional UI (autofill) passkey login
 async function startConditionalPasskeyLogin() {
-    const supported = typeof window.PublicKeyCredential?.isConditionalMediationAvailable === 'function';
-    if (!supported) return;
-
-    let available = false;
-    try {
-        available = await window.PublicKeyCredential.isConditionalMediationAvailable();
-    } catch {
-        return;
-    }
-    if (!available) return;
-
+    // initPasskeys has already confirmed conditional mediation is available.
     try {
         conditionalAbortController = new AbortController();
         await executePasskeyLogin({

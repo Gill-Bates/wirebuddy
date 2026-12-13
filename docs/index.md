@@ -4,8 +4,8 @@ hide:
 ---
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Gill-Bates/wirebuddy/main/.github/img/wirebuddy_black.svg" width="400" alt="WireBuddy Logo" class="wb-logo-light">
-  <img src="https://raw.githubusercontent.com/Gill-Bates/wirebuddy/main/.github/img/wirebuddy_white.svg" width="400" alt="WireBuddy Logo" class="wb-logo-dark">
+  <img src="https://raw.githubusercontent.com/Gill-Bates/wirebuddy/main/.github/img/wirebuddy_black.svg#only-light" width="400" alt="WireBuddy Logo">
+  <img src="https://raw.githubusercontent.com/Gill-Bates/wirebuddy/main/.github/img/wirebuddy_white.svg#only-dark" width="400" alt="WireBuddy Logo">
 </p>
 
 <p align="center">
@@ -88,7 +88,7 @@ WireBuddy is a web interface for managing WireGuard VPN servers with built-in DN
 
 ## Quick Start
 
-Get WireBuddy up and running in minutes:
+Run WireBuddy with Docker Compose:
 
 ```bash
 git clone https://github.com/Gill-Bates/wirebuddy.git
@@ -133,12 +133,13 @@ hardening are described in the [Security Overview](security/overview.md).
 [:fontawesome-brands-github: GitHub Repository](https://github.com/Gill-Bates/wirebuddy){ .md-button }
 [:fontawesome-brands-docker: Docker Hub](https://hub.docker.com/r/giiibates/wirebuddy){ .md-button }
 [:material-bug: Report Issues](https://github.com/Gill-Bates/wirebuddy/issues){ .md-button }
+[:material-history: Changelog](changelog.md){ .md-button }
 
 </div>
 
 ## License
 
-WireBuddy is licensed under the [MIT License](https://github.com/Gill-Bates/wirebuddy/blob/main/LICENSE).
+WireBuddy is licensed under the [MIT License](license.md).
 
 ---
 

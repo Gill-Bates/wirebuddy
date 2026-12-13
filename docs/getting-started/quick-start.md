@@ -4,11 +4,11 @@ title: Quick Start
 
 # Quick Start Guide
 
-Get WireBuddy running in under 5 minutes with Docker.
+Run WireBuddy with Docker Compose on a Linux host.
 
 ## Prerequisites
 
-Before you begin, ensure you have:
+You need:
 
 - Docker Engine 20.10+ and the Docker Compose v2 plugin (the `docker compose` command)
 - Linux host (amd64 or arm64)
@@ -86,8 +86,9 @@ Verify it's enabled:
 
 ```bash
 cat /proc/sys/net/netfilter/nf_conntrack_acct
-# Should output: 1
 ```
+
+The output must be `1`.
 
 !!! warning "Without Conntrack Accounting"
     Country and ASN traffic charts will show no data. WireBuddy will log a warning but continue to function.
@@ -108,13 +109,13 @@ docker compose --env-file .env -f docker/docker-compose.yml logs -f wirebuddy
 
 Open your browser and navigate to:
 
-```
+```text
 http://localhost:8000
 ```
 
 Or access from your network using the server's IP address:
 
-```
+```text
 http://YOUR_SERVER_IP:8000
 ```
 
@@ -142,30 +143,7 @@ Now that WireBuddy is running:
 
 ## Troubleshooting
 
-!!! bug "Common Issues"
-    
-    **Container won't start:**
-    ```bash
-    # Check logs
-    docker compose --env-file .env -f docker/docker-compose.yml logs wirebuddy
-    
-    # Verify network mode
-    docker inspect wirebuddy | grep NetworkMode
-    # Should show: "host"
-    ```
-    
-    **Can't access web interface:**
-    - Verify port 8000 is not blocked by firewall
-    - Check if another service is using port 8000:
-      ```bash
-      sudo netstat -tulpn | grep :8000
-      ```
-    
-    **Traffic charts show no data:**
-    - Verify conntrack accounting is enabled (see Step 4)
-    - Check WireBuddy logs for warnings
-
-For more help, see the [Troubleshooting](../troubleshooting.md) page or [open an issue](https://github.com/Gill-Bates/wirebuddy/issues).
+See [Troubleshooting](../troubleshooting.md) or [open an issue](https://github.com/Gill-Bates/wirebuddy/issues).
 
 ## Updating WireBuddy
 

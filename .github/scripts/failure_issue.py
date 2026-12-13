@@ -33,6 +33,7 @@ RUN_URL_RE = re.compile(
 	r"actions/runs/[0-9]{1,12}/attempts/[0-9]{1,12}(?![A-Za-z0-9/_-])"
 )
 TITLE_MAX = 120
+DETAIL_MAX = 500
 GH_TIMEOUT_SECONDS = 60
 SEARCH_LIMIT = 100
 LIST_LIMIT = 1000
@@ -115,11 +116,16 @@ def mentions_run(repo: str, number: int, url: str) -> bool:
 	return any(match.group(0) == url for text in texts for match in RUN_URL_RE.finditer(text))
 
 
-def build_body(workflow: str, event: str, url: str) -> str:
+def build_body(workflow: str, event: str, url: str, detail: str = "") -> str:
 	stamp = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
+	detail = " ".join(detail.split())
+	if len(detail) > DETAIL_MAX:
+		detail = detail[: DETAIL_MAX - 3] + "..."
+	cause = f"Detail: {detail}\n\n" if detail else ""
 	return (
 		f"The scheduled workflow **{workflow}** failed ({event}, {stamp}).\n\n"
 		f"Run: {url}\n\n"
+		f"{cause}"
 		"The run summary lists the affected packages and the failed step. This issue "
 		"stays open while the failure recurs; a later failed run adds a comment. "
 		"Close it once a run is green again."
@@ -133,6 +139,7 @@ def run(args: argparse.Namespace) -> None:
 		os.environ.get("GITHUB_WORKFLOW", "unknown workflow"),
 		os.environ.get("GITHUB_EVENT_NAME", "unknown event"),
 		url,
+		args.detail,
 	)
 	number = find_issue(repo, args.title)
 	if number is None:
@@ -149,6 +156,7 @@ def run(args: argparse.Namespace) -> None:
 def build_parser() -> argparse.ArgumentParser:
 	parser = argparse.ArgumentParser(description=(__doc__ or "").strip().splitlines()[0])
 	parser.add_argument("--title", required=True, help="Exact title of the one tracking issue")
+	parser.add_argument("--detail", default="", help="Optional one-line cause shown in the issue text, e.g. a release mismatch")
 	return parser
 
 

@@ -12,7 +12,7 @@ Configure upstream DNS-over-TLS servers:
 
 Format: `IP@PORT#HOSTNAME`
 
-```
+```text
 1.1.1.1@853#cloudflare-dns.com
 9.9.9.9@853#dns.quad9.net
 ```
@@ -26,28 +26,28 @@ Format: `IP@PORT#HOSTNAME`
 ### Popular Upstream Providers
 
 ??? example "Cloudflare DNS"
-    ```
+    ```text
     1.1.1.1@853#cloudflare-dns.com
     1.0.0.1@853#cloudflare-dns.com
     ```
     Privacy-focused, fast global network.
 
 ??? example "Quad9"
-    ```
+    ```text
     9.9.9.9@853#dns.quad9.net
     149.112.112.112@853#dns.quad9.net
     ```
     Security-focused with malware blocking.
 
 ??? example "AdGuard DNS"
-    ```
+    ```text
     94.140.14.14@853#dns.adguard.com
     94.140.15.15@853#dns.adguard.com
     ```
     Ad-blocking at the DNS level.
 
 ??? example "Google DNS"
-    ```
+    ```text
     8.8.8.8@853#dns.google
     8.8.4.4@853#dns.google
     ```
@@ -158,7 +158,7 @@ WireBuddy's DNS resolver (Unbound) is fully dual-stack capable, supporting both 
 
 Specify both IPv4 and IPv6 upstream servers:
 
-```
+```text
 1.1.1.1@853#cloudflare-dns.com
 2606:4700:4700::1111@853#cloudflare-dns.com
 ```
@@ -210,7 +210,7 @@ DNSSEC validates DNS responses cryptographically, protecting against:
 
 DNSSEC requires the root trust anchor file:
 
-```
+```text
 /var/lib/unbound/root.key
 ```
 
@@ -234,10 +234,10 @@ Look for `ad` (Authenticated Data) flag in the response.
 
 Options are **No Logs**, 7, 30, 90, 180, or 365 days. The default is 7 days.
 
-Raw query logs dominate the footprint and scale with query volume, not with time
-alone, so the same retention window costs very differently across deployments.
-**Settings → Logs** reports the actual size on disk for this instance — use that
-figure rather than an estimate when sizing a volume. Per-peer query logging can be
+Raw query logs dominate the footprint and scale with query volume. The same
+retention window therefore needs very different disk space on different
+deployments. **Settings → Logs** reports the actual size on disk; use that
+figure to size a volume. Per-peer query logging can be
 switched off for high-volume devices, and the TSDB trend aggregates are small
 regardless of raw-log retention.
 
@@ -256,7 +256,7 @@ DNS data uses dual storage:
 
 Raw query logs are stored at:
 
-```
+```text
 /app/data/dns/queries/
 ```
 
@@ -299,10 +299,10 @@ Each peer can have custom blocklist selection:
 
 | Option | Behavior |
 |--------|----------|
-| **Use Ad-blocking DNS (WireBuddy) enabled + all blocklists selected** | Use all globally enabled blocklists |
-| **Use Ad-blocking DNS (WireBuddy) enabled + subset selected** | Apply only the selected blocklists to this peer |
-| **Use Ad-blocking DNS (WireBuddy) enabled + no blocklists selected** | Keep WireBuddy DNS, but disable blocklist enforcement for this peer |
-| **Use Ad-blocking DNS (WireBuddy) disabled** | Client falls back to Cloudflare (`1.1.1.1`) and Quad9 (`9.9.9.9`) |
+| **Use DNS ad-blocking (WireBuddy) enabled + all blocklists selected** | Use all globally enabled blocklists |
+| **Use DNS ad-blocking (WireBuddy) enabled + subset selected** | Apply only the selected blocklists to this peer |
+| **Use DNS ad-blocking (WireBuddy) enabled + no blocklists selected** | Keep WireBuddy DNS, but disable blocklist enforcement for this peer |
+| **Use DNS ad-blocking (WireBuddy) disabled** | Client falls back to Cloudflare (`1.1.1.1`) and Quad9 (`9.9.9.9`) |
 
 ### Use Cases
 
@@ -317,7 +317,7 @@ Each peer can have custom blocklist selection:
 
 When creating or editing peers:
 
-1. Enable **Use Ad-blocking DNS (WireBuddy)** to route DNS through the VPN
+1. Enable **Use DNS ad-blocking (WireBuddy)** to route DNS through the VPN
 2. WireBuddy injects the interface gateway IP into the generated client configuration
 3. Optionally select a per-peer blocklist profile in **Active Blocklists**
 

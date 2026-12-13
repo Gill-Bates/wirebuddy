@@ -10,7 +10,8 @@
  * 4. .wb-btn-toolbar - Toolbar action button
  * 5. Semantic variants: -primary, -danger, -success
  *
- * All buttons automatically meet touch target requirements.
+ * Buttons keep the form-control minimum height (--wb-input-height);
+ * icon buttons use --wb-touch-target-min.
  */
 
 /* ============================================

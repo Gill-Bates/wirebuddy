@@ -167,7 +167,7 @@ dig @10.13.13.1 example.com
 ```
 
 Verify the queried address is the selected interface's address, the peer has
-**Use Ad-blocking DNS (WireBuddy)** enabled, and at least one global blocklist is
+**Use DNS ad-blocking (WireBuddy)** enabled, and at least one global blocklist is
 enabled under **Settings → DNS**. Select **Update Blocklists** after changing
 sources. Per-peer list selection and DNS logging are configured in the peer form.
 
@@ -282,7 +282,7 @@ setup.
 
 ## Let’s Encrypt failures
 
-HTTP-01 requires public DNS and inbound TCP/80. Ensure the reverse proxy forwards
+HTTP-01 requires public DNS and inbound TCP/80. The reverse proxy must forward
 `/.well-known/acme-challenge/` to WireBuddy. Use the staging checkbox while
 testing to avoid production rate limits.
 

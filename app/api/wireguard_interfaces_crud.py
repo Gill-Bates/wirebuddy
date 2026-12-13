@@ -12,7 +12,6 @@ import contextlib
 import hashlib
 import ipaddress
 import logging
-import re
 import sqlite3
 from pathlib import Path
 
@@ -60,10 +59,21 @@ from ..utils.config import WG_CONFIG_PATH
 from ..utils.deps import get_config, get_conn, get_tsdb_dir
 from ..utils.rate_limit import RATE_LIMIT_HEAVY, rate_limit
 from ..utils.vault import encrypt as vault_encrypt
+from ..utils.wireguard_hooks import (
+	build_default_firewall_rules,
+	generated_hooks_outbound_iface,
+)
 from .auth import require_admin
 from .response import ok_response
 from .wireguard_config import _validate_hook, write_interface_config
-from .wireguard_utils import generate_keypair, run_wg_command, validate_interface_name
+from .wireguard_utils import (
+	discard_applied_snapshot,
+	generate_keypair,
+	run_wg_command,
+	validate_interface_name,
+	wg_quick_down,
+	wg_quick_up,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -73,10 +83,6 @@ _UNSET = object()
 router = APIRouter()
 
 __all__ = ["InterfaceCreate", "InterfaceUpdate", "router"]
-
-# Outbound interface names must use this restricted character set.
-_OUTBOUND_IFACE_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -225,8 +231,8 @@ def _validate_interface_addresses(
 	IPv4 subnets the peer allocator cannot serve (larger than /16).
 
 	Raises:
-		HTTPException(422): On invalid format, wrong IP version, or a
-			host-only prefix (interfaces need a subnet, not a /32 or /128).
+	        HTTPException(422): On invalid format, wrong IP version, or a
+	                host-only prefix (interfaces need a subnet, not a /32 or /128).
 	"""
 	try:
 		v4 = ipaddress.ip_interface(address)
@@ -251,7 +257,10 @@ def _validate_interface_addresses(
 		except ValueError:
 			raise HTTPException(status_code=422, detail=f"Invalid IPv6 address: {address6}")
 		if v6_obj.version != 6:
-			raise HTTPException(status_code=422, detail="address6 must be an IPv6 CIDR (e.g. fd00::1/64)")
+			raise HTTPException(
+				status_code=422,
+				detail="address6 must be an IPv6 CIDR (e.g. fd00::1/64)",
+			)
 		if v6_obj.network.prefixlen == 128:
 			raise HTTPException(
 				status_code=422,
@@ -276,7 +285,7 @@ def _check_subnet_and_port_conflicts(
 	would conflict with itself).
 
 	Raises:
-		HTTPException(409): On overlap or listen-port conflict.
+	        HTTPException(409): On overlap or listen-port conflict.
 	"""
 	for iface in existing_interfaces:
 		if exclude_name is not None and iface["name"] == exclude_name:
@@ -291,7 +300,11 @@ def _check_subnet_and_port_conflicts(
 					)
 			except ValueError as exc:
 				# Ignore malformed legacy entries but keep the diagnostic log.
-				_log.debug("Skipping invalid IPv4 address in DB for interface %s: %s", iface["name"], exc)
+				_log.debug(
+					"Skipping invalid IPv4 address in DB for interface %s: %s",
+					iface["name"],
+					exc,
+				)
 		if new_v6_net and iface["address6"]:
 			try:
 				existing_v6 = ipaddress.ip_interface(iface["address6"]).network
@@ -302,7 +315,11 @@ def _check_subnet_and_port_conflicts(
 					)
 			except ValueError as exc:
 				# Ignore malformed legacy entries but keep the diagnostic log.
-				_log.debug("Skipping invalid IPv6 address in DB for interface %s: %s", iface["name"], exc)
+				_log.debug(
+					"Skipping invalid IPv6 address in DB for interface %s: %s",
+					iface["name"],
+					exc,
+				)
 		if iface["listen_port"] == new_listen_port:
 			raise HTTPException(
 				status_code=409,
@@ -359,90 +376,60 @@ class InterfaceUpdate(BaseModel):
 	)
 
 
-def _build_default_firewall_rules(
-	v4_subnet: str,
-	v6_subnet: str | None,
-	outbound_iface: str = "eth0",
-) -> tuple[str, str]:
-	"""Build default PostUp/PostDown iptables rules for NAT and DNS."""
-	if not _OUTBOUND_IFACE_RE.fullmatch(outbound_iface):
-		raise ValueError(f"Suspicious outbound interface name: {outbound_iface!r}")
-	try:
-		v4_net = ipaddress.ip_network(v4_subnet, strict=False)
-		if v4_net.version != 4:
-			raise ValueError("v4_subnet must be IPv4")
-	except ValueError as exc:
-		raise ValueError(f"Invalid IPv4 subnet for firewall rules: {v4_subnet!r}") from exc
-
-	v6_net_str: str | None = None
-	if v6_subnet:
-		try:
-			v6_net = ipaddress.ip_network(v6_subnet, strict=False)
-			if v6_net.version != 6:
-				raise ValueError("v6_subnet must be IPv6")
-			v6_net_str = str(v6_net)
-		except ValueError as exc:
-			raise ValueError(f"Invalid IPv6 subnet for firewall rules: {v6_subnet!r}") from exc
-
-	oi = outbound_iface
-	v4_subnet_safe = str(v4_net)
-	up_rules = [
-		f"iptables -t nat -A POSTROUTING -s {v4_subnet_safe} -o {oi} -j MASQUERADE",
-		"iptables -A FORWARD -i %i -j ACCEPT",
-		"iptables -A FORWARD -o %i -j ACCEPT",
-		"iptables -A INPUT -i %i -p udp --dport 53 -j ACCEPT",
-		"iptables -A INPUT -i %i -p tcp --dport 53 -j ACCEPT",
-		"iptables -A OUTPUT -o %i -p udp --sport 53 -j ACCEPT",
-		"iptables -A OUTPUT -o %i -p tcp --sport 53 -j ACCEPT",
-		f"iptables -A OUTPUT -o {oi} -p tcp --dport 853 -j ACCEPT",
-		f"iptables -A OUTPUT -o {oi} -p udp --dport 53 -j ACCEPT",
-		f"iptables -A OUTPUT -o {oi} -p tcp --dport 53 -j ACCEPT",
-	]
-	down_rules = [
-		f"iptables -t nat -D POSTROUTING -s {v4_subnet_safe} -o {oi} -j MASQUERADE",
-		"iptables -D FORWARD -i %i -j ACCEPT",
-		"iptables -D FORWARD -o %i -j ACCEPT",
-		"iptables -D INPUT -i %i -p udp --dport 53 -j ACCEPT",
-		"iptables -D INPUT -i %i -p tcp --dport 53 -j ACCEPT",
-		"iptables -D OUTPUT -o %i -p udp --sport 53 -j ACCEPT",
-		"iptables -D OUTPUT -o %i -p tcp --sport 53 -j ACCEPT",
-		f"iptables -D OUTPUT -o {oi} -p tcp --dport 853 -j ACCEPT",
-		f"iptables -D OUTPUT -o {oi} -p udp --dport 53 -j ACCEPT",
-		f"iptables -D OUTPUT -o {oi} -p tcp --dport 53 -j ACCEPT",
-	]
-
-	if v6_net_str:
-		up_rules += [
-			f"ip6tables -t nat -A POSTROUTING -s {v6_net_str} -o {oi} -j MASQUERADE",
-			"ip6tables -A FORWARD -i %i -j ACCEPT",
-			"ip6tables -A FORWARD -o %i -j ACCEPT",
-			"ip6tables -A INPUT -i %i -p udp --dport 53 -j ACCEPT",
-			"ip6tables -A INPUT -i %i -p tcp --dport 53 -j ACCEPT",
-			"ip6tables -A OUTPUT -o %i -p udp --sport 53 -j ACCEPT",
-			"ip6tables -A OUTPUT -o %i -p tcp --sport 53 -j ACCEPT",
-			f"ip6tables -A OUTPUT -o {oi} -p tcp --dport 853 -j ACCEPT",
-			f"ip6tables -A OUTPUT -o {oi} -p udp --dport 53 -j ACCEPT",
-			f"ip6tables -A OUTPUT -o {oi} -p tcp --dport 53 -j ACCEPT",
-		]
-		down_rules += [
-			f"ip6tables -t nat -D POSTROUTING -s {v6_net_str} -o {oi} -j MASQUERADE",
-			"ip6tables -D FORWARD -i %i -j ACCEPT",
-			"ip6tables -D FORWARD -o %i -j ACCEPT",
-			"ip6tables -D INPUT -i %i -p udp --dport 53 -j ACCEPT",
-			"ip6tables -D INPUT -i %i -p tcp --dport 53 -j ACCEPT",
-			"ip6tables -D OUTPUT -o %i -p udp --sport 53 -j ACCEPT",
-			"ip6tables -D OUTPUT -o %i -p tcp --sport 53 -j ACCEPT",
-			f"ip6tables -D OUTPUT -o {oi} -p tcp --dport 853 -j ACCEPT",
-			f"ip6tables -D OUTPUT -o {oi} -p udp --dport 53 -j ACCEPT",
-			f"ip6tables -D OUTPUT -o {oi} -p tcp --dport 53 -j ACCEPT",
-		]
-
-	return "; ".join(up_rules), "; ".join(down_rules)
-
-
 # ---------------------------------------------------------------------------
 # Route handlers
 # ---------------------------------------------------------------------------
+
+
+def _resolve_create_hooks(
+	post_up: str | None,
+	post_down: str | None,
+	v4_subnet: str,
+	v6_str: str | None,
+	fields_set: frozenset[str] | set[str] = frozenset(),
+) -> tuple[str | None, str | None, bool]:
+	"""Return the PostUp/PostDown/hooks_auto to store for a new interface.
+
+	Defaults are generated only when neither hook field was sent. A hook sent by
+	the user, even explicitly empty, is a user choice: its counterpart stays empty,
+	so no unrequested counter-rule appears.
+	"""
+	if post_up or post_down:
+		return post_up, post_down, False
+	if fields_set & {"post_up", "post_down"}:
+		return None, None, False
+	v6_subnet = str(ipaddress.ip_interface(v6_str).network) if v6_str else None
+	outbound_iface = _get_default_route_iface()
+	_log.info("AUTO_DETECTED_OUTBOUND_IFACE iface=%s", outbound_iface)
+	default_up, default_down = build_default_firewall_rules(v4_subnet, v6_subnet, outbound_iface)
+	return default_up, default_down, True
+
+
+def _resolve_update_hooks(
+	iface: sqlite3.Row,
+	payload: InterfaceUpdate,
+	new_address: str,
+	new_address6: str | None,
+) -> tuple[str | None, str | None, bool]:
+	"""Return the PostUp/PostDown/hooks_auto to store for a PATCH.
+
+	Generated hooks follow an address change while ``hooks_auto`` is set; a
+	changed user value clears the flag and user hooks are never rewritten.
+	"""
+	fields_set = payload.model_fields_set
+	post_up = payload.post_up if "post_up" in fields_set else iface["post_up"]
+	post_down = payload.post_down if "post_down" in fields_set else iface["post_down"]
+	if not iface["hooks_auto"]:
+		return post_up, post_down, False
+	if post_up != iface["post_up"] or post_down != iface["post_down"]:
+		return post_up, post_down, False
+	if new_address == iface["address"] and new_address6 == iface["address6"]:
+		return post_up, post_down, True
+	outbound = generated_hooks_outbound_iface(iface["address"], iface["address6"], post_up, post_down) or _get_default_route_iface()
+	v4_subnet = str(ipaddress.ip_interface(new_address).network)
+	v6_subnet = str(ipaddress.ip_interface(new_address6).network) if new_address6 else None
+	post_up, post_down = build_default_firewall_rules(v4_subnet, v6_subnet, outbound)
+	return post_up, post_down, True
 
 
 def _persist_new_interface_sync(
@@ -455,6 +442,7 @@ def _persist_new_interface_sync(
 	v6_str: str | None,
 	post_up: str | None,
 	post_down: str | None,
+	hooks_auto: bool = False,
 	pepper: str,
 ) -> None:
 	"""Insert the interface row and write its config; undo both on failure.
@@ -485,6 +473,7 @@ def _persist_new_interface_sync(
 				dns=payload.dns,
 				post_up=post_up,
 				post_down=post_down,
+				hooks_auto=hooks_auto,
 				show_on_dashboard=payload.show_on_dashboard,
 			)
 	except HTTPException:
@@ -543,6 +532,7 @@ def _update_interface_sync(
 	dns: str | None,
 	post_up: str | None,
 	post_down: str | None,
+	hooks_auto: bool = False,
 	show_on_dashboard: bool | None,
 ) -> None:
 	"""Update the DB row and rewrite the config in one transaction.
@@ -576,6 +566,7 @@ def _update_interface_sync(
 				dns=dns,
 				post_up=post_up,
 				post_down=post_down,
+				hooks_auto=hooks_auto,
 				show_on_dashboard=show_on_dashboard,
 			)
 			write_interface_config(
@@ -601,7 +592,10 @@ def _update_interface_sync(
 			except OSError:
 				_log.exception("Failed to restore config file during rollback for %s", name)
 		# Log details server-side and return a generic message.
-		raise HTTPException(status_code=500, detail="Failed to update interface config; changes were rolled back")
+		raise HTTPException(
+			status_code=500,
+			detail="Failed to update interface config; changes were rolled back",
+		)
 
 
 def _delete_interface_sync(
@@ -619,8 +613,8 @@ def _delete_interface_sync(
 	row without a config. Blocking; call via ``run_in_threadpool``.
 
 	Returns:
-		Tuple of (peer public keys for TSDB cleanup, {node_id: new config
-		version} for the nodes that lost a keypair, cleanup warning or None).
+	        Tuple of (peer public keys for TSDB cleanup, {node_id: new config
+	        version} for the nodes that lost a keypair, cleanup warning or None).
 	"""
 	staged: Path | None = None
 	if file_exists:
@@ -649,7 +643,11 @@ def _delete_interface_sync(
 				# interface that node_interfaces rows still reference.
 				affected_node_ids = delete_node_interfaces(conn, name)
 				if affected_node_ids:
-					_log.info("INTERFACE_NODE_KEYPAIRS_DELETED name=%s nodes=%d", name, len(affected_node_ids))
+					_log.info(
+						"INTERFACE_NODE_KEYPAIRS_DELETED name=%s nodes=%d",
+						name,
+						len(affected_node_ids),
+					)
 				deleted = delete_peers_by_interface(conn, name)
 				_log.info("INTERFACE_PEERS_DELETED name=%s count=%d", name, deleted)
 				db_delete_interface(conn, name)
@@ -698,7 +696,10 @@ async def create_interface(
 	# otherwise stall every other request for up to the busy_timeout.
 	db_exists, existing_interfaces = await run_in_threadpool(_read_create_preflight_sync, conn, payload.name)
 	if db_exists:
-		raise HTTPException(status_code=409, detail=f"Interface '{payload.name}' already exists in database")
+		raise HTTPException(
+			status_code=409,
+			detail=f"Interface '{payload.name}' already exists in database",
+		)
 
 	v6_str = payload.address6 or None
 	v4, v6_str = _validate_interface_addresses(payload.address, v6_str)
@@ -721,18 +722,7 @@ async def create_interface(
 	private_key, public_key = await generate_keypair()
 
 	# Detect the outbound interface instead of assuming eth0.
-	post_up = payload.post_up
-	post_down = payload.post_down
-	if not post_up or not post_down:
-		v4_subnet = str(v4.network)
-		v6_subnet = str(ipaddress.ip_interface(v6_str).network) if v6_str else None
-		outbound_iface = _get_default_route_iface()
-		_log.info("AUTO_DETECTED_OUTBOUND_IFACE iface=%s for interface=%s", outbound_iface, payload.name)
-		default_up, default_down = _build_default_firewall_rules(v4_subnet, v6_subnet, outbound_iface)
-		if not post_up:
-			post_up = default_up
-		if not post_down:
-			post_down = default_down
+	post_up, post_down, hooks_auto = _resolve_create_hooks(payload.post_up, payload.post_down, str(v4.network), v6_str, payload.model_fields_set)
 
 	private_key_encrypted = vault_encrypt(private_key, cfg.secret_key)
 
@@ -747,10 +737,16 @@ async def create_interface(
 		v6_str=v6_str,
 		post_up=post_up,
 		post_down=post_down,
+		hooks_auto=hooks_auto,
 		pepper=cfg.secret_key,
 	)
 
-	_log.info("INTERFACE_CREATED name=%s address=%s address6=%s", payload.name, payload.address, v6_str)
+	_log.info(
+		"INTERFACE_CREATED name=%s address=%s address6=%s",
+		payload.name,
+		payload.address,
+		v6_str,
+	)
 	if post_up:
 		_log.info(
 			"INTERFACE_SCRIPT_CREATED name=%s type=PostUp fingerprint=%s",
@@ -769,13 +765,21 @@ async def create_interface(
 		existing_count = len(list(config_path.glob("*.conf")))
 		if existing_count == 1:
 			try:
-				code, _, stderr = await run_wg_command("wg-quick", "up", payload.name)
+				code, _, stderr = await wg_quick_up(payload.name)
 				if code == 0:
 					_log.info("INTERFACE_AUTO_STARTED name=%s (first interface)", payload.name)
 				else:
-					_log.warning("Failed to auto-start first interface %s: %s", payload.name, stderr)
+					_log.warning(
+						"Failed to auto-start first interface %s: %s",
+						payload.name,
+						stderr,
+					)
 			except Exception as exc:
-				_log.warning("Exception during auto-start of first interface %s: %s", payload.name, exc)
+				_log.warning(
+					"Exception during auto-start of first interface %s: %s",
+					payload.name,
+					exc,
+				)
 
 			# Auto-start Unbound DNS when first interface is created
 			try:
@@ -834,13 +838,21 @@ async def create_interface(
 				payload.name,
 			)
 	except Exception as exc:
-		_log.warning("Failed to auto-generate node keypairs for new interface %s: %s", payload.name, exc)
+		_log.warning(
+			"Failed to auto-generate node keypairs for new interface %s: %s",
+			payload.name,
+			exc,
+		)
 
 	return ok_response(data=data)
 
 
 # PATCH only: the handler applies partial updates (model_fields_set), which PUT would misstate.
-@router.patch("/interfaces/{name}", status_code=200, dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
+@router.patch(
+	"/interfaces/{name}",
+	status_code=200,
+	dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))],
+)
 async def update_interface(
 	request: Request,
 	name: str,
@@ -871,8 +883,7 @@ async def update_interface(
 	v4, v6_str = _validate_interface_addresses(new_address, v6_str, enforce_pool_size=new_address != iface["address"])
 
 	new_dns = payload.dns if "dns" in fields_set else iface["dns"]
-	new_post_up = payload.post_up if "post_up" in fields_set else iface["post_up"]
-	new_post_down = payload.post_down if "post_down" in fields_set else iface["post_down"]
+	new_post_up, new_post_down, new_hooks_auto = _resolve_update_hooks(iface, payload, new_address, v6_str)
 
 	# Check for subnet overlap / port conflict with other interfaces
 	new_v4_net = v4.network
@@ -934,13 +945,21 @@ async def update_interface(
 		dns=new_dns,
 		post_up=new_post_up,
 		post_down=new_post_down,
+		hooks_auto=new_hooks_auto,
 		show_on_dashboard=new_show_on_dashboard_db,
 	)
 
 	code, _, _ = await run_wg_command("wg", "show", name)
 
 	# Check if only show_on_dashboard was changed (no config-relevant changes)
-	config_relevant_fields = {"address", "address6", "listen_port", "dns", "post_up", "post_down"}
+	config_relevant_fields = {
+		"address",
+		"address6",
+		"listen_port",
+		"dns",
+		"post_up",
+		"post_down",
+	}
 	config_changed = bool(fields_set & config_relevant_fields)
 
 	# Only require restart if interface is active AND config was actually changed
@@ -956,7 +975,11 @@ async def update_interface(
 			for node_id, new_version in bumped.items():
 				await node_notifier.notify_config_changed(node_id, new_version)
 		except Exception:
-			_log.warning("Failed to bump node config_version after interface update: %s", name, exc_info=True)
+			_log.warning(
+				"Failed to bump node config_version after interface update: %s",
+				name,
+				exc_info=True,
+			)
 			node_bump_warning = (
 				"Interface updated, but remote nodes could not be notified of the change; they may keep running the previous configuration until the next sync."
 			)
@@ -980,7 +1003,11 @@ async def update_interface(
 	return ok_response(data=data)
 
 
-@router.delete("/interfaces/{name}", status_code=200, dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
+@router.delete(
+	"/interfaces/{name}",
+	status_code=200,
+	dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))],
+)
 async def delete_interface(
 	name: str,
 	conn: sqlite3.Connection = Depends(get_conn),
@@ -1009,7 +1036,7 @@ async def delete_interface(
 	if is_active:
 		if file_exists:
 			# Normal case: config file exists, use wg-quick
-			code, _, stderr = await run_wg_command("wg-quick", "down", name)
+			code, _, stderr = await wg_quick_down(name)
 			if code != 0:
 				_log.error("Failed to bring down interface %s via wg-quick: %s", name, stderr)
 				raise HTTPException(
@@ -1018,7 +1045,10 @@ async def delete_interface(
 				)
 		else:
 			# Orphaned interface: config file missing, use ip link commands directly
-			_log.warning("INTERFACE_DELETE_ORPHANED name=%s (no config file, using ip link)", name)
+			_log.warning(
+				"INTERFACE_DELETE_ORPHANED name=%s (no config file, using ip link)",
+				name,
+			)
 			code, _, stderr = await run_wg_command("ip", "link", "set", name, "down")
 			if code != 0:
 				_log.error("Failed to set interface %s down: %s", name, stderr)
@@ -1033,6 +1063,9 @@ async def delete_interface(
 					status_code=500,
 					detail=f"Failed to remove active interface '{name}'; delete aborted: {stderr}",
 				)
+
+	# The interface is not running any more: its applied-config snapshot is obsolete.
+	await run_in_threadpool(discard_applied_snapshot, name)
 
 	# File staging and the DB transaction run as one sync unit off the event loop.
 	peer_public_keys, node_versions, cleanup_warning = await run_in_threadpool(
@@ -1058,7 +1091,12 @@ async def delete_interface(
 		try:
 			await node_notifier.notify_config_changed(node_id, new_version)
 		except Exception as exc:
-			_log.warning("Failed to notify node %s about deleted interface %s: %s", node_id, name, exc)
+			_log.warning(
+				"Failed to notify node %s about deleted interface %s: %s",
+				node_id,
+				name,
+				exc,
+			)
 
 	# Auto-stop Unbound if no interfaces remain
 	remaining_interfaces = await run_in_threadpool(list_interfaces, conn)
@@ -1102,56 +1140,40 @@ async def get_next_subnet(
 	"""
 	interfaces = await run_in_threadpool(list_interfaces, conn)
 
-	# Collect used third octets (for 10.13.X.0/24 pattern)
-	used_v4_octets: set[int] = set()
-	# Collect used fourth hex group (for fd13:13:X::/64 pattern)
-	used_v6_groups: set[int] = set()
-	# Collect used ports
+	used_v4_nets: list[ipaddress.IPv4Network] = []
+	used_v6_nets: list[ipaddress.IPv6Network] = []
 	used_ports: set[int] = set()
 
 	for iface in interfaces:
-		# Parse IPv4 address
-		addr_v4 = iface["address"]
-		if addr_v4:
+		for value in (iface["address"], iface["address6"]):
+			if not value:
+				continue
 			try:
-				net = ipaddress.ip_interface(addr_v4)
-				octets = net.ip.packed
-				# Check if it matches 10.13.X.Y pattern
-				if octets[0] == 10 and octets[1] == 13:
-					used_v4_octets.add(octets[2])
+				net = ipaddress.ip_interface(value).network
 			except ValueError, TypeError:
-				pass
+				continue
+			if isinstance(net, ipaddress.IPv4Network):
+				used_v4_nets.append(net)
+			else:
+				used_v6_nets.append(net)
 
-		# Parse IPv6 address
-		addr_v6 = iface["address6"]
-		if addr_v6:
-			try:
-				net6 = ipaddress.ip_interface(addr_v6)
-				# Check if it matches fd13:13:X:: pattern
-				parts = net6.ip.exploded.split(":")
-				if parts[0] == "fd13" and parts[1] == "0013":
-					# Third group is the variable part
-					used_v6_groups.add(int(parts[2], 16))
-			except ValueError, TypeError:
-				pass
-
-		# Collect used port
 		port = iface["listen_port"]
 		if port:
 			used_ports.add(int(port))
 
-	# Find next available IPv4 octet (10.13.13.0/24 ... 10.13.254.0/24)
-	next_v4_octet = 13
-	while next_v4_octet in used_v4_octets and next_v4_octet <= 254:
-		next_v4_octet += 1
-	if next_v4_octet > 254:
+	# A candidate is free only if it overlaps no existing network, whatever its prefix length.
+	next_v4_octet = next(
+		(o for o in range(13, 255) if not any(ipaddress.ip_network(f"10.13.{o}.0/24").overlaps(n) for n in used_v4_nets)),
+		None,
+	)
+	if next_v4_octet is None:
 		raise HTTPException(status_code=409, detail="No available IPv4 subnets in 10.13.x.0/24 range")
 
-	# Find next available IPv6 group
-	next_v6_group = 13
-	while next_v6_group in used_v6_groups and next_v6_group <= 0xFFFF:
-		next_v6_group += 1
-	if next_v6_group > 0xFFFF:
+	next_v6_group = next(
+		(g for g in range(13, 0x10000) if not any(ipaddress.ip_network(f"fd13:13:{g:x}::/64").overlaps(n) for n in used_v6_nets)),
+		None,
+	)
+	if next_v6_group is None:
 		raise HTTPException(status_code=409, detail="No available IPv6 subnets in fd13:13:x::/64 range")
 
 	# Find next available port (start at 51820)
