@@ -347,6 +347,9 @@ class ManualOverrideBuildContractTest(unittest.TestCase):
 		self.assertIn("check-override-safe", job_block("docker-build", "meta"))
 		self.assertIn("Check that the GitHub release is available", job_block("docker-build", "meta"))
 		self.assertIn("inputs.override != true", job_block("docker-build", "meta"))
+		# Only a forced tag push turns override on without the dispatch switch; a new tag never does.
+		forced = "OVERRIDE_IMAGE: ${{ inputs.override || (github.event_name == 'push' && github.event.forced) || 'false' }}"
+		self.assertIn(forced, job_block("docker-build", "meta"))
 
 	def test_override_cleanup_waits_for_tag_prune_and_release(self):
 		job = job_block("docker-build", "prune-replaced-images")
