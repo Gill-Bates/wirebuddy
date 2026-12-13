@@ -147,6 +147,28 @@ class CheckoutContractTest(unittest.TestCase):
 					covered = any(target == path or target.startswith(path.rstrip("/") + "/") for path in paths)
 					self.assertTrue(covered, f"{name}.yml job {job_id} runs {target} outside its sparse checkout {paths}")
 
+	def test_release_jobs_separate_workflow_code_from_selected_source(self):
+		source_files = {"meta": "/pyproject.toml", "build": None, "create-release": "/CHANGELOG.md"}
+		for job_id, job in split_jobs(workflow("docker-build"))[1].items():
+			if "environment: release" not in job:
+				continue
+			with self.subTest(job=job_id):
+				checkouts = [step for step in re.split(r"(?m)^      - ", job) if "uses: actions/checkout@" in step]
+				self.assertEqual(len(checkouts), 2 if job_id in source_files else 1)
+				control = checkouts[0]
+				self.assertIn("ref: ${{ github.workflow_sha }}", control)
+				self.assertNotRegex(control, r"(?m)^\s+path:")
+				self.assertEqual(sparse_paths(control), [".github/scripts"])
+				for checkout in checkouts:
+					self.assertIn("persist-credentials: false", checkout)
+				if job_id in source_files:
+					source = checkouts[1]
+					self.assertIn("path: source", source)
+					file = source_files[job_id]
+					self.assertEqual(sparse_paths(source), [file] if file else None)
+					if file:
+						self.assertIn("sparse-checkout-cone-mode: false", source)
+
 
 class PermissionContractTest(unittest.TestCase):
 	EXPECTED_WRITES = frozenset(
@@ -193,6 +215,7 @@ class ReleaseJobContractTest(unittest.TestCase):
 		positions = [block.find(step) for step in steps]
 		self.assertNotIn(-1, positions, positions)
 		self.assertEqual(positions, sorted(positions))
+		self.assertNotIn("secrets.DOCKERHUB_TOKEN", block[: positions[-1]])
 		self.assertNotIn("continue-on-error", block)
 
 	def test_release_runs_the_ci_gate_first(self):
@@ -366,8 +389,8 @@ class ManualOverrideBuildContractTest(unittest.TestCase):
 		self.assertIn("needs.cleanup-arch-tags.result == 'success'", job)
 		self.assertIn("needs.cleanup-dockerhub-tags.result == 'success'", job)
 		self.assertIn("needs.cleanup-dockerhub-tags.result == 'skipped'", job)
-		self.assertIn("needs.promote.outputs.is_newest != 'true'", job)
-		self.assertIn("needs.meta.outputs.override != 'true'", job)
+		self.assertIn("needs.promote.outputs.is_newest == 'false'", job)
+		self.assertIn("needs.meta.outputs.override == 'false'", job)
 		meta = job_block("docker-build", "meta")
 		self.assertIn("snapshotDockerHub", meta)
 		self.assertIn("carryForwardDigests", meta)

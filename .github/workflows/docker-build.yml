@@ -63,9 +63,7 @@ jobs:
     # steps below exist to rule out.
     runs-on: ubuntu-26.04
     timeout-minutes: 10
-    # Holds the Docker Hub credentials of the is_newest listing. Every job that
-    # touches registry or release credentials references this environment, so a
-    # deployment rule on it (tags v* only) guards all of them.
+    # This job uses Docker Hub credentials after validating the source metadata.
     environment: release
     permissions:
       actions: read
@@ -91,12 +89,22 @@ jobs:
       arches: ${{ steps.matrix.outputs.arches }}
 
     steps:
-      - name: Checkout repository
+      - name: Checkout release scripts
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: .github/scripts
+
+      - name: Checkout selected source metadata
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
           ref: ${{ inputs.branch && format('refs/heads/{0}', inputs.branch) || github.sha }}
           fetch-depth: 0
+          path: source
+          sparse-checkout: /pyproject.toml
+          sparse-checkout-cone-mode: false
 
       # tomllib (stdlib) reads the version back out of pyproject.toml below and
       # the release scripts need 3.14; pinned so the runner's system Python
@@ -106,40 +114,15 @@ jobs:
         with:
           python-version: '3.14'
 
-      - name: Agent banner and job temp directory
-        run: python3 .github/scripts/ci_job_setup.py
-
-      - name: Validate Docker Hub secrets
-        env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          : "${DOCKERHUB_USERNAME:?Missing DOCKERHUB_USERNAME secret}"
-          : "${DOCKERHUB_TOKEN:?Missing DOCKERHUB_TOKEN secret}"
-
       - name: Validate and set build metadata
         id: meta
-        env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
           set -euo pipefail
 
-          if ! echo "$DOCKERHUB_USERNAME" | grep -qE '^[a-z0-9][a-z0-9_-]{2,}$'; then
-            echo "ERROR: Invalid Docker Hub username/namespace: '$DOCKERHUB_USERNAME'"
-            exit 1
-          fi
-
-          if [ ! -f pyproject.toml ]; then
-            echo "ERROR: pyproject.toml not found"
-            exit 1
-          fi
-
-          # pyproject.toml [project] version is the single source of truth -
-          # app/utils/version.py reads the same key at runtime.
-          VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])' | tr -d '[:space:]')"
-          if [ -z "$VERSION" ]; then
-            echo "ERROR: pyproject.toml has no [project] version"
+          # Read branch-controlled metadata as a Git blob without importing from that checkout.
+          VERSION="$(git -C source show HEAD:pyproject.toml | python3 -I -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["project"]["version"])')"
+          if [[ -z "$VERSION" || "$VERSION" == *$'\n'* || "$VERSION" == *$'\r'* ]]; then
+            echo "ERROR: pyproject.toml must contain a single-line [project] version."
             exit 1
           fi
 
@@ -175,8 +158,8 @@ jobs:
               exit 1
             fi
 
-            git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
-            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            git -C source fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+            if ! git -C source merge-base --is-ancestor HEAD origin/main; then
               echo "ERROR: ${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not contained in main."
               echo "Merge the release commit into main first, then tag that commit."
               exit 1
@@ -194,13 +177,29 @@ jobs:
 
           {
             echo "mode=${MODE}"
-            echo "source_sha=$(git rev-parse HEAD)"
+            echo "source_sha=$(git -C source rev-parse HEAD)"
             echo "override=${OVERRIDE_IMAGE}"
             echo "apt_cache_date=${APT_CACHE_DATE}"
             echo "build_date=${BUILD_DATE}"
             echo "tag=${TAG}"
             echo "version=${VERSION}"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+
+      - name: Validate Docker Hub secrets
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${DOCKERHUB_USERNAME:?Missing DOCKERHUB_USERNAME secret}"
+          : "${DOCKERHUB_TOKEN:?Missing DOCKERHUB_TOKEN secret}"
+          if [[ ! "$DOCKERHUB_USERNAME" =~ ^[a-z0-9][a-z0-9_-]{2,}$ ]]; then
+            echo "ERROR: Invalid Docker Hub username/namespace."
+            exit 1
+          fi
 
       - name: Check that the Docker Hub version is available
         if: env.OVERRIDE_IMAGE != 'true'
@@ -233,7 +232,7 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
-          if git show-ref --verify --quiet "refs/tags/v${VERSION}"; then
+          if git -C source show-ref --verify --quiet "refs/tags/v${VERSION}"; then
             echo "ERROR: Git tag v${VERSION} already exists; enable override to replace it."
             exit 1
           fi
@@ -434,7 +433,7 @@ jobs:
       matrix: ${{ fromJSON(needs.meta.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
-    # Holds the Docker Hub credentials of the base-image pull and the push.
+    # Holds the Docker Hub credentials for pushing the scanned image.
     environment: release
     # No actions: write. The gha cache backend authenticates with the runner's
     # cache token (ACTIONS_RUNTIME_TOKEN), not with GITHUB_TOKEN.
@@ -451,12 +450,19 @@ jobs:
       CONTAINER_NAME: ${{ format('wirebuddy-test-{0}', matrix.arch) }}
 
     steps:
-      - name: Checkout repository
+      - name: Checkout release scripts
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+          ref: ${{ github.workflow_sha }}
+
+      - name: Checkout build source
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
           ref: ${{ needs.meta.outputs.source_sha }}
-          fetch-depth: 1
+          path: source
 
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
@@ -470,16 +476,6 @@ jobs:
         uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
         with:
           cache-binary: false
-
-      # Logged in only for the authenticated base-image pull during the build and
-      # again right before the push; the third-party Trivy action runs in
-      # between with no registry credentials on the runner.
-      - name: Log in to Docker Hub (build)
-        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # PYTHON_BASE, WIREGUARD_TOOLS_REF, LIBRESPEED_CLI_VERSION and APT_CACHE_DATE are the rolling
       # inputs the meta job resolved once; passing them here keeps the two
@@ -524,12 +520,8 @@ jobs:
             --build-arg "BUILD_INTENT=${BUILD_INTENT}" \
             --build-arg "BUILD_INPUTS=${BUILD_INPUTS}" \
             -t "$TEST_IMAGE" \
-            -f docker/Dockerfile \
-            .
-
-      - name: Log out of Docker Hub
-        if: always()
-        run: docker logout
+            -f source/docker/Dockerfile \
+            source
 
       - name: Smoke test (Master mode)
         run: |
@@ -646,10 +638,7 @@ jobs:
 
       - name: Trivy vulnerability scan
         id: trivy
-        # Pinned to an immutable commit SHA, not a mutable ref. In March 2026
-        # (GHSA-69fq-xp46-6x23) an attacker force-pushed 76 of 77 trivy-action
-        # tags to a credential-stealing commit; this step runs between the two
-        # Docker Hub logins, so a compromised action sees no credentials.
+        # Pin the action (GHSA-69fq-xp46-6x23) and keep registry login after the scan.
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         env:
           # A 404 from the default Google mirror stops Trivy before it can fall back.
@@ -753,7 +742,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          ref: ${{ needs.meta.outputs.source_sha }}
+          ref: ${{ github.workflow_sha }}
           sparse-checkout: .github/scripts
 
       - name: Set up Python
@@ -832,7 +821,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          ref: ${{ needs.meta.outputs.source_sha }}
+          ref: ${{ github.workflow_sha }}
           sparse-checkout: .github/scripts
 
       - name: Set up Python
@@ -895,7 +884,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          ref: ${{ needs.meta.outputs.source_sha }}
+          ref: ${{ github.workflow_sha }}
           sparse-checkout: .github/scripts
 
       - name: Set up Python
@@ -940,7 +929,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          ref: ${{ needs.meta.outputs.source_sha }}
+          ref: ${{ github.workflow_sha }}
           sparse-checkout: .github/scripts
 
       - name: Set up Python
@@ -978,8 +967,8 @@ jobs:
         needs.cleanup-dockerhub-tags.result == 'success' ||
         (
           needs.cleanup-dockerhub-tags.result == 'skipped' &&
-          needs.promote.outputs.is_newest != 'true' &&
-          needs.meta.outputs.override != 'true'
+          needs.promote.outputs.is_newest == 'false' &&
+          needs.meta.outputs.override == 'false'
         )
       ) &&
       needs.meta.outputs.mode == 'release'
@@ -997,12 +986,21 @@ jobs:
       OVERRIDE_IMAGE: ${{ needs.meta.outputs.override }}
 
     steps:
-      - name: Checkout repository
+      - name: Checkout release scripts
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+          ref: ${{ github.workflow_sha }}
+
+      - name: Checkout selected changelog
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
           ref: ${{ needs.meta.outputs.source_sha }}
-          fetch-depth: 1
+          path: source
+          sparse-checkout: /CHANGELOG.md
+          sparse-checkout-cone-mode: false
 
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
@@ -1029,13 +1027,14 @@ jobs:
         run: |
           set -euo pipefail
           repo_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          git -C source show HEAD:CHANGELOG.md > "${RUNNER_TEMP}/source-changelog.md"
           reports=()
           for arch in $ARCHES; do
             reports+=(--trivy-report "${arch}=trivy-reports/trivy-findings-${arch}/trivy-${arch}.json")
           done
           python3 .github/scripts/release_notes.py \
             --version "$VERSION" \
-            --changelog CHANGELOG.md \
+            --changelog "${RUNNER_TEMP}/source-changelog.md" \
             --image "$IMAGE_NAME" \
             --index-digest "$INDEX_DIGEST" \
             --latest-moved "$LATEST_MOVED" \
@@ -1093,7 +1092,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          ref: ${{ needs.meta.outputs.source_sha }}
+          ref: ${{ github.workflow_sha }}
           sparse-checkout: .github/scripts
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0

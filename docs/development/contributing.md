@@ -496,9 +496,10 @@ PR automatically updates.
    checks that both were built with the same toolchain, pushes a candidate index, verifies it
    and only then promotes it to the version tag (and `latest` for the highest
    stable release; pre-releases never move `latest`)
-6. The workflow then creates the GitHub release: a draft with the Trivy reports
-   attached, published once name, size and SHA-256 of every report are
-   verified. GitHub marks the release "Latest" only when Docker `latest` moved
+6. After architecture tag cleanup and any required repository tag cleanup succeed,
+   the workflow creates the GitHub release. It verifies the name, size and
+   SHA-256 of every Trivy report on the draft before publishing. GitHub marks
+   the release "Latest" only when Docker `latest` moved
 
 Rerunning the release workflow for a tag republishes its version tag onto the
 newly built image and updates the published GitHub release to match.
@@ -513,6 +514,14 @@ tagged manifests before building, removes every tag except the new version and
 not reference. A prerelease keeps the stable `latest` image. Docker Hub cannot
 list untagged orphan manifests. `DOCKERHUB_TOKEN` needs registry read, write and
 delete access, because the cleanup jobs use it too.
+
+Release jobs run their orchestration scripts from the commit that supplied the
+workflow. They read the selected branch's version and changelog as data, and pass
+its exact commit to CI and Docker Buildx. Choose a trusted source branch: CI and
+BuildKit still need `RELEASE_TOKEN` with read access to `python-libraries`.
+Store Docker Hub credentials in the `release` environment and restrict its
+deployment rules to protected `main` and approved version tags. Protect `main`
+and restrict who can create or move release tags in GitHub as well.
 
 `security.yml` rescans the newest published stable image every week and opens
 a tracking issue when the rescan fails.
