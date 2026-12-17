@@ -233,6 +233,23 @@ class ReleaseJobContractTest(unittest.TestCase):
 		self.assertTrue({"meta", "ci"} <= {item.strip() for item in needs.group(1).split(",")})
 
 
+class TestedWheelsAreShippedWheelsContractTest(unittest.TestCase):
+	"""The wheels the gate tests are the wheels the image installs: built once, never rebuilt or fetched later."""
+
+	def test_test_legs_and_image_build_use_the_gate_wheels(self):
+		jobs = split_jobs(workflow("ci"))[1]
+		self.assertIn("wheels-${{ matrix.arch }}", jobs["wheels"])
+		for name in ("check", "layout"):
+			self.assertRegex(jobs[name], r"needs: .*\bwheels\b", name)
+			self.assertIn("name: wheels-amd64", jobs[name], name)
+			self.assertNotIn("RELEASE_TOKEN", jobs[name], name)
+		build = job_block("docker-build", "build")
+		self.assertIn("name: wheels-${{ matrix.arch }}", build)
+		self.assertIn("--build-context", build)
+		self.assertNotIn("python_libraries_token", build)
+		self.assertNotIn("RELEASE_TOKEN", build)
+
+
 class LayoutBrowserMatrixContractTest(unittest.TestCase):
 	"""Without pull requests the release gate is the only full-browser run, so it must select all three."""
 
@@ -307,15 +324,12 @@ class ToolingContractTest(unittest.TestCase):
 				if match and not match.group(1).startswith("./"):
 					self.assertRegex(f"{match.group(1)}{match.group(2)}", PINNED_RE, f"{name}.yml: {line.strip()}")
 
-	def test_source_scan_installs_a_checksum_verified_trivy(self):
+	def test_source_scan_installs_the_latest_trivy_before_scanning(self):
 		block = job_block("ci", "source-scan")
-		self.assertRegex(block, r'TRIVY_VERSION: "[0-9]+\.[0-9]+\.[0-9]+"')
-		self.assertRegex(block, r"TRIVY_SHA256: [0-9a-f]{64}\b")
-		check, scan = block.find("sha256sum --check --strict"), block.find("trivy fs")
-		self.assertNotEqual(check, -1, "no checksum check in source-scan")
-		self.assertLess(check, scan)
-		for name in NAMES:
-			self.assertNotIn("aquasecurity/setup-trivy", workflow(name), name)
+		install, scan = block.find("aquasecurity/setup-trivy@"), block.find("trivy fs")
+		self.assertNotEqual(install, -1, "no setup-trivy step in source-scan")
+		self.assertLess(install, scan)
+		self.assertIn("version: 'latest'", block)
 
 	def test_uv_version_equals_the_dockerfile_pin(self):
 		dockerfile = (WORKFLOWS.parent.parent / "docker" / "Dockerfile").read_text(encoding="utf-8")

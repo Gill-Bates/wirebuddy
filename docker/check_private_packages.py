@@ -6,7 +6,7 @@
 
 """Allowlist for the private gillbates-* packages: compiled modules, re-export stubs, data and licenses only.
 
-``wheels DIR`` checks built wheels (libs stage); ``tree SITE_PACKAGES`` checks the installed result
+``wheels DIR`` checks built wheels (CI wheels job); ``tree SITE_PACKAGES`` checks the installed result
 (CI, run inside the finished image). Any file outside the allowlist fails the check, and every package
 must ship the license files its METADATA declares. ``--require-stripped`` also rejects ``.so`` files
 that still carry a symbol table or debug sections.

@@ -16,7 +16,7 @@ Developer-facing documentation: system architecture, local development environme
 
 ### Working In This Directory
 - Keep `architecture.md` aligned with the real layout of `app/` (check `app/AGENTS.md`).
-- Setup steps must not embed credentials (dev secrets belong in a local `.env`, GitHub access through `gh auth setup-git` or the BuildKit secret `python_libraries_token`).
+- Setup steps must not embed credentials (dev secrets belong in a local `.env`, GitHub access through `gh auth setup-git`, or the BuildKit secret `python_libraries_token` for `docker/Dockerfile.wheels`).
 
 ### Testing Requirements
 - Strict Zensical build, see `../AGENTS.md`; commands documented here (`pytest`, `ruff`, `zensical serve`) must actually run.

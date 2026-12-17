@@ -1,0 +1,31 @@
+# syntax=docker/dockerfile:1
+# Builds the gillbates-* wheels of pyproject.toml once per run and architecture, in the base image
+# family of the runtime image. Build context is the repository root.
+FROM python:3.14-slim AS build
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV PYTHONDONTWRITEBYTECODE=1
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
+    build-essential ca-certificates git \
+    && rm -rf /var/lib/apt/lists/*
+# The token is a BuildKit secret, scoped by a credential helper to this RUN; the check runs in
+# the same RUN, so only checked wheels reach /wheels.
+RUN --mount=type=bind,target=/ctx \
+    --mount=type=secret,id=python_libraries_token,required=true \
+    set -euo pipefail; \
+    export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
+        GIT_CONFIG_KEY_0=credential.https://github.com/Gill-Bates/python-libraries.git.helper \
+        GIT_CONFIG_VALUE_0='!f() { echo username=x-access-token; echo "password=$(cat /run/secrets/python_libraries_token)"; }; f' \
+        GIT_CONFIG_KEY_1=credential.useHttpPath GIT_CONFIG_VALUE_1=true; \
+    python -c 'import tomllib; print("\n".join(r for r in tomllib.load(open("/ctx/pyproject.toml", "rb"))["project"]["dependencies"] if r.lower().startswith("gillbates-")))' \
+        > /tmp/private-requirements.txt; \
+    expected="$(wc -l < /tmp/private-requirements.txt)"; \
+    (( expected > 0 )) || { echo "pyproject.toml lists no gillbates-* requirement" >&2; exit 1; }; \
+    tr '\n' '\0' < /tmp/private-requirements.txt \
+        | xargs -0 -n1 -P"$expected" pip wheel --no-cache-dir --no-deps --wheel-dir /wheels; \
+    built="$(find /wheels -name 'gillbates_*.whl' | wc -l)"; \
+    (( built == expected )) || { echo "built ${built} gillbates wheels, expected ${expected}" >&2; exit 1; }; \
+    python /ctx/docker/check_private_packages.py --require-stripped wheels /wheels; \
+    rm -f /tmp/private-requirements.txt
+# Only the wheels leave the build: `--output type=local,dest=<dir>` writes them flat into <dir>.
+FROM scratch AS export
+COPY --from=build /wheels/ /

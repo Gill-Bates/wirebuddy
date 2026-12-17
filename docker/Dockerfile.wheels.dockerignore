@@ -1,0 +1,5 @@
+# Allowlist for the repository-root context of Dockerfile.wheels: the manifest and the check
+# the build runs. Sources, settings and secrets never reach the build.
+*
+!pyproject.toml
+!docker/check_private_packages.py

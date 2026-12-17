@@ -466,14 +466,20 @@ zensical serve --config-file zensical.toml
 
 The Dockerfile lives in `docker/` but its build context is the repository root:
 
-The build reads the `gillbates-*` packages with a GitHub token for `Gill-Bates/python-libraries`,
-passed as the BuildKit secret `python_libraries_token`; it stays out of the image layers:
+The image installs the private `gillbates-*` packages from prebuilt wheels, as CI does: the
+wheels are built once per run and architecture and the image takes those same wheels. Locally,
+build them first into `./wheels` (gitignored) with a GitHub token for `Gill-Bates/python-libraries`,
+passed as the BuildKit secret `python_libraries_token`, then pass the directory as build context.
+Repeat the first step after a pinned tag changes:
 
 ```bash
 export PYTHON_LIBRARIES_TOKEN="$(gh auth token)"  # or any token with read access
-docker build --secret id=python_libraries_token,env=PYTHON_LIBRARIES_TOKEN \
-  -t wirebuddy:dev -f docker/Dockerfile .
+rm -rf wheels && docker buildx build --pull -f docker/Dockerfile.wheels --target export \
+  --secret id=python_libraries_token,env=PYTHON_LIBRARIES_TOKEN --output type=local,dest=wheels .
+docker build --build-context wheels=wheels -t wirebuddy:dev -f docker/Dockerfile .
 ```
+
+A build without `--build-context wheels=<dir>` fails at the dependency install.
 
 To reproduce the CI lint gate without a full build:
 
@@ -484,10 +490,13 @@ bash -n docker/entrypoint.sh
 
 ### Multi-Platform Build
 
+Wheels are architecture-specific, so build one platform at a time: produce `./wheels` with the
+same `--platform` as the image build, as above.
+
 ```bash
 docker buildx build \
-  --platform linux/amd64,linux/arm64 \
-  --secret id=python_libraries_token,env=PYTHON_LIBRARIES_TOKEN \
+  --platform linux/arm64 \
+  --build-context wheels=wheels \
   -t wirebuddy:dev -f docker/Dockerfile .
 ```
 

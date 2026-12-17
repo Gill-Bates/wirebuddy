@@ -193,6 +193,7 @@ jobs:
         env:
           TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2,public.ecr.aws/aquasecurity/trivy-db:2
         with:
+          version: 'latest'
           cache: 'true'
           scan-type: 'fs'
           scan-ref: '${{ runner.temp }}/docs-scan'

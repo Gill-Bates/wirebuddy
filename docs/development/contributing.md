@@ -352,8 +352,9 @@ To add a page or viewport, add one entry to `PAGES` or `VIEWPORTS` in
 give every allow-list entry a reason (`tests/layout/AGENTS.md` has the rules).
 
 CI runs the suite as job `layout` of `ci.yml` on UI-relevant changes. The job needs the
-`RELEASE_TOKEN` secret to install the private `gillbates-*` packages, which GitHub does not
-hand to pull requests from forks, so the job cannot run for them; the workflow deliberately
+`wheels` job of `ci.yml`, which needs the `RELEASE_TOKEN` secret to build the private
+`gillbates-*` packages and which GitHub does not hand to pull requests from forks, so the job
+cannot run for them; the workflow deliberately
 does not use `pull_request_target`, because that would run untrusted code with the secret.
 The job is currently non-blocking (see `.github/workflows/AGENTS.md`).
 
@@ -518,7 +519,8 @@ delete access, because the cleanup jobs use it too.
 Release jobs run their orchestration scripts from the commit that supplied the
 workflow. They read the selected branch's version and changelog as data, and pass
 its exact commit to CI and Docker Buildx. Choose a trusted source branch: CI and
-BuildKit still need `RELEASE_TOKEN` with read access to `python-libraries`.
+the `wheels` job still need `RELEASE_TOKEN` with read access to `python-libraries`. The wheels are
+built once per run and architecture; the CI tests and the image use those same wheels.
 Store Docker Hub credentials in the `release` environment and restrict its
 deployment rules to protected `main` and approved version tags. Protect `main`
 and restrict who can create or move release tags in GitHub as well.

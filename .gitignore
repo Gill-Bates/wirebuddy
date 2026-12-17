@@ -14,6 +14,7 @@ build/
 *BUILD_INFO*
 full_codebase_*
 *.backup
+/wheels/
 *.codex
 /.github/skills/
 

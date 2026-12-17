@@ -3,8 +3,8 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 # Purpose: push and PR gate (ruff, pytest, manifest invariants, container and
-#   workflow checks, source secret scan). docker-build.yml calls it as the
-#   release gate, so a release runs exactly the same checks on the tagged commit.
+#   workflow checks, source secret scan, the one build of the gillbates wheels).
+#   docker-build.yml calls it as the release gate and builds its images from the wheels of that run.
 # Related: docker-build.yml (release), docs-build.yml (Pages); .github/workflows/AGENTS.md.
 #
 name: CI
@@ -25,7 +25,7 @@ on:
         type: string
     secrets:
       # Read access to the private Gill-Bates/python-libraries repository
-      # (gillbates-* git dependencies in pyproject.toml).
+      # (gillbates-* git dependencies in pyproject.toml); only the wheels job uses it.
       RELEASE_TOKEN:
         required: true
 permissions:
@@ -192,7 +192,9 @@ jobs:
       # BuildKit's linter resolves stages, ARG/ENV references and COPY --from
       # targets without running a build step.
       - name: Dockerfile check
-        run: docker build --check -f docker/Dockerfile .
+        run: |
+          docker build --check -f docker/Dockerfile .
+          docker build --check -f docker/Dockerfile.wheels .
   # Source-level CSS lint of app/static/css (tools/stylelint). Blocking: the tree is
   # at zero findings and the config carries no blanket ignores.
   stylelint:
@@ -223,9 +225,70 @@ jobs:
       - name: Stylelint
         working-directory: tools/stylelint
         run: npm run lint
+  # The gillbates-* wheels are built here once per run and architecture, in the base image family
+  # of the runtime image, and checked. The test legs install them and docker-build.yml builds its
+  # images from them, so the tested wheels are the shipped wheels. Native runners, because a
+  # runner wheel is not valid for the Debian image.
+  wheels:
+    name: Wheels (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            platform: linux/amd64
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+            platform: linux/arm64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.source_sha || github.sha }}
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.14'
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
+        with:
+          cache-binary: false
+      - name: Require the private-repository token
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: ': "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret (not available to pull requests from forks)}"'
+      # The token is a BuildKit secret, never an ARG or ENV. The target exports only the checked
+      # wheels, flat, into the directory uploaded below.
+      - name: Build and check the gillbates wheels
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          file: docker/Dockerfile.wheels
+          target: export
+          platforms: ${{ matrix.platform }}
+          pull: true
+          push: false
+          provenance: false
+          outputs: type=local,dest=${{ runner.temp }}/wheels
+          secrets: |
+            python_libraries_token=${{ secrets.RELEASE_TOKEN }}
+      - name: Upload wheels
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: wheels-${{ matrix.arch }}
+          path: ${{ runner.temp }}/wheels/
+          retention-days: 1
+          if-no-files-found: error
   # ruff and pytest are independent, so they run as parallel legs.
   check:
     name: Check (${{ matrix.check }})
+    needs: wheels
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -250,27 +313,31 @@ jobs:
           version: '0.12.1'
       - name: Agent banner and job temp directory
         run: python3 .github/scripts/ci_job_setup.py
-      # The tests import app/, so runtime and dev dependencies are installed from
-      # uv.lock; the project itself is not installed ([tool.pytest] pythonpath = ["."]).
-      # --locked fails when uv.lock is stale against pyproject.toml. The gillbates-* packages
-      # are private git dependencies: the token reaches git only through a credential
-      # helper reading this step's environment, never a URL or a file.
+      # The amd64 wheels of this run's wheels job: the build the image takes.
+      - name: Download wheels
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: wheels-amd64
+          path: ${{ runner.temp }}/wheels
+      # The tests import app/, so runtime and dev dependencies are installed from uv.lock; the
+      # project itself is not installed ([tool.pytest] pythonpath = ["."]). --locked fails when
+      # uv.lock is stale. The gillbates-* packages are skipped there and installed from the
+      # wheel artifact (no git, no token), so the tests run against the shipped wheels.
       - name: Install dependencies
         env:
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          WHEELS_DIR: ${{ runner.temp }}/wheels
         run: |
           set -euo pipefail
-          : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret (not available to pull requests from forks)}"
-          # The empty first helper resets any runner helper; the token helper is scoped to
-          # the python-libraries URL (useHttpPath makes git match the path, as in docker/Dockerfile).
-          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=
-          export GIT_CONFIG_KEY_1=credential.https://github.com/Gill-Bates/python-libraries.git.helper
-          # shellcheck disable=SC2016 # expanded by git's helper shell at call time, not here
-          export GIT_CONFIG_VALUE_1='!f() { echo username=x-access-token; echo "password=${RELEASE_TOKEN}"; }; f'
-          export GIT_CONFIG_KEY_2=credential.useHttpPath GIT_CONFIG_VALUE_2=true
-          uv sync --locked --no-install-project
+          mapfile -t private < <(python3 -c 'import tomllib; [print(r.split()[0]) for r in tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"] if r.lower().startswith("gillbates-")]')
+          (( ${#private[@]} > 0 )) || { echo "pyproject.toml lists no gillbates-* requirement" >&2; exit 1; }
+          skip=()
+          for name in "${private[@]}"; do skip+=(--no-install-package "$name"); done
+          uv sync --locked --no-install-project "${skip[@]}"
+          (( $(find "$WHEELS_DIR" -name 'gillbates_*.whl' | wc -l) == ${#private[@]} )) || { echo "wheel count differs from the gillbates-* requirements" >&2; exit 1; }
+          uv pip install --no-deps "$WHEELS_DIR"/gillbates_*.whl
           # Fails on an installed set whose declared requirements conflict.
           uv pip check
+          uv run --no-sync python -c 'import importlib, pathlib, sys; [importlib.import_module(w.name.split("-")[0]) for w in pathlib.Path(sys.argv[1]).glob("gillbates_*.whl")]' "$WHEELS_DIR"
       # The full rule set from pyproject.toml, blocking; deliberate exemptions live
       # there with their reasons. Prefer fixing over exempting.
       - name: Run ruff
@@ -302,21 +369,13 @@ jobs:
         run: python3 .github/scripts/ci_job_setup.py
       # The release image scan owns vulnerabilities; this scans the source tree for
       # committed secrets. The CLI instead of the action, because the gate reads
-      # the scanner log. Exact release plus its published sha256, as for actionlint.
-      - name: Install checksum-verified Trivy
-        env:
-          TRIVY_VERSION: "0.70.0"
-          TRIVY_SHA256: 8b4376d5d6befe5c24d503f10ff136d9e0c49f9127a4279fd110b727929a5aa9
-        run: |
-          set -euo pipefail
-          archive="$RUNNER_TEMP/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
-          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$archive" \
-            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
-          echo "${TRIVY_SHA256}  ${archive}" | sha256sum --check --strict
-          mkdir -p "$RUNNER_TEMP/trivy-bin"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/trivy-bin" trivy
-          echo "$RUNNER_TEMP/trivy-bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/trivy-bin/trivy" --version
+      # the scanner log.
+      - name: Install Trivy
+        # Pinned to an immutable commit SHA, see GHSA-69fq-xp46-6x23.
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        with:
+          version: 'latest' # zizmor: ignore[unpinned-tools] latest Trivy by maintainer decision
+          cache: true
       # Exit 0 even with findings: the verdict comes from the report step, and a
       # scanner error still fails this step. Skipped paths never ship. Dockerfile
       # misconfiguration is not scanned: the image starts as root on purpose
@@ -390,7 +449,7 @@ jobs:
   # also skipped for a cancelled run, and runs when `changes` itself failed (fail-open).
   layout:
     name: Layout (${{ matrix.browser }})
-    needs: changes
+    needs: [changes, wheels]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ui == 'true') }}
     runs-on: ubuntu-latest
     # The suite's globalTimeout is 25 minutes; the rest covers install steps.
@@ -435,22 +494,24 @@ jobs:
       # instance (random per run, instance deleted at teardown).
       - name: Point server logs at the results directory
         run: echo "WIREBUDDY_LAYOUT_LOGS=$RUNNER_TEMP/layout-results/logs" >> "$GITHUB_ENV"
-      # Runtime dependencies only (the app is started, not tested); same credential
-      # helper as the check job, so the token never reaches a URL, file or log.
+      - name: Download wheels
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: wheels-amd64
+          path: ${{ runner.temp }}/wheels
+      # Runtime dependencies only (the app is started, not tested); the gillbates-* packages come
+      # from the same wheels as in the check job, so no git and no token are needed.
       - name: Install Python dependencies
         env:
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          WHEELS_DIR: ${{ runner.temp }}/wheels
         run: |
           set -euo pipefail
-          : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret (not available to pull requests from forks)}"
-          # The empty first helper resets any runner helper; the token helper is scoped to
-          # the python-libraries URL (useHttpPath makes git match the path, as in docker/Dockerfile).
-          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=
-          export GIT_CONFIG_KEY_1=credential.https://github.com/Gill-Bates/python-libraries.git.helper
-          # shellcheck disable=SC2016 # expanded by git's helper shell at call time, not here
-          export GIT_CONFIG_VALUE_1='!f() { echo username=x-access-token; echo "password=${RELEASE_TOKEN}"; }; f'
-          export GIT_CONFIG_KEY_2=credential.useHttpPath GIT_CONFIG_VALUE_2=true
-          uv sync --locked --no-install-project --no-dev
+          mapfile -t private < <(python3 -c 'import tomllib; [print(r.split()[0]) for r in tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"] if r.lower().startswith("gillbates-")]')
+          (( ${#private[@]} > 0 )) || { echo "pyproject.toml lists no gillbates-* requirement" >&2; exit 1; }
+          skip=()
+          for name in "${private[@]}"; do skip+=(--no-install-package "$name"); done
+          uv sync --locked --no-install-project --no-dev "${skip[@]}"
+          uv pip install --no-deps "$WHEELS_DIR"/gillbates_*.whl
           uv pip check
       - name: Install Node.js dependencies
         run: npm ci --ignore-scripts
@@ -506,7 +567,7 @@ jobs:
   dependency-gate:
     name: Dependency gate
     if: ${{ always() }}
-    needs: [manifest, workflows, zizmor, container, stylelint, check, source-scan, changes]
+    needs: [manifest, workflows, zizmor, container, stylelint, wheels, check, source-scan, changes]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

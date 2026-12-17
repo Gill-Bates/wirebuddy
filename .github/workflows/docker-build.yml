@@ -52,7 +52,7 @@ jobs:
     permissions:
       contents: read
     secrets:
-      # Read access to the private gillbates-* git dependencies.
+      # Read access to the private gillbates-* git dependencies; only the wheels job of ci.yml uses it.
       RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
 
   meta:
@@ -477,14 +477,20 @@ jobs:
         with:
           cache-binary: false
 
+      # Same run and commit as the gate (ci.yml job `wheels`), so these are the wheels its tests used.
+      - name: Download the tested wheels
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: wheels-${{ matrix.arch }}
+          path: ${{ runner.temp }}/wheels
       # PYTHON_BASE, WIREGUARD_TOOLS_REF, LIBRESPEED_CLI_VERSION and APT_CACHE_DATE are the rolling
       # inputs the meta job resolved once; passing them here keeps the two
       # architectures' toolchains and layer caches identical. The parity gate
       # in create-manifest checks that it worked. The gha cache is scoped per
       # arch and written only by this tag-triggered job, so no lower-trust run
       # (PR, branch) feeds the release cache. The private gillbates-* packages
-      # are read through the BuildKit secret python_libraries_token, never a
-      # build arg.
+      # are the wheels the CI gate of this run built and tested (named context
+      # `wheels`); the build holds no token and builds no wheel.
       - name: Build image for smoke tests
         env:
           PYTHON_BASE: ${{ needs.meta.outputs.python_base }}
@@ -497,10 +503,9 @@ jobs:
           BUILD_ID: ''
           BUILD_INTENT: ''
           BUILD_INPUTS: ''
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          WHEELS_DIR: ${{ runner.temp }}/wheels
         run: |
           set -euo pipefail
-          : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret}"
           docker buildx build \
             --pull \
             --platform "$PLATFORM" \
@@ -508,7 +513,7 @@ jobs:
             --load \
             --cache-from "type=gha,scope=${ARCH}" \
             --cache-to "type=gha,mode=max,scope=${ARCH}" \
-            --secret id=python_libraries_token,env=RELEASE_TOKEN \
+            --build-context "wheels=${WHEELS_DIR}" \
             --build-arg "PYTHON_BASE=${PYTHON_BASE}" \
             --build-arg "WIREGUARD_TOOLS_REF=${WIREGUARD_TOOLS_REF}" \
             --build-arg "LIBRESPEED_CLI_VERSION=${LIBRESPEED_CLI_VERSION}" \
@@ -652,6 +657,7 @@ jobs:
           # A 404 from the default Google mirror stops Trivy before it can fall back.
           TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2,public.ecr.aws/aquasecurity/trivy-db:2
         with:
+          version: 'latest'
           cache: 'false'
           image-ref: ${{ format('wirebuddy:test-{0}', matrix.arch) }}
           # No `version: latest`: the scanner is the release the pinned action ships
