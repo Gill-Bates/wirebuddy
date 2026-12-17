@@ -42,7 +42,7 @@ jobs:
     name: pyproject.toml is the only manifest
     # Named images instead of ubuntu-latest, so two runs of one commit cannot
     # disagree about the OS during a runner image rollout.
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Checkout repository
@@ -101,7 +101,7 @@ jobs:
         run: npm run test:js
   workflows:
     name: Workflow lint (actionlint + shellcheck)
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Checkout repository
@@ -137,7 +137,7 @@ jobs:
         run: '"$RUNNER_TEMP/actionlint" -color'
   zizmor:
     name: Workflow security lint (zizmor)
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Checkout repository
@@ -168,7 +168,7 @@ jobs:
         run: '"$RUNNER_TEMP/zizmor/bin/zizmor" --no-progress --format=github .github/workflows'
   container:
     name: Dockerfile + entrypoint
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout repository
@@ -197,7 +197,7 @@ jobs:
   # at zero findings and the config carries no blanket ignores.
   stylelint:
     name: CSS lint (Stylelint)
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Checkout repository
@@ -226,7 +226,7 @@ jobs:
   # ruff and pytest are independent, so they run as parallel legs.
   check:
     name: Check (${{ matrix.check }})
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -286,7 +286,7 @@ jobs:
         run: uv run --no-sync pytest
   source-scan:
     name: Source secrets
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout repository
@@ -349,7 +349,7 @@ jobs:
   # comparison base or failed diff (fail-open). The list is ui_changes.py's PREFIXES.
   changes:
     name: UI-relevant changes
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       ui: ${{ steps.detect.outputs.ui }}
@@ -392,7 +392,7 @@ jobs:
     name: Layout (${{ matrix.browser }})
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ui == 'true') }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     # The suite's globalTimeout is 25 minutes; the rest covers install steps.
     timeout-minutes: 35
     continue-on-error: true
@@ -507,7 +507,7 @@ jobs:
     name: Dependency gate
     if: ${{ always() }}
     needs: [manifest, workflows, zizmor, container, stylelint, check, source-scan, changes]
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Checkout repository

@@ -70,7 +70,7 @@ jobs:
           )
         )
       )
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       # No explicit ref: on workflow_run the default checkout is the head of the
@@ -168,7 +168,7 @@ jobs:
   security-scan:
     name: Scan docs dependencies
     needs: [build]
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Checkout repository
@@ -235,7 +235,7 @@ jobs:
       )
     # A failing dependency scan blocks the deploy, not just the build.
     needs: [build, security-scan]
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     # A deploy cancelled midway leaves a half-written site, so it never cancels.
     concurrency:
@@ -268,7 +268,7 @@ jobs:
     name: Report failed scheduled run
     needs: [build, security-scan]
     if: ${{ failure() && github.event_name == 'schedule' }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read  # sparse checkout of the scripts

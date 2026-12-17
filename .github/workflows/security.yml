@@ -43,7 +43,7 @@ jobs:
   # neither listing nor inspection logs in.
   resolve:
     name: Resolve published digests
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       version: ${{ steps.resolve.outputs.version }}
@@ -96,7 +96,7 @@ jobs:
   release-state:
     name: Check latest against the newest release
     needs: resolve
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Checkout job helper and scripts
@@ -121,7 +121,7 @@ jobs:
   scan:
     name: Rescan ${{ matrix.arch }} digest
     needs: resolve
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -196,7 +196,7 @@ jobs:
     name: Report failed rescan
     needs: [resolve, scan, release-state]
     if: ${{ failure() }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read  # sparse checkout of the scripts

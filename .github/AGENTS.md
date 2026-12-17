@@ -8,7 +8,7 @@ GitHub repository automation and assets: CI/CD workflows (PR gate, multi-arch Do
 ## Key Files
 | File | Description |
 |------|-------------|
-| `actionlint.yaml` | actionlint config declaring the `ubuntu-26.04` and `ubuntu-26.04-arm` runner labels that older actionlint releases do not know |
+| `actionlint.yaml` | actionlint config declaring the `ubuntu-26.04-arm` runner label that older actionlint releases do not know |
 | `zizmor.yml` | Configuration of the zizmor job in `ci.yml`; only reasoned ignores (`self-repository` for the `./` reusable call in `docker-build.yml`, `dangerous-triggers` for the `workflow_run` in `docs-build.yml`) |
 
 ## Subdirectories

@@ -106,7 +106,7 @@ class VersionRuleTest(unittest.TestCase):
 
 class MatrixTest(unittest.TestCase):
 	def entry(self, arch, platform=None):
-		return {"arch": arch, "runner": "ubuntu-26.04", "platform": platform or f"linux/{arch}"}
+		return {"arch": arch, "runner": "ubuntu-latest", "platform": platform or f"linux/{arch}"}
 
 	def test_valid_matrix(self):
 		matrix, arches = release_tags.validate_matrix(json.dumps({"include": [self.entry("amd64"), self.entry("arm64")]}))

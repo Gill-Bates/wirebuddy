@@ -10,5 +10,4 @@
 # linter they exist. Drop the entries once the pinned actionlint knows them.
 self-hosted-runner:
   labels:
-    - ubuntu-26.04
     - ubuntu-26.04-arm

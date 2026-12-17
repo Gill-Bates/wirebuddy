@@ -61,7 +61,7 @@ jobs:
     # architectures are then built against, so a runner image that can differ
     # between two runs is exactly the kind of unannounced change the resolution
     # steps below exist to rule out.
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     # This job uses Docker Hub credentials after validating the source metadata.
     environment: release
@@ -405,7 +405,7 @@ jobs:
         env:
           BUILD_MATRIX: >-
             {"include": [
-            {"arch": "amd64", "runner": "ubuntu-26.04", "platform": "linux/amd64"},
+            {"arch": "amd64", "runner": "ubuntu-latest", "platform": "linux/amd64"},
             {"arch": "arm64", "runner": "ubuntu-26.04-arm", "platform": "linux/arm64"}
             ]}
         run: python3 .github/scripts/release_tags.py matrix
@@ -722,7 +722,7 @@ jobs:
     name: Create and verify candidate index
     needs: [meta, build]
     if: needs.build.result == 'success'
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     # Holds the registry credentials of the candidate push.
     environment: release
@@ -807,7 +807,7 @@ jobs:
       !cancelled() &&
       needs.meta.result == 'success' &&
       needs.create-manifest.result == 'success'
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release
     permissions:
@@ -873,7 +873,7 @@ jobs:
     needs: [meta, build, create-manifest, promote]
     # Without a version from meta nothing was pushed.
     if: always() && needs.meta.result == 'success'
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release
     permissions:
@@ -917,7 +917,7 @@ jobs:
       needs.promote.result == 'success' &&
       needs.cleanup-arch-tags.result == 'success' &&
       (needs.promote.outputs.is_newest == 'true' || needs.meta.outputs.override == 'true')
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     # Deletion is verified with polling loops, so cap the total runtime.
     timeout-minutes: 30
     environment: release
@@ -972,7 +972,7 @@ jobs:
         )
       ) &&
       needs.meta.outputs.mode == 'release'
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     # The default GITHUB_TOKEN creates the release; docs-build.yml reacts to
     # this workflow through workflow_run, so no `release` event is needed.
@@ -1082,7 +1082,7 @@ jobs:
       needs.promote.result == 'success' &&
       needs.create-release.result == 'success' &&
       needs.cleanup-dockerhub-tags.result == 'success'
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: release
     permissions:
