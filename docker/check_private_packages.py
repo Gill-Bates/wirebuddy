@@ -27,9 +27,11 @@ PACKAGE_FILES = (
     re.compile(r"py\.typed"),
     re.compile(r"[A-Za-z0-9_]+\.cpython-\d+[a-z]*-[a-z0-9_]+-linux-gnu\.so"),
 )
-# Bundled data, per package: not code, and public upstream.
+# Bundled data, per package: not code.
 PACKAGE_DATA = {
     "gillbates_country_flags": (re.compile(r"flags/LICENSE"), re.compile(r"flags/4x3/[a-z0-9-]+\.svg")),
+    # RCT object catalogue: JSON read at runtime through importlib.resources, no code.
+    "gillbates_rct_protocol": (re.compile(r"catalog/objects\.json"),),
 }
 DIST_INFO_FILES = (
     re.compile(r"METADATA|WHEEL|RECORD|top_level\.txt"),
