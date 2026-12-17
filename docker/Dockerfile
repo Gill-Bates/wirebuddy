@@ -63,7 +63,7 @@ RUN --mount=type=bind,from=libs,source=/wheels,target=/tmp/libs-wheels \
         --no-emit-package gillbates-speedtest -o /tmp/requirements.txt; \
     uv venv /opt/venv; \
     uv pip install --python /opt/venv/bin/python --no-cache --require-hashes --no-deps -r /tmp/requirements.txt; \
-    uv pip install --python /opt/venv/bin/python --no-cache --no-deps /tmp/libs-wheels/gillbates_*.whl; \
+    pip install --no-cache-dir --no-deps --root-user-action=ignore --prefix /opt/venv /tmp/libs-wheels/gillbates_*.whl; \
     /opt/venv/bin/python -c "import gillbates_country_flags, gillbates_geoip, gillbates_logging, gillbates_public_ip, gillbates_shutdown_handler, gillbates_speedtest"; \
     find /opt/venv -type d -name __pycache__ -path "*/gillbates_*" -prune -exec rm -rf {} +
 
