@@ -638,36 +638,36 @@ wheels = [
 
 [[package]]
 name = "gillbates-country-flags"
-version = "0.1.0"
-source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fcountry-flags&rev=gillbates-country-flags-v0.1.0#38abcc42970bd835d6859c47f43c4817556ea730" }
+version = "0.5.1"
+source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fcountry-flags&rev=gillbates-country-flags-v0.5.1#b0fdcf23589208a41d4090e92ffc7cd143877963" }
 
 [[package]]
 name = "gillbates-geoip"
-version = "0.11.0"
-source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fgeoip&rev=gillbates-geoip-v0.11.0#c4989bb710abfe70364ea5d8d83f7d8c561e3e72" }
+version = "0.15.1"
+source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fgeoip&rev=gillbates-geoip-v0.15.1#b0fdcf23589208a41d4090e92ffc7cd143877963" }
 dependencies = [
     { name = "geoip2" },
 ]
 
 [[package]]
 name = "gillbates-logging"
-version = "0.10.0"
-source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Flogging&rev=gillbates-logging-v0.10.0#ce9bd83a3ddbc847ddd6ae928851eea9837df26a" }
+version = "0.14.2"
+source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Flogging&rev=gillbates-logging-v0.14.2#598d064f6decbe54ed4de9924411dc8ec63d2a81" }
 
 [[package]]
 name = "gillbates-public-ip"
-version = "0.10.0"
-source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fpublic-ip&rev=gillbates-public-ip-v0.10.0#ce9bd83a3ddbc847ddd6ae928851eea9837df26a" }
+version = "0.13.1"
+source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fpublic-ip&rev=gillbates-public-ip-v0.13.1#b0fdcf23589208a41d4090e92ffc7cd143877963" }
 
 [[package]]
 name = "gillbates-shutdown-handler"
-version = "0.10.0"
-source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fshutdown-handler&rev=gillbates-shutdown-handler-v0.10.0#ce9bd83a3ddbc847ddd6ae928851eea9837df26a" }
+version = "0.14.1"
+source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fshutdown-handler&rev=gillbates-shutdown-handler-v0.14.1#b0fdcf23589208a41d4090e92ffc7cd143877963" }
 
 [[package]]
 name = "gillbates-speedtest"
-version = "0.12.0"
-source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fspeedtest&rev=gillbates-speedtest-v0.12.0#bd0e4863c8419618a30ce7ccaa35f32f7ce00691" }
+version = "0.15.1"
+source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fspeedtest&rev=gillbates-speedtest-v0.15.1#b0fdcf23589208a41d4090e92ffc7cd143877963" }
 
 [[package]]
 name = "h11"
@@ -2043,12 +2043,12 @@ requires-dist = [
     { name = "cryptography", specifier = "==51.0.1" },
     { name = "email-validator", specifier = "==2.4.0" },
     { name = "fastapi", specifier = "==0.168.0" },
-    { name = "gillbates-country-flags", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fcountry-flags&rev=gillbates-country-flags-v0.1.0" },
-    { name = "gillbates-geoip", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fgeoip&rev=gillbates-geoip-v0.11.0" },
-    { name = "gillbates-logging", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Flogging&rev=gillbates-logging-v0.10.0" },
-    { name = "gillbates-public-ip", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fpublic-ip&rev=gillbates-public-ip-v0.10.0" },
-    { name = "gillbates-shutdown-handler", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fshutdown-handler&rev=gillbates-shutdown-handler-v0.10.0" },
-    { name = "gillbates-speedtest", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fspeedtest&rev=gillbates-speedtest-v0.12.0" },
+    { name = "gillbates-country-flags", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fcountry-flags&rev=gillbates-country-flags-v0.5.1" },
+    { name = "gillbates-geoip", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fgeoip&rev=gillbates-geoip-v0.15.1" },
+    { name = "gillbates-logging", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Flogging&rev=gillbates-logging-v0.14.2" },
+    { name = "gillbates-public-ip", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fpublic-ip&rev=gillbates-public-ip-v0.13.1" },
+    { name = "gillbates-shutdown-handler", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fshutdown-handler&rev=gillbates-shutdown-handler-v0.14.1" },
+    { name = "gillbates-speedtest", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fspeedtest&rev=gillbates-speedtest-v0.15.1" },
     { name = "httpx2", extras = ["http2"], specifier = "==2.18.1" },
     { name = "jinja2", specifier = "==3.1.6" },
     { name = "markdown", specifier = "==3.11.4" },

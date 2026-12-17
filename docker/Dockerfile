@@ -8,6 +8,38 @@
 # pushes of the same tag.
 ARG PYTHON_BASE=python:3.14-slim
 
+# The private gillbates-* packages are built as stripped wheels and checked in
+# the same RUN, so no unchecked layer is cached. The token is a BuildKit secret
+# (`--secret id=python_libraries_token,env=RELEASE_TOKEN`), never ARG/ENV, and
+# reaches git through a credential helper scoped to that repository.
+FROM ${PYTHON_BASE} AS libs
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+WORKDIR /build
+
+COPY pyproject.toml ./
+COPY docker/check_private_packages.py /opt/check_private_packages.py
+RUN --mount=type=secret,id=python_libraries_token,required=true \
+    set -euo pipefail; \
+    apt-get update; \
+    apt-get upgrade -y; \
+    apt-get install -y --no-install-recommends build-essential ca-certificates git; \
+    rm -rf /var/lib/apt/lists/*; \
+    export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
+        GIT_CONFIG_KEY_0=credential.https://github.com/Gill-Bates/python-libraries.git.helper \
+        GIT_CONFIG_VALUE_0='!f() { echo username=x-access-token; echo "password=$(cat /run/secrets/python_libraries_token)"; }; f' \
+        GIT_CONFIG_KEY_1=credential.useHttpPath GIT_CONFIG_VALUE_1=true; \
+    python -c 'import tomllib; print("\n".join(r for r in tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"] if r.lower().startswith("gillbates-")))' \
+        > /tmp/private-requirements.txt; \
+    expected="$(wc -l < /tmp/private-requirements.txt)"; \
+    (( expected > 0 )) || { echo "pyproject.toml lists no gillbates-* requirement" >&2; exit 1; }; \
+    tr '\n' '\0' < /tmp/private-requirements.txt \
+        | xargs -0 -n1 -P"$expected" pip wheel --no-cache-dir --no-deps --wheel-dir /wheels; \
+    built="$(find /wheels -name 'gillbates_*.whl' | wc -l)"; \
+    (( built == expected )) || { echo "built ${built} gillbates wheels, expected ${expected}" >&2; exit 1; }; \
+    python /opt/check_private_packages.py --require-stripped wheels /wheels; \
+    rm -f /tmp/private-requirements.txt
+
 FROM ${PYTHON_BASE} AS builder
 
 WORKDIR /build
@@ -17,30 +49,23 @@ WORKDIR /build
 ARG UV_VERSION=0.12.1
 ENV UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=never \
-    UV_PROJECT_ENVIRONMENT=/opt/venv \
     PIP_DISABLE_PIP_VERSION_CHECK=1
-# uv.lock is the dependency manifest; only the runtime dependencies are
-# installed (--no-dev, no project). The gillbates-* entries are git-pinned
-# packages of the private Gill-Bates/python-libraries repository. The token is
-# a BuildKit secret (`docker build --secret id=python_libraries_token,env=RELEASE_TOKEN`),
-# never ARG/ENV, so it stays out of layers and image history. It reaches git
-# through a credential helper scoped to that repository for the uv call only;
-# git is purged in the same RUN and this stage never reaches the final image
-# (only the resulting site-packages directory is copied).
+# The locked runtime dependencies come from uv.lock without the gillbates-*
+# entries; those are installed only from the checked wheels of the libs stage,
+# so no git, compiler or token is needed here.
 COPY pyproject.toml uv.lock ./
-RUN --mount=type=secret,id=python_libraries_token,required=true \
+RUN --mount=type=bind,from=libs,source=/wheels,target=/tmp/libs-wheels \
     set -eu; \
-    apt-get update; \
-    apt-get upgrade -y; \
-    apt-get install -y --no-install-recommends git ca-certificates; \
     pip install --no-cache-dir "uv==${UV_VERSION}"; \
-    GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
-    GIT_CONFIG_KEY_0=credential.https://github.com/Gill-Bates/python-libraries.git.helper \
-    GIT_CONFIG_VALUE_0='!f() { echo username=x-access-token; echo "password=$(cat /run/secrets/python_libraries_token)"; }; f' \
-    GIT_CONFIG_KEY_1=credential.useHttpPath GIT_CONFIG_VALUE_1=true \
-    uv sync --locked --no-dev --no-install-project --no-cache; \
-    apt-get purge -y --auto-remove git; \
-    rm -rf /var/lib/apt/lists/*
+    uv export --locked --no-dev --no-emit-project --no-emit-package gillbates-country-flags \
+        --no-emit-package gillbates-geoip --no-emit-package gillbates-logging \
+        --no-emit-package gillbates-public-ip --no-emit-package gillbates-shutdown-handler \
+        --no-emit-package gillbates-speedtest -o /tmp/requirements.txt; \
+    uv venv /opt/venv; \
+    uv pip install --python /opt/venv/bin/python --no-cache --require-hashes --no-deps -r /tmp/requirements.txt; \
+    uv pip install --python /opt/venv/bin/python --no-cache --no-deps /tmp/libs-wheels/gillbates_*.whl; \
+    /opt/venv/bin/python -c "import gillbates_country_flags, gillbates_geoip, gillbates_logging, gillbates_public_ip, gillbates_shutdown_handler, gillbates_speedtest"; \
+    find /opt/venv -type d -name __pycache__ -path "*/gillbates_*" -prune -exec rm -rf {} +
 
 # Build the current upstream wireguard-tools tree. BuildKit resolves the mutable
 # Git ref on every build, so a new upstream commit invalidates this layer
@@ -222,7 +247,8 @@ COPY pyproject.toml .
 RUN python -c "import gillbates_country_flags, gillbates_geoip, gillbates_logging, gillbates_public_ip, gillbates_shutdown_handler, gillbates_speedtest" && \
     # pip is a build-time tool, not needed to run the app; removing it also
     # drops its vendored setuptools/msgpack copies from the shipped image.
-    pip uninstall -y pip
+    pip uninstall -y pip && \
+    find /usr/local/lib/python3.14/site-packages -type d -name __pycache__ -path "*/gillbates_*" -prune -exec rm -rf {} +
 
 # Copy only application code (relies on .dockerignore)
 COPY app ./app

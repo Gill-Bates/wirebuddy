@@ -38,12 +38,12 @@ classifiers = [
 # the private packages by git tag. Only uv.lock fixes the full transitive set,
 # so reproducible installs go through `uv sync --locked`.
 dependencies = [
-    "gillbates-country-flags @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-country-flags-v0.1.0#subdirectory=packages/country-flags",
-    "gillbates-geoip @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-geoip-v0.11.0#subdirectory=packages/geoip",
-    "gillbates-logging @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-logging-v0.10.0#subdirectory=packages/logging",
-    "gillbates-public-ip @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-public-ip-v0.10.0#subdirectory=packages/public-ip",
-    "gillbates-shutdown-handler @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-shutdown-handler-v0.10.0#subdirectory=packages/shutdown-handler",
-    "gillbates-speedtest @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-speedtest-v0.12.0#subdirectory=packages/speedtest",
+    "gillbates-country-flags @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-country-flags-v0.5.1#subdirectory=packages/country-flags",
+    "gillbates-geoip @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-geoip-v0.15.1#subdirectory=packages/geoip",
+    "gillbates-logging @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-logging-v0.14.2#subdirectory=packages/logging",
+    "gillbates-public-ip @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-public-ip-v0.13.1#subdirectory=packages/public-ip",
+    "gillbates-shutdown-handler @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-shutdown-handler-v0.14.1#subdirectory=packages/shutdown-handler",
+    "gillbates-speedtest @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-speedtest-v0.15.1#subdirectory=packages/speedtest",
     "aiosqlite==0.22.1",
     "cbor2==6.3.0",
     "cryptography==51.0.1",

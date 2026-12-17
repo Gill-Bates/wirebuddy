@@ -564,6 +564,14 @@ jobs:
           docker ps -a -f name="${CONTAINER_NAME}"
           exit 1
 
+      # An allowlist: gillbates-* may ship compiled modules, re-export stubs and
+      # data only, so a new file type fails here instead of going out unnoticed.
+      - name: Verify private packages ship compiled code only
+        run: |
+          set -euo pipefail
+          docker run --rm -i --platform "${PLATFORM}" --entrypoint python "${TEST_IMAGE}" \
+            - --require-stripped tree /usr/local/lib/python3.14/site-packages < source/docker/check_private_packages.py
+
       - name: Smoke test (Node mode)
         run: |
           set -euo pipefail
