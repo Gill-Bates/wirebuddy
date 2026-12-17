@@ -8,7 +8,7 @@ Use WireGuard with ease!
   <a href="https://github.com/Gill-Bates/wirebuddy/releases"><img src="https://img.shields.io/github/v/release/Gill-Bates/wirebuddy?logo=github&logoColor=white" alt="GitHub Release"></a>
   <a href="https://hub.docker.com/r/giiibates/wirebuddy"><img src="https://img.shields.io/docker/pulls/giiibates/wirebuddy?logo=docker&logoColor=white" alt="Docker Pulls"></a>
   <a href="https://hub.docker.com/r/giiibates/wirebuddy"><img src="https://img.shields.io/badge/Platform-linux%2Famd64%20%7C%20linux%2Farm64-lightgrey?logo=linux&logoColor=white" alt="Supported Platforms"></a>
-  <a href="https://github.com/Gill-Bates/wirebuddy/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License"></a>
+  <a href="https://github.com/Gill-Bates/wirebuddy/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MPL%202.0-green.svg" alt="License"></a>
 </p>
 
 <p align="center">
@@ -90,7 +90,9 @@ setup, see the **[Documentation](https://gill-bates.github.io/wirebuddy/getting-
 
 ## License
 
-Released under the [MIT License](https://github.com/Gill-Bates/wirebuddy/blob/main/LICENSE).
+WireBuddy is released under the [Mozilla Public License 2.0](https://github.com/Gill-Bates/wirebuddy/blob/main/LICENSE).
+
+The image also contains proprietary `gillbates-*` libraries as compiled modules. They are licensed under the Gill-Bates Proprietary Non-Commercial Software License: personal, non-commercial use as part of this image is allowed, any commercial use needs prior written permission. Their license texts ship inside the image, in the `*.dist-info/licenses` directory of each package.
 
 Maintained by [Gill-Bates](https://github.com/Gill-Bates).
 

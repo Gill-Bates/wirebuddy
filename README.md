@@ -9,7 +9,7 @@
   <a href="https://github.com/Gill-Bates/wirebuddy/releases"><img src="https://img.shields.io/github/v/release/Gill-Bates/wirebuddy?logo=github&logoColor=white" alt="GitHub Release"></a>
   <a href="https://hub.docker.com/r/giiibates/wirebuddy"><img src="https://img.shields.io/docker/pulls/giiibates/wirebuddy?logo=docker&logoColor=white" alt="Docker Pulls"></a>
   <a href="https://hub.docker.com/r/giiibates/wirebuddy"><img src="https://img.shields.io/badge/Platform-linux%2Famd64%20%7C%20linux%2Farm64-lightgrey?logo=linux&logoColor=white" alt="Supported Platforms"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MPL%202.0-green.svg" alt="License"></a>
 </p>
 <p align="center">
   <a href="https://gill-bates.github.io/wirebuddy/getting-started/quick-start/"><img src="https://img.shields.io/badge/Quick%20Start-168B75?style=for-the-badge&logo=docker&logoColor=white" alt="Quick Start"></a>
@@ -87,7 +87,9 @@ For installation, configuration, and security setup, see the **[Documentation](h
 
 ## License
 
-Released under the [MIT License](LICENSE).
+WireBuddy is released under the [Mozilla Public License 2.0](LICENSE). The Docker image also contains
+proprietary `gillbates-*` libraries as compiled modules: personal, non-commercial use as part of the
+image is allowed, any commercial use needs prior written permission from the copyright holder.
 
 <p align="center">
   <a href="https://www.buymeacoffee.com/tnsteinerx">

@@ -14,7 +14,7 @@ edit_uri = "edit/main/docs/"
 docs_dir = "docs"
 site_dir = "site"
 use_directory_urls = true
-copyright = "Copyright &copy; 2026 Gill-Bates | Licensed under MIT"
+copyright = "Copyright &copy; 2026 Gill-Bates | Licensed under MPL-2.0"
 extra_css = ["stylesheets/extra.css"]
 # AGENTS.md files are repository notes, not site content.
 exclude_docs = """

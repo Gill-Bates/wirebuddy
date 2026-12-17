@@ -2,8 +2,10 @@
 
 # WireBuddy
 
+**License:** WireBuddy is MPL-2.0 (`LICENSE`); the private `gillbates-*` packages are proprietary and ship only compiled.
+
 ## Purpose
-WireBuddy is a self-hosted WireGuard management platform ("Use WireGuard with ease!"). It is a FastAPI application (Python 3.14, MIT) with a server-rendered Bootstrap 5 UI. It manages multiple WireGuard interfaces and peers, provides an integrated Unbound DNS ad-blocker (blocklists, DoT, DNSSEC, query log), multi-node clustering, a built-in time-series DB for traffic metrics, GeoIP/ASN analysis, HTTPS/Let's Encrypt handling, and multi-user auth (roles, passkeys, TOTP). It ships as a Docker image (linux/amd64, linux/arm64).
+WireBuddy is a self-hosted WireGuard management platform ("Use WireGuard with ease!"). It is a FastAPI application (Python 3.14, MPL-2.0) with a server-rendered Bootstrap 5 UI. It manages multiple WireGuard interfaces and peers, provides an integrated Unbound DNS ad-blocker (blocklists, DoT, DNSSEC, query log), multi-node clustering, a built-in time-series DB for traffic metrics, GeoIP/ASN analysis, HTTPS/Let's Encrypt handling, and multi-user auth (roles, passkeys, TOTP). It ships as a Docker image (linux/amd64, linux/arm64).
 
 ## Key Files
 | File | Description |
@@ -21,7 +23,7 @@ WireBuddy is a self-hosted WireGuard management platform ("Use WireGuard with ea
 | `Caddyfile` | Example Caddy reverse proxy for a deployment behind `localhost:8000`; its `request_body max_size` matches the 1 GiB restore limit. `docs/getting-started/installation.md` reproduces it, so change both together |
 | `CHANGELOG.md` | Release notes; update for user-visible changes |
 | `README.md` | Public project overview and feature list |
-| `LICENSE` | MIT |
+| `LICENSE` | MPL-2.0 |
 
 ## Subdirectories
 | Directory | Purpose |

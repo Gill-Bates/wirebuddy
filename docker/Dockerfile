@@ -182,7 +182,7 @@ LABEL maintainer="Gill-Bates <github.com/Gill-Bates>" \
     io.github.gill-bates.wirebuddy.build-id="${BUILD_ID}" \
     io.github.gill-bates.wirebuddy.build-intent="${BUILD_INTENT}" \
     io.github.gill-bates.wirebuddy.build-inputs="${BUILD_INPUTS}" \
-    org.opencontainers.image.licenses="MIT" \
+    org.opencontainers.image.licenses="MPL-2.0" \
     org.opencontainers.image.source="https://github.com/Gill-Bates/wirebuddy"
 
 WORKDIR /app

@@ -21,7 +21,7 @@ version = "2.0.2"
 description = "Self-hosted WireGuard management with DNS ad-blocking, multi-node clusters and traffic analytics"
 readme = "README.md"
 requires-python = ">=3.14"
-license = "MIT"
+license = "MPL-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Gill-Bates" }]
 keywords = ["wireguard", "vpn", "fastapi", "dns", "ad-blocking", "unbound", "self-hosted"]
