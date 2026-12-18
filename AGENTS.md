@@ -10,7 +10,7 @@ WireBuddy is a self-hosted WireGuard management platform ("Use WireGuard with ea
 ## Key Files
 | File | Description |
 |------|-------------|
-| `pyproject.toml` | Single source of truth for the release version and the declared Python dependencies (runtime + `dev`/`docs` dependency groups); `uv.lock` pins the resolved set, which CI and the Docker build install with `uv sync --locked`. It pins six private `gillbates-*` packages (`country-flags`, `geoip`, `logging`, `public-ip`, `shutdown-handler`, `speedtest`) by git tag from `Gill-Bates/python-libraries`; they are built once per CI run and architecture as stripped wheels (job `wheels` in `ci.yml`, `docker/Dockerfile.wheels`, token `RELEASE_TOKEN` as BuildKit secret `python_libraries_token`), the `check` and `layout` jobs install exactly those wheels, and the image build takes the same wheels as named build context `wheels` (no git, no token, no rebuild); local dev: `uv sync` with git credentials such as `gh auth setup-git` |
+| `pyproject.toml` | Single source of truth for the release version and the declared Python dependencies (runtime + `dev`/`docs` dependency groups); `uv.lock` pins the resolved set. CI uses `uv sync --locked` and the image builder installs a hash-checked `uv export --locked` of the public dependencies. It pins six private `gillbates-*` packages (`country-flags`, `geoip`, `logging`, `public-ip`, `shutdown-handler`, `speedtest`) by git tag from `Gill-Bates/python-libraries`; they are built once per CI run and architecture as stripped wheels (job `wheels` in `ci.yml`, `docker/Dockerfile.wheels`, token `RELEASE_TOKEN` as BuildKit secret `python_libraries_token`), the `check` and `layout` jobs install exactly those wheels, and the image build takes the same wheels as named build context `wheels` (no git, no token, no rebuild); local dev: `uv sync` with git credentials such as `gh auth setup-git` |
 | `uv.lock` | uv lock file of the Python dependencies (runtime, `dev`, `docs`); regenerate with `uv lock` (needs git access to the private `gillbates-*` repository), CI fails on a stale lock (`uv sync --locked`). Never edit by hand |
 | `package.json`, `package-lock.json` | Repository-local Playwright install for the browser regression suite `tests/layout/` (exact pins, `npm ci`) and the scripts `test:layout` and `test:js`; nothing here is shipped, `node_modules/` is git-ignored |
 | `.gitattributes` | Forces LF line endings for `*.sh`, `*.py`, `*.yml`, `*.yaml`, `*.js`, `*.css` and `*.html` |
@@ -66,3 +66,36 @@ WireBuddy is a self-hosted WireGuard management platform ("Use WireGuard with ea
 - FastAPI + uvicorn, SQLite, Unbound, WireGuard tools, MaxMind GeoLite2, Bootstrap 5, Leaflet, Playwright (`tools/ui-lint/` and the `tests/e2e/` drivers only).
 
 <!-- MANUAL: Any manually added notes below this line are preserved on regeneration -->
+
+## Build and release artifacts
+
+Use the `ci-pipelines` release and Trivy gate rules for pipeline changes. Build each release
+image once per target platform. Smoke-test and scan that image in the local Docker store, verify
+its image ID before pushing, and build the multi-arch index from the platform digests returned by
+the pushes. Attach attestations to the published digest. Use the scanner supplied by a reviewed,
+SHA-pinned Trivy action, or a release CLI verified by checksum or signature. Retain the full
+vulnerability report before filtering the blocking verdict. A scheduled rescan, where configured,
+scans the published platform digests.
+
+Use the `python` compiled-distributions, `docker`, and `ci-pipelines` rules for `gillbates-*`.
+Build the stripped Cython wheels once per run, source revision, target platform and Python ABI.
+Use the locked source commit or an explicitly pinned commit for the build. Release tags name the
+versions. Before export, check the expected names and versions, the wheel content allowlist,
+and native ELF modules without `.symtab`, `.debug_*` or `.zdebug_*` sections. Use the producer
+repository's versioned wheel and installed-tree checker. Where a local copy is still needed,
+generate it from the shared source and check it for drift. Tests and the image build reuse the
+same artifact for their variant and verify the exact file set and SHA-256 hashes.
+Pass wheels as a named build context and scope Git credentials to the wheel builder as a BuildKit
+secret. Keep private implementation sources out of all shipped layers. Check the installed
+packages and native imports in the finished image on each shipped platform. Align the builder
+and runtime base by digest. Use the same locked public runtime dependencies and install them
+from hash-checked wheels in tests and the image.
+
+**Current implementation**
+
+`ci.yml` exports `wheels-<arch>` and both `check` and `layout` use `wheels-amd64`.
+`docker-build.yml` consumes the matching architecture artifact, checks the installed tree and
+records the platform digest from the push. The wheel builder still reads the manifest tags and
+uses its Python base by tag, while the image builder receives the digest resolved in `meta`.
+The wheel handoff still needs a file hash list. Trivy uses a moving scanner version and filtered
+reports.
