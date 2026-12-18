@@ -663,5 +663,39 @@ class MaintenancePromoteTest(unittest.TestCase):
 		self.assertEqual(self.written(), [])
 
 
+class PushImageTest(unittest.TestCase):
+	def environment(self, root: Path) -> dict[str, str]:
+		return {"IMAGE_NAME": IMAGE, "IMAGE_TAG": "1.8.0-amd64", "EXPECTED_IMAGE_ID": INDEX, "DIGEST_FILE": str(root / "digests" / "amd64")}
+
+	def run_push(self, current: str, calls: list[list[str]], root: Path) -> None:
+		def fake_docker(arguments, **_):
+			calls.append(arguments)
+			return current if arguments[0] == "image" else f"1.8.0-amd64: digest: {AMD} size: 1"
+
+		with patch.dict(os.environ, self.environment(root)), patch.object(release_tags, "docker_command", fake_docker):
+			release_tags.run_push_image()
+
+	def test_push_records_the_digest_the_push_reported(self):
+		with tempfile.TemporaryDirectory(prefix="push-image-test-") as directory:
+			calls: list[list[str]] = []
+			self.run_push(INDEX, calls, Path(directory))
+			self.assertEqual((Path(directory) / "digests" / "amd64").read_text(encoding="utf-8"), AMD)
+			self.assertEqual([call[0] for call in calls], ["image", "push"])
+
+	def test_moved_tag_is_refused_before_the_push(self):
+		with tempfile.TemporaryDirectory(prefix="push-image-test-") as directory:
+			calls: list[list[str]] = []
+			with self.assertRaisesRegex(ReleaseTagsError, "expected the scanned image"):
+				self.run_push(OTHER, calls, Path(directory))
+			self.assertEqual([call[0] for call in calls], ["image"])
+			self.assertFalse((Path(directory) / "digests" / "amd64").exists())
+
+	def test_expected_id_must_be_an_image_id(self):
+		with tempfile.TemporaryDirectory(prefix="push-image-test-") as directory:
+			environment = {**self.environment(Path(directory)), "EXPECTED_IMAGE_ID": "latest"}
+			with patch.dict(os.environ, environment), self.assertRaisesRegex(ReleaseTagsError, "not an image ID"):
+				release_tags.run_push_image()
+
+
 if __name__ == "__main__":
 	unittest.main()

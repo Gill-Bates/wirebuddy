@@ -520,11 +520,7 @@ jobs:
         id: image
         env:
           IMAGE_REF: ${{ env.TEST_IMAGE }}
-        run: |
-          set -euo pipefail
-          image_id="$(docker image inspect --format '{{.Id}}' "$IMAGE_REF")"
-          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "unexpected image ID: $image_id" >&2; exit 1; }
-          echo "image_id=${image_id}" >> "$GITHUB_OUTPUT"
+        run: python3 .github/scripts/release_tags.py record-image-id
 
       - name: Smoke test (Master mode)
         env:
@@ -718,22 +714,18 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # The push output is kept: the digest Docker reports for this push is the
-      # image the index is assembled from, so no later tag lookup can swap it.
+      # Re-checks the tag against the scanned image ID, pushes and records the one
+      # digest the push reports; the index is assembled from that file only.
       - name: Push arch-specific image
-        run: |
-          set -euo pipefail
-          docker push "${IMAGE_NAME}:${BUILD_REF}-${ARCH}" 2>&1 | tee "${RUNNER_TEMP}/push-${ARCH}.log"
+        env:
+          IMAGE_TAG: ${{ format('{0}-{1}', env.BUILD_REF, matrix.arch) }}
+          EXPECTED_IMAGE_ID: ${{ steps.image.outputs.image_id }}
+          DIGEST_FILE: ${{ format('digests/{0}', matrix.arch) }}
+        run: python3 .github/scripts/release_tags.py push-image
 
       - name: Log out of Docker Hub (push)
         if: always()
         run: docker logout
-
-      - name: Record image digest
-        run: |
-          set -euo pipefail
-          PUSH_OUTPUT_FILE="${RUNNER_TEMP}/push-${ARCH}.log" DIGEST_FILE="digests/${ARCH}" \
-            python3 .github/scripts/release_tags.py record-pushed-digest
 
       - name: Upload image digest (${{ matrix.arch }})
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -976,9 +968,76 @@ jobs:
           OVERRIDE_IMAGE: ${{ needs.meta.outputs.override }}
         run: python3 .github/scripts/release_tags.py prune
 
+  # After promote and after the tag pruning: the prune deletes every tag outside
+  # the kept set, including the sha256-<digest> tag the attestation push writes.
+  # Skipped pruning (older re-run) leaves the tag alone, so the same condition holds.
+  attest:
+    name: Attest published index
+    needs: [meta, create-manifest, promote, cleanup-arch-tags, cleanup-dockerhub-tags]
+    if: >-
+      !cancelled() &&
+      needs.promote.result == 'success' &&
+      needs.cleanup-arch-tags.result == 'success' &&
+      (
+        needs.cleanup-dockerhub-tags.result == 'success' ||
+        (
+          needs.cleanup-dockerhub-tags.result == 'skipped' &&
+          needs.promote.outputs.is_newest == 'false' &&
+          needs.meta.outputs.override == 'false'
+        )
+      ) &&
+      needs.meta.outputs.mode == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Holds the registry credentials the attestation push needs.
+    environment: release
+    # Only this job gets the attestation scopes; no storage record (organization repositories only).
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      INDEX_DIGEST: ${{ needs.create-manifest.outputs.index_digest }}
+      IMAGE_NAME: ${{ format('{0}/wirebuddy', secrets.DOCKERHUB_USERNAME) }}
+
+    steps:
+      - name: Checkout job helper
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: .github/scripts
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.14'
+
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Attest index digest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          subject-digest: ${{ env.INDEX_DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Log out of Docker Hub
+        if: always()
+        run: docker logout
+
   create-release:
     name: Create GitHub Release
-    needs: [meta, create-manifest, promote, cleanup-arch-tags, cleanup-dockerhub-tags]
+    needs: [meta, create-manifest, promote, attest, cleanup-arch-tags, cleanup-dockerhub-tags]
     # A promoted index is what a release documents. The pruning job is skipped
     # for an older re-run (see is_newest). Both cleanup jobs must succeed unless
     # Docker Hub pruning is not required for this version.
@@ -989,6 +1048,7 @@ jobs:
     # but it would additionally publish a release out of a cancelled run.
     if: >-
       !cancelled() &&
+      needs.attest.result == 'success' &&
       needs.promote.result == 'success' &&
       needs.cleanup-arch-tags.result == 'success' &&
       (
@@ -1056,6 +1116,7 @@ jobs:
           set -euo pipefail
           repo_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
           git -C source show HEAD:CHANGELOG.md > "${RUNNER_TEMP}/source-changelog.md"
+          git -C source show HEAD:.trivyignore > "${RUNNER_TEMP}/source-ignores.txt"
           reports=()
           for arch in $ARCHES; do
             reports+=(--trivy-report "${arch}=trivy-reports/trivy-findings-${arch}/trivy-${arch}.json")
@@ -1065,6 +1126,7 @@ jobs:
             --changelog "${RUNNER_TEMP}/source-changelog.md" \
             --image "$IMAGE_NAME" \
             --index-digest "$INDEX_DIGEST" \
+            --ignorefile "${RUNNER_TEMP}/source-ignores.txt" \
             --latest-moved "$LATEST_MOVED" \
             --run-url "${repo_url}/actions/runs/${GITHUB_RUN_ID}" \
             --asset-base "${repo_url}/releases/download/v${VERSION}" \

@@ -173,6 +173,8 @@ class CheckoutContractTest(unittest.TestCase):
 class PermissionContractTest(unittest.TestCase):
 	EXPECTED_WRITES = frozenset(
 		{
+			("docker-build", "attest", "id-token"),
+			("docker-build", "attest", "attestations"),
 			("docker-build", "create-release", "contents"),
 			("docs-build", "deploy", "pages"),
 			("docs-build", "deploy", "id-token"),
@@ -217,6 +219,30 @@ class ReleaseJobContractTest(unittest.TestCase):
 		self.assertEqual(positions, sorted(positions))
 		self.assertNotIn("secrets.DOCKERHUB_TOKEN", block[: positions[-1]])
 		self.assertNotIn("continue-on-error", block)
+
+	def test_push_goes_through_the_checked_push_command(self):
+		block = job_block("docker-build", "build")
+		self.assertIn("release_tags.py push-image", block)
+		self.assertIn("EXPECTED_IMAGE_ID: ${{ steps.image.outputs.image_id }}", block)
+		self.assertIn("release_tags.py record-image-id", block)
+		for forbidden in ("docker push", "docker image inspect", "record-pushed-digest"):
+			self.assertNotIn(forbidden, block)
+
+	def test_attestation_follows_promote_and_pruning_and_gates_the_release(self):
+		job = job_block("docker-build", "attest")
+		self.assertIn("needs: [meta, create-manifest, promote, cleanup-arch-tags, cleanup-dockerhub-tags]", job)
+		self.assertIn("subject-digest: ${{ env.INDEX_DIGEST }}", job)
+		self.assertIn("INDEX_DIGEST: ${{ needs.create-manifest.outputs.index_digest }}", job)
+		self.assertIn("push-to-registry: true", job)
+		self.assertIn("create-storage-record: false", job)
+		order = [job.find(step) for step in ("docker/login-action", "actions/attest@", "docker logout")]
+		self.assertNotIn(-1, order)
+		self.assertEqual(order, sorted(order))
+
+	def test_release_notes_receive_the_trivy_ignore_file(self):
+		block = job_block("docker-build", "create-release")
+		self.assertIn('--ignorefile "${RUNNER_TEMP}/source-ignores.txt"', block)
+		self.assertIn("HEAD:.trivyignore", block)
 
 	def test_release_runs_the_ci_gate_first(self):
 		ci = workflow("ci")
@@ -413,7 +439,8 @@ class ManualOverrideBuildContractTest(unittest.TestCase):
 
 	def test_release_requires_arch_cleanup_and_only_skips_unneeded_tag_pruning(self):
 		job = job_block("docker-build", "create-release")
-		self.assertIn("needs: [meta, create-manifest, promote, cleanup-arch-tags, cleanup-dockerhub-tags]", job)
+		self.assertIn("needs: [meta, create-manifest, promote, attest, cleanup-arch-tags, cleanup-dockerhub-tags]", job)
+		self.assertIn("needs.attest.result == 'success'", job)
 		self.assertIn("needs.cleanup-arch-tags.result == 'success'", job)
 		self.assertIn("needs.cleanup-dockerhub-tags.result == 'success'", job)
 		self.assertIn("needs.cleanup-dockerhub-tags.result == 'skipped'", job)
