@@ -79,3 +79,4 @@ setup.conf
 # Build context files not copied into the runtime image
 Caddyfile
 node_modules/
+wheel-artifact/

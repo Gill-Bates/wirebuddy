@@ -281,5 +281,5 @@ def test_the_shared_checker_commit_is_pinned_once_as_a_full_commit():
 
 def test_the_image_build_context_is_only_the_wheels_directory():
 	for path in (".github/workflows/docker-build.yml", "setup.conf"):
-		contexts = re.findall(r"wheels=(.+?)\s*\\?$", _text(path), re.MULTILINE)
+		contexts = re.findall(r"wheels=([^\s\"\\]+)", _text(path))
 		assert contexts and all(context.endswith("wheel-artifact/wheels") for context in contexts), path

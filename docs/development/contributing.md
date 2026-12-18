@@ -520,7 +520,7 @@ Release jobs run their orchestration scripts from the commit that supplied the
 workflow. They read the selected branch's version and changelog as data, and pass
 its exact commit to CI and Docker Buildx. Choose a trusted source branch: CI and
 the `wheels` job still need `RELEASE_TOKEN` with read access to `python-libraries`. The wheels are
-built once per run and architecture; the CI tests and the image use those same wheels.
+built once per run and architecture from the commits in `uv.lock`; the CI tests and the image use those same wheels after `tools/private_wheels.py verify` checked their `SHA256SUMS`.
 Store Docker Hub credentials in the `release` environment and restrict its
 deployment rules to protected `main` and approved version tags. Protect `main`
 and restrict who can create or move release tags in GitHub as well.

@@ -6,7 +6,7 @@ ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003
 # Empty on purpose: `--build-context wheels=<dir>` supplies the tested wheels (docker/Dockerfile.wheels),
 # and a build without it fails in builder.
 FROM scratch AS wheels
-# uv only reads uv.lock and installs the locked packages here; it never reaches the runtime stage.
+# uv only exports the locked requirements here (pip installs them); it never reaches the runtime stage.
 FROM ${UV_IMAGE} AS uv
 FROM ${PYTHON_IMAGE} AS builder
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -29,11 +29,10 @@ RUN --mount=type=bind,from=wheels,target=/tmp/libs-wheels \
     test -s /tmp/requirements.txt; \
     python /tmp/private_wheels.py --lock uv.lock wheels /tmp/libs-wheels > /tmp/wheel-paths; \
     mapfile -t private < /tmp/wheel-paths; \
-    uv venv /opt/venv; \
-    uv pip install --python /opt/venv/bin/python --no-cache --require-hashes --only-binary :all: --no-deps -r /tmp/requirements.txt; \
-    uv pip install --python /opt/venv/bin/python --no-cache --no-deps "${private[@]}"; \
-    uv pip check --python /opt/venv/bin/python; \
-    /opt/venv/bin/python -c "import gillbates_country_flags, gillbates_geoip, gillbates_logging, gillbates_public_ip, gillbates_shutdown_handler, gillbates_speedtest"; \
+    pip install --no-cache-dir --root-user-action=ignore --prefix /opt/venv --require-hashes --only-binary :all: --no-deps -r /tmp/requirements.txt; \
+    pip install --no-cache-dir --root-user-action=ignore --prefix /opt/venv --no-deps "${private[@]}"; \
+    PYTHONPATH=/opt/venv/lib/python3.14/site-packages pip check; \
+    PYTHONPATH=/opt/venv/lib/python3.14/site-packages python -c "import gillbates_country_flags, gillbates_geoip, gillbates_logging, gillbates_public_ip, gillbates_shutdown_handler, gillbates_speedtest"; \
     find /opt/venv -type d -name __pycache__ -path "*/gillbates_*" -prune -exec rm -rf {} +
 
 # Build the current upstream wireguard-tools tree. BuildKit resolves the mutable

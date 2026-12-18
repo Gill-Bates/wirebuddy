@@ -13,6 +13,8 @@ beside them. ``seal ROOT`` writes SHA256SUMS for every file under ROOT except it
 SHA256SUMS lists exactly the files under ROOT, each with its hash, ``ROOT/checker`` holds both checker files and
 ``ROOT/wheels`` passes ``wheels``. ``wheels DIR`` fails unless DIR holds exactly one wheel per locked package at
 the locked version, whose METADATA names its own package and version; it prints the wheel paths.
+``--lock`` can be repeated when one artifact serves several lock files: the set is their union, and locks that disagree
+on a package fail. ``requirements`` compares one manifest with its own lock, so it is called once per manifest.
 ``imports SITE_PACKAGES`` imports every compiled module of the installed packages and fails when there is none.
 """
 
@@ -25,8 +27,9 @@ import re
 import sys
 import tomllib
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -46,29 +49,38 @@ def _canonical(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def locked_packages(lock: Path, prefix: str) -> dict[str, dict[str, str]]:
-    """Return name -> version, repository URL, subdirectory, tag and commit of every locked package with PREFIX."""
+def locked_packages(locks: Path | Sequence[Path], prefix: str) -> dict[str, dict[str, str]]:
+    """Return name -> version, repository URL, subdirectory, tag and commit of every package with PREFIX in LOCKS."""
     found: dict[str, dict[str, str]] = {}
-    for package in tomllib.loads(lock.read_text(encoding="utf-8")).get("package", []):
-        name = package["name"]
-        if not name.startswith(prefix):
-            continue
-        git = package.get("source", {}).get("git")
-        if git is None:
-            _fail(f"{name} is not locked from a git source")
-        url, _, commit = git.partition("#")
-        parts = urlsplit(url)
-        query = parse_qs(parts.query)
-        if not commit or "subdirectory" not in query or "rev" not in query:
-            _fail(f"{name}: git source lacks a commit, a subdirectory or a tag: {git}")
-        found[name] = {
-            "version": package["version"],
-            "repository": f"{parts.scheme}://{parts.netloc}{parts.path}",
-            "subdirectory": query["subdirectory"][0],
-            "tag": query["rev"][0],
-            "commit": commit,
-        }
+    for lock in [locks] if isinstance(locks, Path) else locks:
+        for package in tomllib.loads(lock.read_text(encoding="utf-8")).get("package", []):
+            name = package["name"]
+            if not name.startswith(prefix):
+                continue
+            data = _locked_source(package)
+            known = found.setdefault(name, data)
+            if known != data:
+                _fail(f"the lock files disagree on {name}: {known['tag']}#{known['commit']}, {data['tag']}#{data['commit']}")
     return found
+
+
+def _locked_source(package: dict[str, Any]) -> dict[str, str]:
+    name = package["name"]
+    git = package.get("source", {}).get("git")
+    if git is None:
+        _fail(f"{name} is not locked from a git source")
+    url, _, commit = git.partition("#")
+    parts = urlsplit(url)
+    query = parse_qs(parts.query)
+    if not commit or "subdirectory" not in query or "rev" not in query:
+        _fail(f"{name}: git source lacks a commit, a subdirectory or a tag: {git}")
+    return {
+        "version": package["version"],
+        "repository": f"{parts.scheme}://{parts.netloc}{parts.path}",
+        "subdirectory": query["subdirectory"][0],
+        "tag": query["rev"][0],
+        "commit": commit,
+    }
 
 
 def pinned_tags(pyproject: Path, prefix: str) -> dict[str, str]:
@@ -90,7 +102,7 @@ def pinned_tags(pyproject: Path, prefix: str) -> dict[str, str]:
     return tags
 
 
-def requirements(lock: Path, pyproject: Path, prefix: str) -> list[str]:
+def requirements(lock: Path | Sequence[Path], pyproject: Path, prefix: str) -> list[str]:
     packages = locked_packages(lock, prefix)
     if not packages:
         _fail(f"uv.lock holds no {prefix}* package")
@@ -104,7 +116,7 @@ def requirements(lock: Path, pyproject: Path, prefix: str) -> list[str]:
     ]
 
 
-def expected_distributions(lock: Path, prefix: str) -> list[str]:
+def expected_distributions(lock: Path | Sequence[Path], prefix: str) -> list[str]:
     """Return one ``name==version`` line per locked PREFIX package for the shared checker's --expected file."""
     packages = locked_packages(lock, prefix)
     if not packages:
@@ -185,7 +197,7 @@ def _wheel_metadata(path: Path) -> tuple[str, str] | None:
         return None
 
 
-def verify(root: Path, lock: Path, prefix: str) -> list[str]:
+def verify(root: Path, lock: Path | Sequence[Path], prefix: str) -> list[str]:
     """Return the wheel paths of ROOT; raise unless every file matches SHA256SUMS and the wheels are the locked set."""
     problems = check_hash_list(root)
     problems += [
@@ -202,7 +214,7 @@ def verify(root: Path, lock: Path, prefix: str) -> list[str]:
     return paths
 
 
-def wheels(directory: Path, lock: Path, prefix: str) -> list[str]:
+def wheels(directory: Path, lock: Path | Sequence[Path], prefix: str) -> list[str]:
     """Return the wheel paths of DIRECTORY; raise unless they are exactly the locked set."""
     expected = {name: data["version"] for name, data in locked_packages(lock, prefix).items()}
     if not expected:
@@ -270,7 +282,7 @@ def imports(site_packages: Path, prefix: str) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--lock", type=Path, default=ROOT / "uv.lock")
+    parser.add_argument("--lock", type=Path, action="append", help="repeatable; default: the uv.lock of the repository")
     parser.add_argument("--pyproject", type=Path, default=ROOT / "pyproject.toml")
     parser.add_argument("--prefix", default="gillbates-", help="name prefix of the private packages")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -281,19 +293,20 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("expected")
     commands.add_parser("imports").add_argument("directory", type=Path)
     args = parser.parse_args(argv)
+    locks = args.lock or [ROOT / "uv.lock"]
     try:
         if args.command == "requirements":
-            lines = requirements(args.lock, args.pyproject, args.prefix)
+            lines = requirements(locks, args.pyproject, args.prefix)
         elif args.command == "seal":
             lines = seal(args.directory)
         elif args.command == "wheels":
-            lines = wheels(args.directory, args.lock, args.prefix)
+            lines = wheels(args.directory, locks, args.prefix)
         elif args.command == "imports":
             lines = imports(args.directory, args.prefix)
         elif args.command == "expected":
-            lines = expected_distributions(args.lock, args.prefix)
+            lines = expected_distributions(locks, args.prefix)
         else:
-            lines = verify(args.directory, args.lock, args.prefix)
+            lines = verify(args.directory, locks, args.prefix)
     except (OSError, ValueError, KeyError, tomllib.TOMLDecodeError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1

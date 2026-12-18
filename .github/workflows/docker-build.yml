@@ -492,7 +492,6 @@ jobs:
           BUILD_ID: ''
           BUILD_INTENT: ''
           BUILD_INPUTS: ''
-          WHEELS_DIR: ${{ runner.temp }}/wheel-artifact/wheels
         run: |
           set -euo pipefail
           docker buildx build \
@@ -502,7 +501,7 @@ jobs:
             --load \
             --cache-from "type=gha,scope=${ARCH}" \
             --cache-to "type=gha,mode=max,scope=${ARCH}" \
-            --build-context "wheels=${WHEELS_DIR}" \
+            --build-context "wheels=${RUNNER_TEMP}/wheel-artifact/wheels" \
             --build-arg "WIREGUARD_TOOLS_REF=${WIREGUARD_TOOLS_REF}" \
             --build-arg "LIBRESPEED_CLI_VERSION=${LIBRESPEED_CLI_VERSION}" \
             --build-arg "APT_CACHE_DATE=${APT_CACHE_DATE}" \
