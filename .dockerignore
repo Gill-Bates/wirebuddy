@@ -49,6 +49,7 @@ data/
 docs/
 site/
 tools/
+!tools/private_wheels.py
 
 # Build artifacts
 dist/

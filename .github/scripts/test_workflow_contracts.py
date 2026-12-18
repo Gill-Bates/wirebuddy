@@ -245,6 +245,7 @@ class TestedWheelsAreShippedWheelsContractTest(unittest.TestCase):
 			self.assertNotIn("RELEASE_TOKEN", jobs[name], name)
 		build = job_block("docker-build", "build")
 		self.assertIn("name: wheels-${{ matrix.arch }}", build)
+		self.assertIn("private_wheels.py --lock source/uv.lock verify", build)
 		self.assertIn("--build-context", build)
 		self.assertNotIn("python_libraries_token", build)
 		self.assertNotIn("RELEASE_TOKEN", build)
@@ -333,8 +334,8 @@ class ToolingContractTest(unittest.TestCase):
 
 	def test_uv_version_equals_the_dockerfile_pin(self):
 		dockerfile = (WORKFLOWS.parent.parent / "docker" / "Dockerfile").read_text(encoding="utf-8")
-		pin = re.search(r"^ARG UV_VERSION=(\S+)$", dockerfile, re.MULTILINE)
-		self.assertIsNotNone(pin, "docker/Dockerfile has no ARG UV_VERSION")
+		pin = re.search(r"^ARG UV_IMAGE=\S+/uv:([0-9.]+)@sha256:[0-9a-f]{64}$", dockerfile, re.MULTILINE)
+		self.assertIsNotNone(pin, "docker/Dockerfile has no digest-pinned ARG UV_IMAGE")
 		steps = sum(workflow(name).count("uses: astral-sh/setup-uv@") for name in NAMES)
 		versions = [v for name in NAMES for v in SETUP_UV_VERSION_RE.findall(workflow(name))]
 		self.assertGreater(steps, 0, "no setup-uv step found")

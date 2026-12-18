@@ -228,7 +228,8 @@ jobs:
   # The gillbates-* wheels are built here once per run and architecture, in the base image family
   # of the runtime image, and checked. The test legs install them and docker-build.yml builds its
   # images from them, so the tested wheels are the shipped wheels. Native runners, because a
-  # runner wheel is not valid for the Debian image.
+  # runner wheel is not valid for the Debian image. Each artifact holds wheels/, checker/ and
+  # SHA256SUMS; consumers run `tools/private_wheels.py verify` before they use it.
   wheels:
     name: Wheels (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -263,8 +264,8 @@ jobs:
         env:
           RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         run: ': "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret (not available to pull requests from forks)}"'
-      # The token is a BuildKit secret, never an ARG or ENV. The target exports only the checked
-      # wheels, flat, into the directory uploaded below.
+      # The token is a BuildKit secret, never an ARG or ENV. The target exports the checked artifact
+      # (wheels/, checker/, SHA256SUMS), flat, into the directory uploaded below.
       - name: Build and check the gillbates wheels
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:
@@ -275,14 +276,14 @@ jobs:
           pull: true
           push: false
           provenance: false
-          outputs: type=local,dest=${{ runner.temp }}/wheels
+          outputs: type=local,dest=${{ runner.temp }}/wheel-artifact
           secrets: |
             python_libraries_token=${{ secrets.RELEASE_TOKEN }}
       - name: Upload wheels
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: wheels-${{ matrix.arch }}
-          path: ${{ runner.temp }}/wheels/
+          path: ${{ runner.temp }}/wheel-artifact/
           retention-days: 1
           if-no-files-found: error
   # ruff and pytest are independent, so they run as parallel legs.
@@ -309,8 +310,8 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
-          # Same version as ARG UV_VERSION in docker/Dockerfile; uv.lock pins the packages.
-          version: '0.12.1'
+          # Same version as ARG UV_IMAGE in docker/Dockerfile; uv.lock pins the packages.
+          version: '0.14.0'
       - name: Agent banner and job temp directory
         run: python3 .github/scripts/ci_job_setup.py
       # The amd64 wheels of this run's wheels job: the build the image takes.
@@ -318,26 +319,27 @@ jobs:
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: wheels-amd64
-          path: ${{ runner.temp }}/wheels
-      # The tests import app/, so runtime and dev dependencies are installed from uv.lock; the
-      # project itself is not installed ([tool.pytest] pythonpath = ["."]). --locked fails when
-      # uv.lock is stale. The gillbates-* packages are skipped there and installed from the
-      # wheel artifact (no git, no token), so the tests run against the shipped wheels.
+          path: ${{ runner.temp }}/wheel-artifact
+      # Token-free: a lock that already satisfies pyproject.toml needs no git access, a stale one fails.
+      - name: uv.lock is current
+        run: uv lock --check
+      # The tests import app/, so the project itself is not installed ([tool.pytest] pythonpath = ["."]).
+      # The public dependencies, dev group included, come from uv.lock with hashes, wheels only. The
+      # gillbates-* wheels are verified (locked set, versions, SHA256SUMS) and installed as files.
       - name: Install dependencies
         env:
-          WHEELS_DIR: ${{ runner.temp }}/wheels
+          ARTIFACT_DIR: ${{ runner.temp }}/wheel-artifact
         run: |
           set -euo pipefail
-          mapfile -t private < <(python3 -c 'import tomllib; [print(r.split()[0]) for r in tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"] if r.lower().startswith("gillbates-")]')
-          (( ${#private[@]} > 0 )) || { echo "pyproject.toml lists no gillbates-* requirement" >&2; exit 1; }
-          skip=()
-          for name in "${private[@]}"; do skip+=(--no-install-package "$name"); done
-          uv sync --locked --no-install-project "${skip[@]}"
-          (( $(find "$WHEELS_DIR" -name 'gillbates_*.whl' | wc -l) == ${#private[@]} )) || { echo "wheel count differs from the gillbates-* requirements" >&2; exit 1; }
-          uv pip install --no-deps "$WHEELS_DIR"/gillbates_*.whl
-          # Fails on an installed set whose declared requirements conflict.
+          python3 tools/private_wheels.py --lock uv.lock verify "$ARTIFACT_DIR" > "$RUNNER_TEMP/private-wheels.txt"
+          mapfile -t private_wheels < "$RUNNER_TEMP/private-wheels.txt"
+          uv export --frozen --no-emit-project --no-annotate --no-header \
+            | { grep -v '^gillbates-' || true; } > "$RUNNER_TEMP/requirements-ci.txt"
+          uv venv
+          uv pip install --require-hashes --only-binary :all: --no-deps -r "$RUNNER_TEMP/requirements-ci.txt"
+          uv pip install --no-deps "${private_wheels[@]}"
           uv pip check
-          uv run --no-sync python -c 'import importlib, pathlib, sys; [importlib.import_module(w.name.split("-")[0]) for w in pathlib.Path(sys.argv[1]).glob("gillbates_*.whl")]' "$WHEELS_DIR"
+          uv run --no-sync python -c 'import importlib, pathlib, sys; [importlib.import_module(w.name.split("-")[0]) for w in pathlib.Path(sys.argv[1]).glob("gillbates_*.whl")]' "$ARTIFACT_DIR/wheels"
       # The full rule set from pyproject.toml, blocking; deliberate exemptions live
       # there with their reasons. Prefer fixing over exempting.
       - name: Run ruff
@@ -477,8 +479,8 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
-          # Same version as ARG UV_VERSION in docker/Dockerfile; uv.lock pins the packages.
-          version: '0.12.1'
+          # Same version as ARG UV_IMAGE in docker/Dockerfile; uv.lock pins the packages.
+          version: '0.14.0'
       # No node-version file exists in the repository: Node.js 24 is the active LTS line
       # (Playwright 1.66 supports it).
       - name: Set up Node.js
@@ -498,20 +500,21 @@ jobs:
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: wheels-amd64
-          path: ${{ runner.temp }}/wheels
+          path: ${{ runner.temp }}/wheel-artifact
       # Runtime dependencies only (the app is started, not tested); the gillbates-* packages come
-      # from the same wheels as in the check job, so no git and no token are needed.
+      # from the same verified artifact as in the check job, so no git and no token are needed.
       - name: Install Python dependencies
         env:
-          WHEELS_DIR: ${{ runner.temp }}/wheels
+          ARTIFACT_DIR: ${{ runner.temp }}/wheel-artifact
         run: |
           set -euo pipefail
-          mapfile -t private < <(python3 -c 'import tomllib; [print(r.split()[0]) for r in tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"] if r.lower().startswith("gillbates-")]')
-          (( ${#private[@]} > 0 )) || { echo "pyproject.toml lists no gillbates-* requirement" >&2; exit 1; }
-          skip=()
-          for name in "${private[@]}"; do skip+=(--no-install-package "$name"); done
-          uv sync --locked --no-install-project --no-dev "${skip[@]}"
-          uv pip install --no-deps "$WHEELS_DIR"/gillbates_*.whl
+          python3 tools/private_wheels.py --lock uv.lock verify "$ARTIFACT_DIR" > "$RUNNER_TEMP/private-wheels.txt"
+          mapfile -t private_wheels < "$RUNNER_TEMP/private-wheels.txt"
+          uv export --frozen --no-dev --no-emit-project --no-annotate --no-header \
+            | { grep -v '^gillbates-' || true; } > "$RUNNER_TEMP/requirements-ci.txt"
+          uv venv
+          uv pip install --require-hashes --only-binary :all: --no-deps -r "$RUNNER_TEMP/requirements-ci.txt"
+          uv pip install --no-deps "${private_wheels[@]}"
           uv pip check
       - name: Install Node.js dependencies
         run: npm ci --ignore-scripts

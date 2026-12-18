@@ -82,7 +82,6 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
       is_newest: ${{ steps.newest.outputs.is_newest }}
-      python_base: ${{ steps.rolling.outputs.python_base }}
       wireguard_tools_ref: ${{ steps.rolling.outputs.wireguard_tools_ref }}
       librespeed_cli_version: ${{ steps.rolling.outputs.librespeed_cli_version }}
       matrix: ${{ steps.matrix.outputs.matrix }}
@@ -330,17 +329,6 @@ jobs:
         run: |
           set -euo pipefail
 
-          # The base image by digest, so both architectures build on the same
-          # multi-arch index even if a new python:3.14-slim is pushed mid-run.
-          python_base="python:3.14-slim"
-          digest="$(docker buildx imagetools inspect "$python_base" \
-            --format '{{.Manifest.Digest}}')"
-          case "$digest" in
-            sha256:*) ;;
-            *) echo "ERROR: could not resolve a digest for ${python_base}"; exit 1 ;;
-          esac
-          python_base="python:3.14-slim@${digest}"
-
           # wireguard-tools master -> one commit SHA, compiled on both
           # architectures by docker/Dockerfile.
           wireguard_tools_ref="$(git ls-remote https://git.zx2c4.com/wireguard-tools.git refs/heads/master | cut -f1)"
@@ -383,13 +371,11 @@ jobs:
             fi
           done
           {
-            echo "python_base=${python_base}"
             echo "wireguard_tools_ref=${wireguard_tools_ref}"
             echo "librespeed_cli_version=${librespeed_cli_version}"
           } >> "$GITHUB_OUTPUT"
 
           echo "Resolved once for every architecture:"
-          echo "  python base      : ${python_base}"
           echo "  wireguard-tools  : ${wireguard_tools_ref}"
           echo "  librespeed-cli   : ${librespeed_cli_version}"
 
@@ -482,8 +468,12 @@ jobs:
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: wheels-${{ matrix.arch }}
-          path: ${{ runner.temp }}/wheels
-      # PYTHON_BASE, WIREGUARD_TOOLS_REF, LIBRESPEED_CLI_VERSION and APT_CACHE_DATE are the rolling
+          path: ${{ runner.temp }}/wheel-artifact
+      # Hash list verified on the runner before anything uses the artifact; only its wheels
+      # subdirectory becomes the build context.
+      - name: Verify the wheel artifact
+        run: python3 source/tools/private_wheels.py --lock source/uv.lock verify "$RUNNER_TEMP/wheel-artifact" >/dev/null
+      # WIREGUARD_TOOLS_REF, LIBRESPEED_CLI_VERSION and APT_CACHE_DATE are the rolling
       # inputs the meta job resolved once; passing them here keeps the two
       # architectures' toolchains and layer caches identical. The parity gate
       # in create-manifest checks that it worked. The gha cache is scoped per
@@ -493,7 +483,6 @@ jobs:
       # `wheels`); the build holds no token and builds no wheel.
       - name: Build image for smoke tests
         env:
-          PYTHON_BASE: ${{ needs.meta.outputs.python_base }}
           WIREGUARD_TOOLS_REF: ${{ needs.meta.outputs.wireguard_tools_ref }}
           LIBRESPEED_CLI_VERSION: ${{ needs.meta.outputs.librespeed_cli_version }}
           APT_CACHE_DATE: ${{ needs.meta.outputs.apt_cache_date }}
@@ -503,7 +492,7 @@ jobs:
           BUILD_ID: ''
           BUILD_INTENT: ''
           BUILD_INPUTS: ''
-          WHEELS_DIR: ${{ runner.temp }}/wheels
+          WHEELS_DIR: ${{ runner.temp }}/wheel-artifact/wheels
         run: |
           set -euo pipefail
           docker buildx build \
@@ -514,7 +503,6 @@ jobs:
             --cache-from "type=gha,scope=${ARCH}" \
             --cache-to "type=gha,mode=max,scope=${ARCH}" \
             --build-context "wheels=${WHEELS_DIR}" \
-            --build-arg "PYTHON_BASE=${PYTHON_BASE}" \
             --build-arg "WIREGUARD_TOOLS_REF=${WIREGUARD_TOOLS_REF}" \
             --build-arg "LIBRESPEED_CLI_VERSION=${LIBRESPEED_CLI_VERSION}" \
             --build-arg "APT_CACHE_DATE=${APT_CACHE_DATE}" \
@@ -528,7 +516,20 @@ jobs:
             -f source/docker/Dockerfile \
             source
 
+      # Every later check and the push refer to this ID, not to the mutable tag.
+      - name: Record image ID
+        id: image
+        env:
+          IMAGE_REF: ${{ env.TEST_IMAGE }}
+        run: |
+          set -euo pipefail
+          image_id="$(docker image inspect --format '{{.Id}}' "$IMAGE_REF")"
+          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "unexpected image ID: $image_id" >&2; exit 1; }
+          echo "image_id=${image_id}" >> "$GITHUB_OUTPUT"
+
       - name: Smoke test (Master mode)
+        env:
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
         run: |
           set -euo pipefail
 
@@ -542,7 +543,7 @@ jobs:
             --platform "${PLATFORM}" \
             -e WIREBUDDY_SECRET_KEY="ci-smoke-test-key-not-for-production" \
             -e WIREBUDDY_SKIP_NETWORK_CHECK="1" \
-            "${TEST_IMAGE}"
+            "${IMAGE_ID}"
 
           echo "Waiting for in-container health endpoint..."
           for i in $(seq 1 45); do
@@ -569,20 +570,31 @@ jobs:
           docker ps -a -f name="${CONTAINER_NAME}"
           exit 1
 
-      # An allowlist: gillbates-* may ship compiled modules, re-export stubs and
-      # data only, so a new file type fails here instead of going out unnoticed.
+      # The verified checker of the artifact checks the recorded image ID before anything imports the
+      # private packages: read-only mounts, no network, the image's own Python.
       - name: Verify private packages ship compiled code only
+        env:
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
         run: |
           set -euo pipefail
-          docker run --rm -i --platform "${PLATFORM}" --entrypoint python "${TEST_IMAGE}" \
-            - --require-stripped tree /usr/local/lib/python3.14/site-packages < source/docker/check_private_packages.py
+          python3 source/tools/private_wheels.py --lock source/uv.lock expected > "$RUNNER_TEMP/expected-private.txt"
+          site=/usr/local/lib/python3.14/site-packages
+          docker run --rm --network none --platform "${PLATFORM}" --entrypoint python \
+            -v "$RUNNER_TEMP/wheel-artifact/checker:/check:ro" -v "$RUNNER_TEMP/expected-private.txt:/expected.txt:ro" \
+            "$IMAGE_ID" /check/check_private_packages.py tree "$site" \
+            --expected /expected.txt --local-wheel-prefix file:///tmp/libs-wheels/
+          docker run --rm --network none --platform "${PLATFORM}" --entrypoint python \
+            -v "$PWD/source/tools/private_wheels.py:/check/private_wheels.py:ro" \
+            "$IMAGE_ID" /check/private_wheels.py imports "$site" >/dev/null
 
       - name: Smoke test (Node mode)
+        env:
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
         run: |
           set -euo pipefail
 
           echo "Testing node daemon module import..."
-          docker run --rm --platform "${PLATFORM}" --entrypoint python "${TEST_IMAGE}" \
+          docker run --rm --platform "${PLATFORM}" --entrypoint python "${IMAGE_ID}" \
             -c "from app.node.daemon import run, main; print('✓ Node daemon module imports OK')"
 
           echo "Testing node mode startup (expecting graceful exit)..."
@@ -592,7 +604,7 @@ jobs:
             -e SERVER_MODE=node \
             -e LOG_LEVEL=DEBUG \
             -e WIREBUDDY_SECRET_KEY="ci-node-test-key" \
-            "${TEST_IMAGE}" 2>&1) || EXIT_CODE=$?
+            "${IMAGE_ID}" 2>&1) || EXIT_CODE=$?
 
           if [ "$EXIT_CODE" -eq 1 ] && echo "$LOGS" | grep -Eq "ENROLLMENT_TOKEN|enrollment token"; then
             echo "✓ Node mode: Startup path OK (expected exit: missing enrollment token)"
@@ -615,12 +627,14 @@ jobs:
       # no build arg can reveal. bash overrides the entrypoint because
       # entrypoint.sh would otherwise boot the whole application.
       - name: Record toolchain versions (${{ matrix.arch }})
+        env:
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
         run: |
           set -euo pipefail
           mkdir -p toolchain
 
           docker run --rm --platform "${PLATFORM}" \
-            --entrypoint bash "${TEST_IMAGE}" -c '
+            --entrypoint bash "${IMAGE_ID}" -c '
               set -euo pipefail
               printf "python=%s\n" "$(python -c "import platform; print(platform.python_version())")"
               printf "wireguard_tools=%s\n" "$(wg --version | awk "{print \$2}")"
@@ -647,7 +661,9 @@ jobs:
           if-no-files-found: error
 
       - name: Tag image for push
-        run: docker tag "${TEST_IMAGE}" "${IMAGE_NAME}:${BUILD_REF}-${ARCH}"
+        env:
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
+        run: docker tag "${IMAGE_ID}" "${IMAGE_NAME}:${BUILD_REF}-${ARCH}"
 
       - name: Trivy vulnerability scan
         id: trivy
@@ -659,7 +675,7 @@ jobs:
         with:
           version: 'latest'
           cache: 'false'
-          image-ref: ${{ format('wirebuddy:test-{0}', matrix.arch) }}
+          image-ref: ${{ steps.image.outputs.image_id }}
           # No `version: latest`: the scanner is the release the pinned action ships
           # with, so a gate result is reproducible.
           # Lists every package, so a clean report still proves the scan read the image.
@@ -681,11 +697,13 @@ jobs:
       # exit code for findings.
       - name: Summarize Trivy report (${{ matrix.arch }})
         if: ${{ !cancelled() && steps.trivy.conclusion != 'skipped' }}
+        env:
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
         run: |
           set -euo pipefail
           python3 .github/scripts/trivy_report.py status "trivy-${ARCH}.json" \
             --expect-class os-pkgs --expect-class lang-pkgs \
-            --expect-ref "wirebuddy:test-${ARCH}" \
+            --expect-ref "$IMAGE_ID" \
             --summary-title "Trivy (${VERSION}, ${ARCH})" --list 20 >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Trivy findings (${{ matrix.arch }})
