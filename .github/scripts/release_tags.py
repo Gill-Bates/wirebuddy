@@ -155,7 +155,7 @@ def newest_stable_tag(tags: Iterable[str]) -> str:
 def rescan_subject(tags: Iterable[str]) -> str:
 	"""The release `latest` should serve: the newest stable version tag, else `latest` itself.
 
-	The weekly rescan always scans `latest` and checks it against this tag. The fallback covers a
+	The manual rescan always scans `latest` and checks it against this tag. The fallback covers a
 	repository whose stable version tags were pruned while `latest` still serves a stable image, as
 	earlier prerelease prunes did.
 	"""

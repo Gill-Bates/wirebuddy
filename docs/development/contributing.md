@@ -525,7 +525,7 @@ Store Docker Hub credentials in the `release` environment and restrict its
 deployment rules to protected `main` and approved version tags. Protect `main`
 and restrict who can create or move release tags in GitHub as well.
 
-`security.yml` rescans the newest published stable image every week and opens
+`security.yml` rescans the newest published stable image on demand and opens
 a tracking issue when the rescan fails.
 
 ## Security Vulnerabilities

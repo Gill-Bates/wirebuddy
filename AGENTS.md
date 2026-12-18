@@ -19,7 +19,7 @@ WireBuddy is a self-hosted WireGuard management platform ("Use WireGuard with ea
 | `zensical.toml` | Zensical config of the documentation site built from `docs/` (see `docs/AGENTS.md`) |
 | `.dockerignore` | Keeps local state, caches and `.git/` out of the image build context; the Dockerfile's `COPY app ./app` relies on it |
 | `setup.conf` | Personal dev/deploy cheat sheet (venv setup, dev server, docker buildx). Tracked in git on purpose; never add it to `.gitignore`. May contain secrets/credentials: never copy its values into docs, commits or output |
-| `.trivyignore` | Trivy exceptions for all four scans: source secrets (`ci.yml`), image (`docker-build.yml`), weekly rescan (`security.yml`) and docs dependencies (`docs-build.yml`); each entry is `<ID> exp:YYYY-MM-DD` with a reason above it, and a malformed entry fails the verdict (file kept even when empty) |
+| `.trivyignore` | Trivy exceptions for all four scans: source secrets (`ci.yml`), image (`docker-build.yml`), manual rescan (`security.yml`) and docs dependencies (`docs-build.yml`); each entry is `<ID> exp:YYYY-MM-DD` with a reason above it, and a malformed entry fails the verdict (file kept even when empty) |
 | `Caddyfile` | Example Caddy reverse proxy for a deployment behind `localhost:8000`; its `request_body max_size` matches the 1 GiB restore limit. `docs/getting-started/installation.md` reproduces it, so change both together |
 | `CHANGELOG.md` | Release notes; update for user-visible changes |
 | `README.md` | Public project overview and feature list |
@@ -33,7 +33,7 @@ WireBuddy is a self-hosted WireGuard management platform ("Use WireGuard with ea
 | `docs/` | User/developer documentation site sources (see `docs/AGENTS.md`) |
 | `tests/` | pytest suite for the backend, the `tests/layout/` Playwright regression suite (runs in CI) and the `tests/e2e/` browser drivers (see `tests/AGENTS.md`) |
 | `tools/` | Developer tooling: the Playwright-based UI linter, a standalone Stylelint setup for the CSS, plus the helper `ci-seed-admin.py` (local audit seeding) (see `tools/AGENTS.md`) |
-| `.github/` | CI workflows (PR gate, release, weekly image rescan, docs), their tested helper scripts, actionlint/zizmor config and README images (see `.github/AGENTS.md`) |
+| `.github/` | CI workflows (PR gate, release, manual image rescan, docs), their tested helper scripts, actionlint/zizmor config and README images (see `.github/AGENTS.md`) |
 
 ## For AI Agents
 
@@ -74,8 +74,8 @@ image once per target platform. Smoke-test and scan that image in the local Dock
 its image ID before pushing, and build the multi-arch index from the platform digests returned by
 the pushes. Attach attestations to the published digest. Use the scanner supplied by a reviewed,
 SHA-pinned Trivy action, or a release CLI verified by checksum or signature. Retain the full
-vulnerability report before filtering the blocking verdict. A scheduled rescan, where configured,
-scans the published platform digests.
+vulnerability report before filtering the blocking verdict. There is no scheduled scan;
+a manual rescan scans the published platform digests.
 
 Use the `python` compiled-distributions, `docker`, and `ci-pipelines` rules for `gillbates-*`.
 Build the stripped Cython wheels once per run, source revision, target platform and Python ABI.

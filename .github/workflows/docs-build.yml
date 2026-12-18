@@ -37,16 +37,11 @@ on:
       - 'Docker Multi-Arch Build'
     types:
       - completed
-  schedule:
-    # Weekly rescan: new CVEs in the docs dependencies would otherwise only
-    # surface when something in the repository changes.
-    - cron: '17 4 * * 1'
 permissions:
   contents: read
-# The weekly scan gets its own group, so a starting scan cannot cancel a running
-# deploy. Only PR runs are cancellable.
+# Only PR runs are cancellable; a deploy already underway is left to finish.
 concurrency:
-  group: docs-${{ github.workflow }}-${{ github.event_name == 'schedule' && 'scan' || github.ref }}
+  group: docs-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build:
@@ -262,29 +257,3 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
-  # One tracking issue per failure, not one per run. Only this job may write issues.
-  report-failure:
-    name: Report failed scheduled run
-    needs: [build, security-scan]
-    if: ${{ failure() && github.event_name == 'schedule' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read  # sparse checkout of the scripts
-      issues: write
-    steps:
-      - name: Checkout job helper and scripts
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/scripts
-      - name: Set up Python
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: '3.14'
-      - name: Agent banner and job temp directory
-        run: python3 .github/scripts/ci_job_setup.py
-      - name: Open or update the tracking issue
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/failure_issue.py --title "Docs build scan failed"

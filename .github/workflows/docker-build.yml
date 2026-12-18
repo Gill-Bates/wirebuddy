@@ -6,7 +6,7 @@
 #   smoke-test both architectures, Trivy-scan, push the architecture images,
 #   assemble a candidate index, verify and promote it to the version tag (and
 #   `latest`), clean up and prune Docker Hub tags and publish the GitHub Release.
-# Related: ci.yml (gate, called below), security.yml (weekly rescan of the
+# Related: ci.yml (gate, called below), security.yml (manual rescan of the
 #   published image), docs-build.yml (rebuilds after a release);
 #   .github/scripts/release_tags.py, toolchain_parity.py, release_notes.py,
 #   release_publish.cjs; .github/workflows/AGENTS.md.

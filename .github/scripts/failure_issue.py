@@ -123,7 +123,7 @@ def build_body(workflow: str, event: str, url: str, detail: str = "") -> str:
 		detail = detail[: DETAIL_MAX - 3] + "..."
 	cause = f"Detail: {detail}\n\n" if detail else ""
 	return (
-		f"The scheduled workflow **{workflow}** failed ({event}, {stamp}).\n\n"
+		f"The workflow **{workflow}** failed ({event}, {stamp}).\n\n"
 		f"Run: {url}\n\n"
 		f"{cause}"
 		"The run summary lists the affected packages and the failed step. This issue "

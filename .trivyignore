@@ -1,7 +1,7 @@
 # .trivyignore
 #
 # Trivy exceptions, consumed by the image scan in .github/workflows/docker-build.yml,
-# the weekly rescan in security.yml, the docs dependency scan in docs-build.yml and
+# the manual rescan in security.yml, the docs dependency scan in docs-build.yml and
 # the source secret scan in ci.yml. The scans write complete reports, and
 # .github/scripts/trivy_report.py applies this file to the verdict: an entry accepts a
 # finding that HAS a fix available (unfixed ones never block). Each entry needs a reason

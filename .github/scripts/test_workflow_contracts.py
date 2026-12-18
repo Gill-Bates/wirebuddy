@@ -178,7 +178,6 @@ class PermissionContractTest(unittest.TestCase):
 			("docker-build", "create-release", "contents"),
 			("docs-build", "deploy", "pages"),
 			("docs-build", "deploy", "id-token"),
-			("docs-build", "report-failure", "issues"),
 			("security", "report-failure", "issues"),
 		}
 	)

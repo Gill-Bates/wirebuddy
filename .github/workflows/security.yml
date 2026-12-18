@@ -2,7 +2,7 @@
 # .github/workflows/security.yml
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
-# Purpose: weekly rescan of the image `latest` serves on Docker Hub. The
+# Purpose: manual rescan of the image `latest` serves on Docker Hub. The
 #   release gate in docker-build.yml answers "was the image acceptable when it
 #   was built"; this answers "is it acceptable today". Read-only: it scans each
 #   platform child by digest and never builds, tags, pushes or deletes anything.
@@ -17,9 +17,6 @@ name: Security rescan
 run-name: security-rescan-${{ github.run_number }}
 
 on:
-  schedule:
-    # Weekly is enough; a daily run mostly re-reports the same finding.
-    - cron: '37 4 * * 1'
   workflow_dispatch:
 
 concurrency:
