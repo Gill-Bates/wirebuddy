@@ -671,29 +671,25 @@ jobs:
         env:
           # A 404 from the default Google mirror stops Trivy before it can fall back.
           TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2,public.ecr.aws/aquasecurity/trivy-db:2
+          # Trivy loads ./.trivyignore by default; the report must stay complete.
+          TRIVY_IGNOREFILE: /dev/null
         with:
-          version: 'latest'
           cache: 'false'
           image-ref: ${{ steps.image.outputs.image_id }}
-          # No `version: latest`: the scanner is the release the pinned action ships
+          # No `version` input: the scanner is the release the pinned action ships
           # with, so a gate result is reproducible.
           # Lists every package, so a clean report still proves the scan read the image.
           list-all-pkgs: true
           format: 'json'
           output: 'trivy-${{ matrix.arch }}.json'
-          exit-code: '1'
-          ignore-unfixed: true
           # Vulnerabilities only; the source secret scan is the source-scan job in ci.yml.
           scanners: 'vuln'
           vuln-type: 'os,library'
-          severity: 'CRITICAL,HIGH'
           timeout: '10m'
-          trivyignores: '.trivyignore'
 
-      # Scanner failure (no valid report, or no OS and Python package results)
-      # and findings are separate verdicts: an unreadable report fails here
-      # instead of passing as "0 findings". The scan step carries the blocking
-      # exit code for findings.
+      # The verdict derives from the complete report: fixable CRITICAL/HIGH block, unexpired
+      # .trivyignore entries apply, unfixed ones are counted only. An unreadable or incomplete
+      # report fails instead of passing as "0 findings".
       - name: Summarize Trivy report (${{ matrix.arch }})
         if: ${{ !cancelled() && steps.trivy.conclusion != 'skipped' }}
         env:
@@ -703,6 +699,7 @@ jobs:
           python3 .github/scripts/trivy_report.py status "trivy-${ARCH}.json" \
             --expect-class os-pkgs --expect-class lang-pkgs \
             --expect-ref "$IMAGE_ID" \
+            --ignorefile source/.trivyignore --fail-on-findings \
             --summary-title "Trivy (${VERSION}, ${ARCH})" --list 20 >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Trivy findings (${{ matrix.arch }})

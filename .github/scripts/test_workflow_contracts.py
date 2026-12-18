@@ -325,12 +325,25 @@ class ToolingContractTest(unittest.TestCase):
 				if match and not match.group(1).startswith("./"):
 					self.assertRegex(f"{match.group(1)}{match.group(2)}", PINNED_RE, f"{name}.yml: {line.strip()}")
 
-	def test_source_scan_installs_the_latest_trivy_before_scanning(self):
+	def test_source_scan_installs_a_checksum_verified_trivy_before_scanning(self):
 		block = job_block("ci", "source-scan")
-		install, scan = block.find("aquasecurity/setup-trivy@"), block.find("trivy fs")
-		self.assertNotEqual(install, -1, "no setup-trivy step in source-scan")
+		install, scan = block.find("install_trivy.py"), block.find("trivy fs")
+		self.assertNotEqual(install, -1, "no install_trivy.py step in source-scan")
 		self.assertLess(install, scan)
-		self.assertIn("version: 'latest'", block)
+		self.assertRegex(block, r"TRIVY_VERSION: '\d+\.\d+\.\d+'")
+		self.assertRegex(block, r"TRIVY_SHA256: [0-9a-f]{64}\n")
+
+	def test_trivy_scans_write_the_complete_report_and_derive_the_verdict(self):
+		for name in NAMES:
+			text = workflow(name)
+			self.assertNotRegex(text, r"(?m)^\s*version: ['\"]?latest", name)
+			for forbidden in ("ignore-unfixed", "trivyignores", "exit-code: '1'", "severity: ", "--severity", "--ignorefile .trivyignore --timeout"):
+				self.assertNotIn(forbidden, text, f"{name}.yml filters the Trivy report: {forbidden}")
+			scans = len(re.findall(r"uses: aquasecurity/trivy-action@", text)) + text.count("trivy fs ")
+			self.assertEqual(text.count("TRIVY_IGNOREFILE: /dev/null"), scans, name)
+			self.assertEqual(len(re.findall(r"trivy_report\.py status", text)), scans, name)
+			self.assertEqual(text.count("--fail-on-findings"), scans, name)
+			self.assertEqual(len(re.findall(r"--ignorefile \S*\.trivyignore", text)), scans, name)
 
 	def test_uv_version_equals_the_dockerfile_pin(self):
 		dockerfile = (WORKFLOWS.parent.parent / "docker" / "Dockerfile").read_text(encoding="utf-8")

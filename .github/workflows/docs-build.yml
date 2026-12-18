@@ -192,30 +192,28 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         env:
           TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2,public.ecr.aws/aquasecurity/trivy-db:2
+          # Trivy loads ./.trivyignore by default; the report must stay complete.
+          TRIVY_IGNOREFILE: /dev/null
         with:
-          version: 'latest'
           cache: 'true'
           scan-type: 'fs'
           scan-ref: '${{ runner.temp }}/docs-scan'
           # Dependency vulnerabilities only; secrets in the sources belong to ci.yml.
           scanners: 'vuln'
-          trivyignores: .trivyignore
           format: 'json'
           output: '${{ runner.temp }}/trivy-docs.json'
           # Lists every package, so a clean scan still proves it read the frozen file.
           list-all-pkgs: true
-          exit-code: '1'
-          ignore-unfixed: true
-          severity: 'CRITICAL,HIGH'
           timeout: '5m'
-      # The scan step carries the blocking exit code; this proves the report names
-      # the frozen file with packages, since a green scan of nothing is a failure.
+      # The verdict derives from the complete report; it must also name the frozen
+      # file with packages, since a green scan of nothing is a failure.
       - name: Summarize Trivy report
         if: ${{ !cancelled() && steps.trivy.conclusion != 'skipped' }}
         run: |
           set -euo pipefail
           python3 .github/scripts/trivy_report.py status "$RUNNER_TEMP/trivy-docs.json" \
             --expect-class lang-pkgs --expect-target requirements.txt \
+            --ignorefile .trivyignore --fail-on-findings \
             --summary-title "Trivy (docs dependencies)" --list 20 >> "$GITHUB_STEP_SUMMARY"
       - name: Upload Trivy report
         if: ${{ !cancelled() }}

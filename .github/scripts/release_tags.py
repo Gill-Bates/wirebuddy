@@ -59,6 +59,8 @@ MAX_TAG_PAGES = 10_000
 DELETE_POLL_ATTEMPTS = 12
 DELETE_POLL_SECONDS = 5
 INSPECT_FORMAT = "{{json .Manifest}}"
+IMAGE_ID_RE = DIGEST_RE
+PUSH_TIMEOUT_SECONDS = 1800
 VersionKey = tuple[tuple[int, ...], tuple[int, tuple[tuple[int, int, str], ...]]]
 
 
@@ -922,17 +924,35 @@ def run_check_override_safe() -> int:
 	return 0
 
 
-def run_record_pushed_digest() -> int:
-	push_output_file = Path(_require_env("PUSH_OUTPUT_FILE"))
+def local_image_id(reference: str) -> str:
+	image_id = docker_command(["image", "inspect", "--format", "{{.Id}}", reference])
+	if IMAGE_ID_RE.fullmatch(image_id) is None:
+		raise ReleaseTagsError(f"unexpected image ID for {reference}: {image_id!r}")
+	return image_id
+
+
+def run_record_image_id() -> int:
+	reference = _require_env("IMAGE_REF")
+	image_id = local_image_id(reference)
+	write_outputs({"image_id": image_id})
+	log("info", f"{reference} is image {image_id}.")
+	return 0
+
+
+def run_push_image() -> int:
+	"""Push the image that was smoke-tested and scanned and record the digest this push reports."""
+	reference = f"{_require_env('IMAGE_NAME')}:{_require_env('IMAGE_TAG')}"
+	expected = _require_env("EXPECTED_IMAGE_ID")
+	if IMAGE_ID_RE.fullmatch(expected) is None:
+		raise ReleaseTagsError(f"{expected!r} is not an image ID")
+	current = local_image_id(reference)
+	if current != expected:
+		raise ReleaseTagsError(f"{reference} is {current}, expected the scanned image {expected}")
+	digest = parse_push_digest(docker_command(["push", reference], timeout=PUSH_TIMEOUT_SECONDS))
 	digest_file = Path(_require_env("DIGEST_FILE"))
-	try:
-		output = push_output_file.read_text(encoding="utf-8")
-	except OSError as exc:
-		raise ReleaseTagsError("Docker push output is missing") from exc
-	digest = parse_push_digest(output)
 	digest_file.parent.mkdir(parents=True, exist_ok=True)
 	digest_file.write_text(digest, encoding="utf-8")
-	log("info", f"Recorded the pushed digest {digest}.")
+	log("info", f"Pushed {reference} (image {current}) -> {digest}.")
 	return 0
 
 
@@ -1130,7 +1150,8 @@ COMMANDS: dict[str, Callable[[], int]] = {
 	"newest": run_newest,
 	"check-version-available": run_check_version_available,
 	"check-override-safe": run_check_override_safe,
-	"record-pushed-digest": run_record_pushed_digest,
+	"record-image-id": run_record_image_id,
+	"push-image": run_push_image,
 	"allocate-build": run_allocate_build,
 	"create-candidate": run_create_candidate,
 	"promote": run_promote,

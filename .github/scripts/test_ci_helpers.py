@@ -5,7 +5,9 @@
 #
 
 import contextlib
+import hashlib
 import io
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +16,7 @@ from unittest.mock import patch
 import ci_job_setup
 import ci_output
 import dependency_gate
+import install_trivy
 import update_tool_checksums
 
 
@@ -126,3 +129,31 @@ class ToolChecksumTest(unittest.TestCase):
 
 if __name__ == "__main__":
 	unittest.main()
+
+
+class InstallTrivyTest(unittest.TestCase):
+	def _archive(self, directory: Path, member: str) -> Path:
+		payload = directory / "payload"
+		payload.write_bytes(b"binary")
+		archive = directory / "trivy.tar.gz"
+		with tarfile.open(archive, "w:gz") as tar:
+			tar.add(payload, arcname=member)
+		return archive
+
+	def test_matching_checksum_installs_only_the_binary(self):
+		with tempfile.TemporaryDirectory(prefix="install-trivy-test-") as directory:
+			root = Path(directory)
+			archive = self._archive(root, "trivy")
+			digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+			binary = install_trivy.install(archive, digest, root / "bin")
+			self.assertEqual(binary.read_bytes(), b"binary")
+
+	def test_wrong_checksum_and_missing_binary_are_refused(self):
+		with tempfile.TemporaryDirectory(prefix="install-trivy-test-") as directory:
+			root = Path(directory)
+			archive = self._archive(root, "other")
+			with self.assertRaisesRegex(install_trivy.InstallError, "checksum mismatch"):
+				install_trivy.install(archive, "0" * 64, root / "bin")
+			with self.assertRaisesRegex(install_trivy.InstallError, "no trivy binary"):
+				install_trivy.install(archive, hashlib.sha256(archive.read_bytes()).hexdigest(), root / "bin")
+			self.assertFalse((root / "bin" / "trivy").exists())

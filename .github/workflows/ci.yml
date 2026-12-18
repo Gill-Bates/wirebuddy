@@ -371,23 +371,31 @@ jobs:
         run: python3 .github/scripts/ci_job_setup.py
       # The release image scan owns vulnerabilities; this scans the source tree for
       # committed secrets. The CLI instead of the action, because the gate reads
-      # the scanner log.
+      # the scanner log. The archive is verified against the SHA-256 its publisher lists
+      # in trivy_0.70.0_checksums.txt; version and checksum equal the trivy-action default.
       - name: Install Trivy
-        # Pinned to an immutable commit SHA, see GHSA-69fq-xp46-6x23.
-        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
-        with:
-          version: 'latest' # zizmor: ignore[unpinned-tools] latest Trivy by maintainer decision
-          cache: true
-      # Exit 0 even with findings: the verdict comes from the report step, and a
-      # scanner error still fails this step. Skipped paths never ship. Dockerfile
+        env:
+          TRIVY_VERSION: '0.70.0'
+          TRIVY_SHA256: 8b4376d5d6befe5c24d503f10ff136d9e0c49f9127a4279fd110b727929a5aa9
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/install_trivy.py --version "$TRIVY_VERSION" --sha256 "$TRIVY_SHA256" \
+            --dest "$RUNNER_TEMP/trivy-bin"
+          echo "$RUNNER_TEMP/trivy-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/trivy-bin/trivy" --version
+      # Exit 0 even with findings: the verdict comes from the complete report in the next
+      # step, and a scanner error still fails this step. Skipped paths never ship. Dockerfile
       # misconfiguration is not scanned: the image starts as root on purpose
       # (WireGuard, iptables and Unbound need it), which Trivy reports as HIGH.
       - name: Trivy source scan
+        env:
+          # Trivy loads ./.trivyignore by default; the report must stay complete.
+          TRIVY_IGNOREFILE: /dev/null
         run: |
           set -euo pipefail
           trivy fs --scanners secret \
             --skip-dirs .git,.venv,venv,__pycache__,site,.cache,.pytest_cache,.ruff_cache,node_modules,data \
-            --severity CRITICAL,HIGH --ignorefile .trivyignore --timeout 5m \
+            --timeout 5m \
             --skip-version-check --exit-code 0 \
             --format json --output "$RUNNER_TEMP/trivy-source.json" . \
             2>&1 | tee "$RUNNER_TEMP/trivy-source.log"
@@ -398,8 +406,17 @@ jobs:
           set -euo pipefail
           python3 .github/scripts/trivy_report.py status "$RUNNER_TEMP/trivy-source.json" \
             --expect-class secret --input . \
+            --ignorefile .trivyignore \
             --log-file "$RUNNER_TEMP/trivy-source.log" --fail-on-findings \
             --summary-title "Trivy (source)" --list 20 >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload Trivy report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: trivy-source-report
+          path: ${{ runner.temp }}/trivy-source.json
+          retention-days: 30
+          if-no-files-found: warn
   # Decides whether the layout job below has to run. A `paths:` filter on the triggers
   # would filter the whole workflow, so the filter lives here and every other job runs
   # on every push. Relevant: everything under app/ (the suite starts the real app)

@@ -143,7 +143,7 @@ jobs:
         run: python3 .github/scripts/ci_job_setup.py
 
       # Same policy as the release gate in docker-build.yml (action revision,
-      # scanners, severity, ignore-unfixed, .trivyignore); the platform child is
+      # scanners, verdict from trivy_report.py and .trivyignore); the platform child is
       # addressed by digest.
       - name: Trivy vulnerability scan
         id: trivy
@@ -151,26 +151,22 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         env:
           TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2,public.ecr.aws/aquasecurity/trivy-db:2
+          # Trivy loads ./.trivyignore by default; the report must stay complete.
+          TRIVY_IGNOREFILE: /dev/null
         with:
-          version: 'latest'
           cache: 'true'
           image-ref: ${{ format('docker.io/{0}/wirebuddy@{1}', secrets.DOCKERHUB_USERNAME, matrix.digest) }}
           format: 'json'
           output: 'trivy-${{ matrix.arch }}.json'
-          exit-code: '1'
-          ignore-unfixed: true
           # Lists every package, so a clean scan still proves which targets it covered.
           list-all-pkgs: true
           # Source secrets are gated in ci.yml.
           scanners: 'vuln'
           vuln-type: 'os,library'
-          severity: 'CRITICAL,HIGH'
           timeout: '10m'
-          trivyignores: '.trivyignore'
 
-      # An unreadable report or one without OS and Python package results fails
-      # here instead of passing as "0 findings"; the scan step above carries the
-      # blocking exit code for findings.
+      # The verdict derives from the complete report; an unreadable one or one without
+      # OS and Python package results fails instead of passing as "0 findings".
       - name: Summarize Trivy report
         if: ${{ !cancelled() && steps.trivy.conclusion != 'skipped' }}
         env:
@@ -181,6 +177,7 @@ jobs:
           python3 .github/scripts/trivy_report.py status "trivy-${ARCH}.json" \
             --expect-class os-pkgs --expect-class lang-pkgs \
             --expect-ref "$DIGEST" \
+            --ignorefile .trivyignore --fail-on-findings \
             --summary-title "Trivy (latest, ${ARCH}, ${DIGEST})" --list 20 >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Trivy report (${{ matrix.arch }})

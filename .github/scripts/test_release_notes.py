@@ -80,7 +80,9 @@ class ComposeTest(unittest.TestCase):
 		self.assertIn("- `owner/wirebuddy:latest` (multi-arch)", notes)
 		self.assertIn(f"owner/wirebuddy@{DIGEST}", notes)
 		self.assertIn("Bug B.", notes)
-		self.assertIn("| amd64 | ✅ No HIGH/CRITICAL findings | [trivy-amd64.json]", notes)
+		self.assertIn(
+			"| amd64 | ✅ No HIGH/CRITICAL findings with a fix available (unfixed, not blocking: 0 CRITICAL, 0 HIGH; ignored: 0) | [trivy-amd64.json]", notes
+		)
 
 	def test_older_stable_and_prerelease_tag_lines(self):
 		self.assertIn("was left on a newer release", self.compose(latest_moved=False))
@@ -95,10 +97,13 @@ class ComposeTest(unittest.TestCase):
 		self.assertIn(release_notes.MISSING_SECTION, notes)
 
 	def test_findings_are_counted_per_arch(self):
-		vulns = [{"Severity": "CRITICAL", "VulnerabilityID": "CVE-1"}, {"Severity": "HIGH", "VulnerabilityID": "CVE-2"}]
+		vulns = [
+			{"Severity": "CRITICAL", "VulnerabilityID": "CVE-1", "PkgName": "libc", "FixedVersion": "2"},
+			{"Severity": "HIGH", "VulnerabilityID": "CVE-2", "PkgName": "libc", "FixedVersion": "2"},
+		]
 		notes = self.compose(reports=[self.write_report("amd64", report(vulns)), self.write_report("arm64", report())])
-		self.assertIn(f"| amd64 | {release_notes.trivy_report.verdict_line(1, 1)} |", notes)
-		self.assertIn("| arm64 | ✅ No HIGH/CRITICAL findings |", notes)
+		self.assertIn("| amd64 | ⚠️ 1 CRITICAL, 1 HIGH with a fix available (unfixed, not blocking: 0 CRITICAL, 0 HIGH; ignored: 0) |", notes)
+		self.assertIn("| arm64 | ✅ No HIGH/CRITICAL findings with a fix available", notes)
 
 	def test_invalid_or_unproven_report_fails(self):
 		for data in ("not json", {"SchemaVersion": 2, "Results": []}):
