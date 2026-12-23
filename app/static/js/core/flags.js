@@ -1,6 +1,7 @@
 //
 // app/static/js/core/flags.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Country flag URLs. The server hands the directory URL of its locally served SVGs

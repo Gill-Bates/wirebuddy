@@ -1,6 +1,7 @@
 //
 // app/static/js/login.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 /**
@@ -297,6 +298,10 @@
             initPasskeys();
         }
     }
+
+    // mfa.js and passkeys.js run in the global scope and cannot see this IIFE;
+    // a bare setBusy there would also resolve to ui-state.js's other signature.
+    window.WBLoginUI = Object.freeze({ showError, hideError, setBusy, clearBusy });
 
     // Run on DOM ready
     if (document.readyState === 'loading') {

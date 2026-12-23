@@ -1,5 +1,5 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-21 | Updated: 2026-11-22 -->
+<!-- Generated: 2026-09-21 | Updated: 2026-12-22 -->
 # templates
 
 ## Purpose
@@ -30,7 +30,7 @@ Jinja2 templates rendered server-side: app pages and the onboarding fragment by 
 - Let Jinja autoescape; only use `|safe` on trusted content.
 
 ### Testing Requirements
-See `../static/AGENTS.md`. Template-reading tests: `test_time.py` (all templates, `users.html`), `test_peer_stale.py` (`peers.html`), `test_settings_stale_slider.py` and `test_frontend_cleanup.py` (`settings/` tabs), ui-lint `modal-keyboard.spec.js` (`settings/_modals.html`).
+See `../static/AGENTS.md`. Template-reading tests: `test_time.py` (all templates, `users.html`), `test_peer_stale.py` (`peers.html`), `test_settings_stale_slider.py` and `test_frontend_cleanup.py` (`settings/` tabs), ui-lint `modal-keyboard.spec.js` (`settings/_modals.html`), `tests/js/nodes-peers.test.mjs` (`nodes.html`).
 
 ### Common Patterns
 - `<title>Name – WireBuddy</title>`, `aria-label` on controls, `data-*` hooks for JS.

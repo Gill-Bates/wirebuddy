@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/rule-orchestration/severity-normalizer.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 const CANONICAL_SEVERITIES = new Map([

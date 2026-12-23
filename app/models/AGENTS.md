@@ -1,5 +1,5 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-21 | Updated: 2026-11-22 -->
+<!-- Generated: 2026-09-21 | Updated: 2026-12-22 -->
 
 # models
 
@@ -20,7 +20,7 @@ Pydantic request/response models for users/authentication and WireGuard peers; t
 - `*Public` models must never include secrets (password hashes, private keys, OTP secrets).
 
 ### Testing Requirements
-- `pytest` in `/opt/wirebuddy/tests` (`test_user_security.py` covers user/password validation).
+- `pytest` in `/opt/wirebuddy/tests` (`test_user_security.py` covers user/password validation, `test_mfa_code_normalization.py` MFA codes, `test_peer_create_keys.py` and `test_peer_policy_invariants.py` the peer models).
 
 ### Common Patterns
 - `field_validator` functions with module-level `_validate_*` helpers; comma-separated strings are parsed by `_parse_comma_separated_list`.

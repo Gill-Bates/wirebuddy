@@ -2,6 +2,7 @@
 #
 # tests/test_speedtest_api.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 
@@ -62,6 +63,20 @@ def test_successful_manual_run_starts_cooldown(monkeypatch, tmp_path):
 	assert session.result_payload is not None
 	assert session.result_payload["status"] == "ok"
 	assert follow_up_status == 429
+	# The finished run reports when it was measured, so the result card is not left without a time.
+	assert datetime.fromisoformat(session.result_payload["ts"]).tzinfo is not None
+
+
+def test_result_event_carries_server_network_and_tls(monkeypatch, tmp_path):
+	extra = {
+		"server_city": "Frankfurt am Main",
+		"server_asn": 62240,
+		"server_as_org": "Clouvider Limited",
+		"tls_version": "TLS 1.3",
+		"tls_cipher": "TLS_AES_128_GCM_SHA256",
+	}
+	session, _ = _run_manual(monkeypatch, tmp_path, {**_OK_RESULT, **extra})
+	assert {key: session.result_payload[key] for key in extra} == extra
 
 
 def test_failed_manual_run_leaves_no_cooldown(monkeypatch, tmp_path):
@@ -69,6 +84,90 @@ def test_failed_manual_run_leaves_no_cooldown(monkeypatch, tmp_path):
 	assert session.result_payload is not None
 	assert session.result_payload["status"] == "error"
 	assert follow_up_status is None
+
+
+def test_settings_report_the_running_stream_to_admins_only(tmp_path):
+	app = SimpleNamespace(state=SimpleNamespace())
+	request = SimpleNamespace(app=app)
+	sessions = speedtest_api._get_speedtest_stream_sessions(request)
+	now = datetime.now(UTC)
+	sessions["done"] = speedtest_api._SpeedtestStreamSession(stream_id="done", created_at=now, finished_at=now)
+	sessions["live"] = speedtest_api._SpeedtestStreamSession(stream_id="live", created_at=now)
+	cfg = SimpleNamespace(tsdb_dir=tmp_path)
+
+	def read(is_admin):
+		with pytest.MonkeyPatch.context() as mp:
+			mp.setattr(speedtest_api, "get_config", lambda _request: cfg)
+			mp.setattr(speedtest_api, "_get_latest_speedtest_result_sync", lambda *_a: None)
+			mp.setattr(speedtest_api, "get_speedtest_enabled", lambda _conn: True)
+			response = asyncio.run(speedtest_api.get_speedtest_settings(request, {"is_admin": is_admin}, None))
+		return response["data"]["active_stream_id"]
+
+	assert read(1) == "live"
+	assert read(0) is None
+
+
+def test_busy_run_is_not_stored_as_a_measurement(monkeypatch, tmp_path):
+	session, _ = _run_manual(monkeypatch, tmp_path, {"status": "busy"})
+	assert session.result_payload == {"status": "busy", "stored": False}
+
+
+def test_latest_result_is_the_masters_not_a_nodes(conn, tmp_path):
+	from app.db import speedtest_series, tsdb
+
+	tmp_path.chmod(0o700)
+	now = datetime.now(UTC)
+	try:
+		speedtest_series.write_result(tmp_path, speedtest_series.MASTER_SOURCE, {**_OK_RESULT, "download_mbit": 100.0}, now)
+		speedtest_series.write_result(tmp_path, "n1", {**_OK_RESULT, "download_mbit": 7.0}, now)
+		assert speedtest_api._get_latest_speedtest_result_sync(tmp_path, conn)["download_mbit"] == 100.0
+	finally:
+		tsdb.close_all(tmp_path)
+
+
+def test_history_selects_master_node_or_all_nodes(conn, tmp_path):
+	from datetime import timedelta
+
+	from app.db import speedtest_series, tsdb
+
+	tmp_path.chmod(0o700)
+	now = datetime.now(UTC)
+	since = now - timedelta(hours=1)
+	try:
+		speedtest_series.write_result(tmp_path, speedtest_series.MASTER_SOURCE, {**_OK_RESULT, "download_mbit": 100.0}, now - timedelta(minutes=2))
+		speedtest_series.write_result(tmp_path, "n1", {**_OK_RESULT, "download_mbit": 7.0}, now - timedelta(minutes=1))
+		speedtest_series.write_result(tmp_path, "n2", {**_OK_RESULT, "download_mbit": 9.0}, now - timedelta(minutes=3))
+		master = speedtest_api._read_history_sync(tmp_path, conn, None, since, 10)
+		one = speedtest_api._read_history_sync(tmp_path, conn, "n1", since, 10)
+		everyone = speedtest_api._read_history_sync(tmp_path, conn, "all", since, 10)
+		newest = speedtest_api._read_history_sync(tmp_path, conn, "all", since, 1)
+	finally:
+		tsdb.close_all(tmp_path)
+	assert [e["download_mbit"] for e in master] == [100.0]
+	assert all(e["status"] == "ok" and "node_id" not in e for e in master)
+	assert [(e["node_id"], e["download_mbit"]) for e in one] == [("n1", 7.0)]
+	assert [e["node_id"] for e in everyone] == ["n2", "n1"]
+	assert [e["node_id"] for e in newest] == ["n1"]
+
+
+def test_clearing_results_removes_master_and_node_results_only(conn):
+	from app.db.sqlite_settings import (
+		clear_speedtest_last_results,
+		get_node_speedtest_last_results,
+		get_setting,
+		get_speedtest_last_result,
+		set_node_speedtest_last_result,
+		set_setting,
+		set_speedtest_last_result,
+	)
+
+	set_speedtest_last_result(conn, _OK_RESULT)
+	set_node_speedtest_last_result(conn, "n1", _OK_RESULT)
+	set_setting(conn, "speedtest_last_run_at", "2026-01-01T00:00:00+00:00")
+	clear_speedtest_last_results(conn)
+	assert get_speedtest_last_result(conn) is None
+	assert get_node_speedtest_last_results(conn, {"n1"}) == {}
+	assert get_setting(conn, "speedtest_last_run_at") is not None
 
 
 # ─── nightly window scheduling (02:00-04:00 UTC) ─────────────────────────────
@@ -178,3 +277,20 @@ def test_node_legacy_last_run_file_does_not_trigger_a_second_run(monkeypatch, tm
 	# No file: has not run.
 	path.unlink()
 	assert daemon._ran_speedtest_today(None, today) is False
+
+
+def test_storage_stats_and_purge_cover_all_speedtest_series(tmp_path):
+	from app.db import speedtest_series, tsdb
+
+	tmp_path.chmod(0o700)
+	now = datetime.now(UTC)
+	try:
+		speedtest_series.write_result(tmp_path, speedtest_series.MASTER_SOURCE, _OK_RESULT, now)
+		speedtest_series.write_result(tmp_path, "n1", _OK_RESULT, now)
+		stats = speedtest_series.storage_stats(tmp_path, now)
+		assert stats["record_count"] == 2
+		assert stats["size_bytes"] > 0
+		assert speedtest_series.delete_all(tmp_path) > 0
+		assert speedtest_series.storage_stats(tmp_path, now)["record_count"] == 0
+	finally:
+		tsdb.close_all(tmp_path)

@@ -43,7 +43,7 @@ Playwright-based UI lint tool for the WireBuddy web frontend. `run-ui-lint.mjs` 
 
 ### Common Patterns
 
-- ES modules only (`.mjs`); files carry a `//` header with the path and copyright.
+- ES modules only (`.mjs`); files carry a `//` header with the path, copyright and `SPDX-License-Identifier: MPL-2.0`.
 - Facade modules (`lib/constants.mjs`, `lib/browser-utils.mjs`, ...) re-export from modular subdirectories for backwards compatibility.
 - Rule and policy thresholds are resolved from design tokens parsed out of the app's CSS (see `lib/design-tokens/`).
 

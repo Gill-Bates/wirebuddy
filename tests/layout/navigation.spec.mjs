@@ -1,6 +1,7 @@
 //
 // tests/layout/navigation.spec.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Desktop sidebar, mobile menu and the three-state theme toggle (auto -> light -> dark -> auto).

@@ -1,5 +1,5 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-21 | Updated: 2026-11-22 -->
+<!-- Generated: 2026-09-21 | Updated: 2026-12-22 -->
 # features
 
 ## Purpose
@@ -14,7 +14,7 @@ User guides for each WireBuddy capability: WireGuard management, DNS ad-blocking
 | `geoip.md` | GeoIP database lifecycle, UI maps, destination traffic analysis, API endpoints, troubleshooting |
 | `multi-node.md` | Master/node clustering: architecture, security model, deployment (`docker/docker-compose.node.yml`, enrollment), usage, sync behaviour, configuration, troubleshooting, API, FAQ |
 | `acme.md` | Let's Encrypt/ACME: prerequisites, built-in HTTPS listener, requesting/using certificates, renewal, delete vs revoke, endpoints, troubleshooting |
-| `backup.md` | Backup and restore: contents (v2: schema + configuration, optional TSDB; signed `.tar.gz`), manual and scheduled backups, restore, API, troubleshooting |
+| `backup.md` | Backup and restore: contents (schema + configuration, optional metrics; signed `.tar.gz`), manual and scheduled backups, restore, API, troubleshooting |
 | `speedtest.md` | Speed test via librespeed-cli: how it works, configuration, schedules, running, history/storage, troubleshooting, API |
 | `users.md` | Roles, creating users, password policy, editing/deleting, TOTP MFA, passkeys, sessions, login info, admin and current-user API, best practices |
 
@@ -23,7 +23,7 @@ User guides for each WireBuddy capability: WireGuard management, DNS ad-blocking
 ### Working In This Directory
 - Describe behaviour as implemented; check `app/api/` and templates when in doubt.
 - Speed-test execution (librespeed-cli call, run lease) and GeoLite2 download, update and lookup live in the `gillbates-speedtest` and `gillbates-geoip` packages (`app/utils/geoip.py` only builds their configuration); check the version pinned in `pyproject.toml` before documenting their behaviour.
-- Backup docs must reflect v2 (config data is restored; an empty restore is a bug).
+- Backup docs must reflect format v3 (v2 archives restore without their metrics; config data is restored; an empty restore is a bug).
 - Link to `../configuration/` for settings rather than duplicating tables.
 - Most pages use `title:` front matter; `monitoring.md`, `multi-node.md`, `speedtest.md`, `users.md` start straight at the `#` heading.
 

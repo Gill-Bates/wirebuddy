@@ -55,7 +55,7 @@ GeoIP data and may appear as unknown.
 
 Enable **Settings → WireGuard → Country Traffic Analysis**. WireBuddy then reads
 Linux conntrack data, associates flows with WireGuard peer addresses, resolves
-public destination IPs locally, and appends country/ASN byte deltas to its TSDB.
+public destination IPs locally, and stores traffic totals per country and ASN with the other metrics.
 Sampling runs every 30 seconds.
 
 The host must expose conntrack information and byte accounting:
@@ -70,7 +70,7 @@ uses host networking and `NET_ADMIN`, allowing the container to inspect the host
 network state.
 
 Traffic aggregation stores country/ASN totals rather than a permanent list of
-every destination IP. Retention follows the traffic TSDB retention configured
+every destination IP. Retention follows the traffic metrics retention configured
 under **Settings → Logs**; the default is 7 days.
 
 ## API endpoints

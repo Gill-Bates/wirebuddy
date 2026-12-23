@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/runtime/browser/navigation.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 export async function waitForNavigationSettled(page, { timeout = 30000 } = {}) {

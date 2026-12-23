@@ -1,6 +1,7 @@
 //
 // app/static/js/peers.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 'use strict';
@@ -35,6 +36,7 @@ if (!peersApp) {
     const state = {
         addPeerModalAbort: null,
         blocklistRegistry: [],
+        editPeerSeq: 0,
         globalDnsLoggingEnabled: { add: true, edit: true },
         lastSeenCache: new Map(),
         peerCards: [],
@@ -464,6 +466,10 @@ if (!peersApp) {
         }
     }
 
+    // api.js ApiError reports an external abort as code 'ABORTED', fetch as name 'AbortError'.
+    function isAbortError(err) {
+        return err?.name === 'AbortError' || err?.code === 'ABORTED';
+    }
     function updateLastSeenDisplay(row, epochSeconds) {
         const lastSeenCell = row.querySelector('.peer-last-seen');
         const connectionBadges = row.querySelectorAll('.peer-connection-badge-mobile');
@@ -488,7 +494,7 @@ if (!peersApp) {
         const existingSpan = lastSeenCell.querySelector('span');
         const nextText = rel.text;
         if (existingSpan && existingSpan.className === rel.cls && existingSpan.textContent === nextText) {
-            return;
+            return rel;
         }
 
         lastSeenCell.textContent = '';
@@ -1115,13 +1121,13 @@ if (!peersApp) {
             : state.globalDnsLoggingEnabled.add;
 
         if (checkbox && section) {
-            section.style.display = isAdblockingEnabled ? 'block' : 'none';
+            section.classList.toggle('d-none', !isAdblockingEnabled);
         }
         if (hint) {
             hint.classList.toggle('d-none', isAdblockingEnabled);
         }
         if (dnsLoggingWrapper) {
-            dnsLoggingWrapper.style.display = (isAdblockingEnabled && globalDnsLogging) ? 'block' : 'none';
+            dnsLoggingWrapper.classList.toggle('d-none', !(isAdblockingEnabled && globalDnsLogging));
         }
     }
 
@@ -1133,7 +1139,7 @@ if (!peersApp) {
             if (isEditModal) state.globalDnsLoggingEnabled.edit = enabled;
             else state.globalDnsLoggingEnabled.add = enabled;
         }
-        wrapper.style.display = enabled ? 'block' : 'none';
+        wrapper.classList.toggle('d-none', !enabled);
     }
 
     function toggleAllowedIpsCustom(prefix = '') {
@@ -1291,7 +1297,7 @@ if (!peersApp) {
 
             state.peerStatsBackoffMs = PEER_STATS_INTERVAL_MS;
         } catch (error) {
-            if (error?.name === 'AbortError' || error?.code === 'ABORTED') return;
+            if (isAbortError(error)) return;
             state.peerStatsBackoffMs = Math.min(state.peerStatsBackoffMs * 2, PEER_STATS_MAX_BACKOFF_MS);
         } finally {
             if (state.peerStatsAbortController === controller) {
@@ -1456,12 +1462,16 @@ if (!peersApp) {
         if (!editPeerModalEl || !window.bootstrap?.Modal) return;
         const modal = window.bootstrap.Modal.getOrCreateInstance(editPeerModalEl);
         document.getElementById('edit-peer-name')?.classList.remove('is-invalid');
+        // A later edit click owns the form; older responses must not mix into it.
+        const requestSeq = ++state.editPeerSeq;
 
         try {
             const [peer, dnsConfig] = await Promise.all([
                 api('GET', `/api/wireguard/peers/${peerId}`),
                 api('GET', '/api/dns/config'),
             ]);
+
+            if (requestSeq !== state.editPeerSeq) return;
 
             document.getElementById('edit-peer-id').value = peerId;
             document.getElementById('edit-peer-name').value = peer.name || '';
@@ -1485,6 +1495,7 @@ if (!peersApp) {
             toggleDnsLoggingControl('edit-peer-dns-logging-wrapper', dnsConfig?.enable_logging !== false, true);
 
             await loadBlocklistRegistry();
+            if (requestSeq !== state.editPeerSeq) return;
             renderBlocklistOptions('edit-peer-blocklist-options', peer.blocklist_ids);
             toggleBlocklistSection('edit-peer-use-adblocker', 'edit-peer-blocklist-section');
             modal.show();
@@ -1587,20 +1598,21 @@ if (!peersApp) {
                 }
 
                 const fqdnWarning = document.getElementById('peer-fqdn-warning');
+                let fqdnMissing = false;
                 try {
                     const settings = await api('GET', '/api/wireguard/settings', null, { signal });
                     if (signal.aborted) return;
                     const wgFqdn = settings?.wg_fqdn;
                     if (!wgFqdn || wgFqdn.trim() === '' || wgFqdn === 'vpn.example.com') {
+                        fqdnMissing = true;
                         fqdnWarning?.classList.remove('d-none');
                         if (submitBtn) submitBtn.disabled = true;
                     } else {
                         fqdnWarning?.classList.add('d-none');
                     }
                 } catch (e) {
-                    if (e?.name !== 'AbortError') {
-                        console.warn('Could not check WireGuard settings:', e);
-                    }
+                    if (isAbortError(e)) return;
+                    console.warn('Could not check WireGuard settings:', e);
                 }
 
                 try {
@@ -1608,9 +1620,8 @@ if (!peersApp) {
                     if (signal.aborted) return;
                     toggleDnsLoggingControl('peer-dns-logging-wrapper', dnsConfig?.enable_logging !== false, true);
                 } catch (e) {
-                    if (e?.name !== 'AbortError') {
-                        console.warn('Could not check DNS config:', e);
-                    }
+                    if (isAbortError(e)) return;
+                    console.warn('Could not check DNS config:', e);
                     toggleDnsLoggingControl('peer-dns-logging-wrapper', true, true);
                 }
 
@@ -1618,7 +1629,7 @@ if (!peersApp) {
                     await loadBlocklistRegistry();
                     if (signal.aborted) return;
                 } catch (e) {
-                    if (e?.name === 'AbortError') return;
+                    if (isAbortError(e)) return;
                 }
 
                 renderBlocklistOptions('peer-blocklist-options', null);
@@ -1637,7 +1648,7 @@ if (!peersApp) {
                         setSelectPlaceholder(select, 'No active interfaces', false);
                         return;
                     }
-                    if (submitBtn) submitBtn.disabled = false;
+                    if (submitBtn) submitBtn.disabled = fqdnMissing;
 
                     activeInterfaces.forEach((iface, idx) => {
                         const opt = document.createElement('option');
@@ -1647,7 +1658,7 @@ if (!peersApp) {
                         select.appendChild(opt);
                     });
                 } catch (e) {
-                    if (e?.name === 'AbortError') return;
+                    if (isAbortError(e)) return;
                     select.disabled = true;
                     const submitBtn = document.getElementById('add-peer-submit-btn');
                     if (submitBtn) submitBtn.disabled = true;

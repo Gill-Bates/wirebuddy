@@ -1,6 +1,7 @@
 //
 // app/static/js/traffic.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 /**
@@ -756,8 +757,7 @@
         // Check if peer attribution data exists (any country has peer_names)
         const hasPeerData = countries.some(c => Array.isArray(c.peer_names) && c.peer_names.length > 0);
 
-        // Note: Server-side filtering is now applied via the `peer` query param.
-        // Client-side filtering is kept as fallback for historical data without by_peer.
+        // The `peer` query param filters on the server; no client-side filter is applied.
         const peerFilter = getServerPeerFilterOrEmpty();
         const unfilteredCount = countries.length;
 
@@ -821,8 +821,7 @@
         // Check if peer attribution data exists (any ASN has peer_names)
         const hasPeerData = asns.some(a => Array.isArray(a.peer_names) && a.peer_names.length > 0);
 
-        // Note: Server-side filtering is now applied via the `peer` query param.
-        // Client-side filtering is kept as fallback for historical data without by_peer.
+        // The `peer` query param filters on the server; no client-side filter is applied.
         const peerFilter = getServerPeerFilterOrEmpty();
         const unfilteredCount = asns.length;
 
@@ -937,7 +936,6 @@
             trafficCombinedLoading.classList.add('d-none');
         }
 
-        const peerFilter = trafficPeerFilter?.value ?? '';
         const hours = Number(traffic?.hours ?? 24);
         if (!cachedTrafficLabels) {
             cachedTrafficLabels = (traffic?.labels ?? []).map(ts => shortLabel(ts, hours));
@@ -949,6 +947,8 @@
         // Use all_peers for filter dropdown (includes peers without traffic data)
         const allPeersForFilter = Array.isArray(traffic?.all_peers) ? traffic.all_peers : peers;
         updateTrafficPeerFilter(allPeersForFilter);
+        // Read after the update: it resets a selection that no longer exists.
+        const peerFilter = trafficPeerFilter?.value ?? '';
         if (peerFilter) {
             peers = peers.filter(p => p.key === peerFilter || p.name === peerFilter);
         }
@@ -961,6 +961,7 @@
             trafficEmptyState.classList.remove('d-none');
             clearElement(trafficEmptyState);
             trafficEmptyState.appendChild(chartEmptyState('No traffic data available.'));
+            setChartSummary('traffic-combined-chart-summary', 'No traffic data available.');
             return;
         }
 
@@ -1024,15 +1025,16 @@
             });
         }
 
+        // Text alternative for the canvas: one sentence per plotted series.
+        setChartSummary(
+            'traffic-combined-chart-summary',
+            `Traffic over time in ${unit}, ${labels.length} sample(s). ` +
+                datasets.map((d) => describeSeries(d.label, d.data, unit)).filter(Boolean).join(' '),
+        );
+
         if (trafficCombinedChart) {
             trafficCombinedChart.data.labels = labels;
             trafficCombinedChart.data.datasets = datasets;
-            // Text alternative for the canvas: one sentence per plotted series.
-            setChartSummary(
-                'traffic-combined-chart-summary',
-                `Traffic over time in ${unit}, ${labels.length} sample(s). ` +
-                    datasets.map((d) => describeSeries(d.label, d.data, unit)).filter(Boolean).join(' '),
-            );
             if (trafficCombinedChart.options?.scales?.y?.title) {
                 trafficCombinedChart.options.scales.y.title.text = unit;
             }
@@ -1239,6 +1241,8 @@
                 refreshTasks.push(refreshCountryTraffic(signal), refreshASNTraffic(signal));
 
                 const results = await Promise.allSettled(refreshTasks);
+                // A superseded cycle keeps its scope so the follow-up refresh still covers it.
+                if (signal.aborted) queueRefreshScope(scope);
                 const statuses = results.map(r => (r.status === 'fulfilled' ? r.value : false));
                 return statuses.some(v => v === true);
             },
@@ -1338,7 +1342,7 @@
         refreshAll()
             .catch(e => dbg('Initial refresh failed:', e))
             .finally(() => {
-                startAutoRefresh();
+                if (!document.hidden) startAutoRefresh();
             });
     }
 

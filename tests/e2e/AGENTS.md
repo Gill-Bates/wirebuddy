@@ -17,7 +17,7 @@ Browser E2E drivers for the WireBuddy UI: one central toolset in `/opt/ux-test-t
 ## For AI Agents
 
 ### Working In This Directory
-- `.mjs` files carry the `//` path/copyright header and use 4-space indentation like `tools/ui-lint`; `run_server.py` follows the Python rules (tabs, header block).
+- `.mjs` files carry the `//` path/copyright/SPDX header and use 4-space indentation like `tools/ui-lint`; `run_server.py` follows the Python rules (tabs, header block).
 - Run: `PLAYWRIGHT_DIR=/opt/ux-test-tools PYTHON=/opt/wirebuddy/.venv/bin/python PLAYWRIGHT_BROWSER=chromium COLOR_SCHEME=light node tests/e2e/live_resize.mjs "$(mktemp -d /tmp/wb-ux-e2e.XXXXXX)"`. Results are `PASS`/`FAIL` lines; the exit code is non-zero on any failure. Findings are real UI defects, not harness errors, unless a `driver ran to completion` check fails.
 - `PLAYWRIGHT_BROWSER=chromium|webkit|firefox` selects the engine; any other explicit value fails fast (exit 2, valid values listed). The legacy `BROWSER` is honoured only when it names an engine, because desktops often export `BROWSER=xdg-open`; prefer `PLAYWRIGHT_BROWSER`. Pass an artifact dir outside the repo: `OUT` also receives the throwaway `data-*` dirs.
 - Contrast: `ui-lint` already measures contrast (rules plus axe `color-contrast`), so separate contrast or axe drivers are deliberately not added here.

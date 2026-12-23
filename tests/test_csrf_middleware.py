@@ -2,6 +2,7 @@
 #
 # tests/test_csrf_middleware.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Characterisation tests for the double-submit CSRF middleware.
@@ -15,7 +16,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-import httpx
+import httpx2
 import pytest
 from fastapi import FastAPI, Request
 
@@ -40,10 +41,10 @@ def _build_app(monkeypatch: pytest.MonkeyPatch, *, public_origin: str | None = N
 	return app
 
 
-def _send(app: FastAPI, method: str, path: str, *, cookies=None, headers=None, content=None) -> httpx.Response:
+def _send(app: FastAPI, method: str, path: str, *, cookies=None, headers=None, content=None) -> httpx2.Response:
 	async def run():
-		transport = httpx.ASGITransport(app=app)
-		async with httpx.AsyncClient(transport=transport, base_url=BASE, cookies=cookies or {}) as client:
+		transport = httpx2.ASGITransport(app=app)
+		async with httpx2.AsyncClient(transport=transport, base_url=BASE, cookies=cookies or {}) as client:
 			return await client.request(method, path, headers=headers or {}, content=content)
 
 	return asyncio.run(run())
@@ -70,6 +71,12 @@ def test_existing_token_is_kept_and_its_cookie_lifetime_refreshed_on_safe_reques
 	cookie = response.headers["set-cookie"]
 	assert cookie.startswith(f"csrf_token={TOKEN};")
 	assert f"Max-Age={csrf._CSRF_COOKIE_MAX_AGE}" in cookie
+
+
+def test_non_ascii_token_is_rejected_not_raised(app):
+	headers = [(b"origin", BASE.encode()), (b"x-csrf-token", b"\xe9" * 8)]
+
+	assert _send(app, "POST", "/ui/x", cookies=SESSION, headers=headers).status_code == 403
 
 
 def test_unsafe_request_does_not_touch_the_token_cookie(app):

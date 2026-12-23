@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/audit-helpers.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Compatibility facade for the modular audit runtime.

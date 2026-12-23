@@ -38,16 +38,18 @@ def extract_release_section(changelog: str, version: str) -> str | None:
 	return "\n".join(lines[start:end]).strip()
 
 
-def trivy_verdict(arch: str, path: Path) -> str:
+def trivy_verdict(arch: str, path: Path, ignores: frozenset[str] = frozenset()) -> str:
 	"""Verdict of one image report; a missing or unproven report stops the release notes."""
 	try:
 		report = trivy_report.load_report(path)
 		trivy_report.prove_coverage(report, ["os-pkgs", "lang-pkgs"], None)
 	except trivy_report.ScanError as exc:
 		raise ReleaseNotesError(f"Trivy report for {arch}: {exc}") from exc
-	findings = trivy_report.collect_findings(report)
-	critical = sum(1 for finding in findings if finding[0] == "CRITICAL")
-	return trivy_report.verdict_line(critical, len(findings) - critical)
+	try:
+		found = trivy_report.collect_findings(report, ignores)
+	except trivy_report.ScanError as exc:
+		raise ReleaseNotesError(f"Trivy report for {arch}: {exc}") from exc
+	return trivy_report.verdict_line(found, True)
 
 
 def compose_release_notes(
@@ -61,6 +63,7 @@ def compose_release_notes(
 	asset_base: str,
 	repo_url: str,
 	trivy_reports: list[tuple[str, Path]],
+	ignorefile: Path | None = None,
 ) -> str:
 	try:
 		release_version_key(version)
@@ -72,12 +75,18 @@ def compose_release_notes(
 		raise ReleaseNotesError("no Trivy report given")
 	if latest_moved and is_prerelease(version):
 		raise ReleaseNotesError("a prerelease never moves latest")
+	ignores: frozenset[str] = frozenset()
+	if ignorefile is not None:
+		try:
+			ignores = trivy_report.load_ignores(ignorefile)
+		except trivy_report.ScanError as exc:
+			raise ReleaseNotesError(f"Trivy ignore file: {exc}") from exc
 	tags = [f"- `{image}:{version}` (multi-arch)"]
 	if latest_moved:
 		tags.append(f"- `{image}:latest` (multi-arch)")
 	elif not is_prerelease(version):
 		tags.append(f"- `{image}:latest` was left on a newer release")
-	rows = [f"| {arch} | {trivy_verdict(arch, path)} | [trivy-{arch}.json]({asset_base}/trivy-{arch}.json) |" for arch, path in trivy_reports]
+	rows = [f"| {arch} | {trivy_verdict(arch, path, ignores)} | [trivy-{arch}.json]({asset_base}/trivy-{arch}.json) |" for arch, path in trivy_reports]
 	section = extract_release_section(changelog, version)
 	if section is None:
 		log("warning", f"No matching CHANGELOG section for {version}; the release notes carry a hint instead.")
@@ -128,6 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
 	parser.add_argument("--asset-base", required=True, help="Download URL prefix of the release assets")
 	parser.add_argument("--repo-url", required=True)
 	parser.add_argument("--trivy-report", action="append", type=parse_trivy_report, required=True, metavar="ARCH=PATH")
+	parser.add_argument("--ignorefile", type=Path, help="The .trivyignore the Trivy gate applied; must be readable when given")
 	parser.add_argument("--output", type=Path, required=True)
 	return parser
 
@@ -153,6 +163,7 @@ def main(argv: list[str] | None = None) -> int:
 			asset_base=args.asset_base,
 			repo_url=args.repo_url,
 			trivy_reports=args.trivy_report,
+			ignorefile=args.ignorefile,
 		)
 		args.output.write_text(notes, encoding="utf-8")
 	except (OSError, UnicodeError, ReleaseNotesError) as exc:

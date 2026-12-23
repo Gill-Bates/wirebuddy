@@ -2,6 +2,7 @@
 #
 # app/utils/tls.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """TLS material resolution for the built-in HTTPS listener.
@@ -175,6 +176,30 @@ def _certificate_problem(certfile: Path, domain: str, now: dt.datetime) -> str |
 		return "certificate cannot be evaluated"
 
 
+def acme_certificate_pointer(domain_dir: Path, suffix: str) -> Path:
+	"""Return the active-generation pointer for production or staging material."""
+	return domain_dir / f".current{suffix}"
+
+
+def acme_generation_prefix(suffix: str) -> str:
+	"""Return the prefix of generations owned by one ACME environment."""
+	return f".acme{suffix}-"
+
+
+def acme_certificate_directory(domain_dir: Path, suffix: str = "") -> Path:
+	"""Pin the current certificate generation, also accepting the legacy flat directory."""
+	try:
+		target = acme_certificate_pointer(domain_dir, suffix).readlink()
+	except FileNotFoundError:
+		return domain_dir
+	if target.name != str(target) or not target.name.startswith(acme_generation_prefix(suffix)):
+		raise ValueError("Invalid ACME generation pointer")
+	generation = domain_dir / target
+	if generation.is_symlink() or not generation.is_dir():
+		raise ValueError("ACME certificate generation is missing or invalid")
+	return generation
+
+
 def _letsencrypt_material(certs_dir: Path, domain: str) -> TlsMaterial | None:
 	"""Return usable ACME material for ``domain``, if present and valid.
 
@@ -182,9 +207,13 @@ def _letsencrypt_material(certs_dir: Path, domain: str) -> TlsMaterial | None:
 	(``fullchain_staging.pem``) and are never looked at here, because they are not trusted by clients and
 	silently serving them would look like a broken production setup.
 	"""
-	domain_dir = certs_dir / domain
-	certfile = domain_dir / "fullchain.pem"
-	keyfile = domain_dir / "privkey.pem"
+	try:
+		generation = acme_certificate_directory(certs_dir / domain)
+	except OSError, ValueError:
+		_log.warning("TLS_LE_GENERATION_UNUSABLE domain=%s - falling back to self-signed", domain)
+		return None
+	certfile = generation / "fullchain.pem"
+	keyfile = generation / "privkey.pem"
 	if not certfile.is_file() or not keyfile.is_file():
 		return None
 

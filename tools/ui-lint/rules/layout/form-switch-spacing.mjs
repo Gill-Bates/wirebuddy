@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/rules/layout/form-switch-spacing.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Rule: Keep helper text directly attached to its form switch row.

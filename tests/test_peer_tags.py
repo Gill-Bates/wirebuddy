@@ -2,6 +2,7 @@
 #
 # tests/test_peer_tags.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Unbound peer-tag regeneration has one policy, whoever triggers it.

@@ -2,6 +2,7 @@
 #
 # tests/test_client_isolation_failclosed.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Client isolation must classify iptables failures per operation.
@@ -18,6 +19,8 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+
+import pytest
 
 from app.api.wireguard_isolation import (
 	_benign_phrases_for_op,
@@ -269,3 +272,15 @@ def test_isolation_applies_serialize_per_interface(monkeypatch):
 
 	asyncio.run(_run())
 	assert peak == {"wg0": 1, "wg1": 1}
+
+
+@pytest.mark.parametrize("listing, down", [((0, "wg1\n", ""), True), ((0, "wg0\n", ""), False), ((1, "", "denied"), False)])
+def test_unreadable_interface_fails_closed_unless_it_is_provably_down(threadsafe_conn: sqlite3.Connection, listing, down):
+	_seed(threadsafe_conn)
+
+	async def _run(*args: str) -> tuple[int, str, str]:
+		return listing if args == ("wg", "show", "interfaces") else (1, "", "No such device")
+
+	result = asyncio.run(apply_client_isolation_runtime("wg0", threadsafe_conn, _run))
+	assert result.interface_down is down
+	assert result.failed is not down

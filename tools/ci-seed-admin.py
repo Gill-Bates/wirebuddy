@@ -2,6 +2,7 @@
 #
 # tools/ci-seed-admin.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Seed a ready-to-use admin into a fresh WireBuddy database, for CI only.

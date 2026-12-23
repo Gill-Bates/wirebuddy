@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/layout-diagnostics.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 export function collectOverflowDiagnostics({ allowedSelectors = [], tolerance = 2, browser = null, scope = null } = {}) {

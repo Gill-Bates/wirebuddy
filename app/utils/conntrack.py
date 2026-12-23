@@ -2,6 +2,7 @@
 #
 # app/utils/conntrack.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Lightweight conntrack-based country traffic analysis.
@@ -73,10 +74,6 @@ from .geoip import geolocate_ip, lookup_asn
 _log = logging.getLogger(__name__)
 
 __all__ = [
-	"ASN_TRAFFIC_KEY",
-	"ASN_TRAFFIC_METRIC",
-	"GEO_TRAFFIC_KEY",
-	"GEO_TRAFFIC_METRIC",
 	"CountrySample",
 	"acquire_sampler_leadership",
 	"commit_country_traffic",
@@ -106,13 +103,6 @@ _EXTRA_NON_PUBLIC_V4 = (
 	ipaddress.ip_network("100.64.0.0/10"),  # Shared / CGNAT
 	ipaddress.ip_network("192.0.0.0/24"),  # IETF protocol assignments
 )
-
-# Synthetic TSDB identifiers. The single definition: the scheduler writes
-# under these and app/api/wireguard_stats_country.py reads them back.
-GEO_TRAFFIC_KEY = "__geo_traffic__"
-GEO_TRAFFIC_METRIC = "snapshot"
-ASN_TRAFFIC_KEY = "__asn_traffic__"
-ASN_TRAFFIC_METRIC = "snapshot"
 
 # Trusted absolute paths only; never a bare name resolved through $PATH.
 _BIN_IP = first_executable(("/usr/sbin/ip", "/usr/bin/ip"))
@@ -406,6 +396,9 @@ def _get_subnets_from_db() -> tuple[
 		``address6`` columns of the ``interfaces`` table.
 	"""
 	import sqlite3
+	from contextlib import closing
+
+	from gillbates_sqlite_toolkit import connect
 
 	from .config import get_config
 
@@ -416,8 +409,7 @@ def _get_subnets_from_db() -> tuple[
 	subnets: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
 	gateway_ips: set[ipaddress.IPv4Address | ipaddress.IPv6Address] = set()
 	try:
-		with sqlite3.connect(str(cfg.db_path), timeout=3) as conn:
-			conn.row_factory = sqlite3.Row
+		with closing(connect(cfg.db_path, busy_timeout_ms=3000, journal_mode=None, foreign_keys=False, read_only=True, path_policy="off")) as conn:
 			rows = conn.execute("SELECT address, address6 FROM interfaces WHERE is_enabled = 1").fetchall()
 			for row in rows:
 				for addr_field in ("address", "address6"):

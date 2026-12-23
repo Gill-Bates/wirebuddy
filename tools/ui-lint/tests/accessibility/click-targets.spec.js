@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/tests/accessibility/click-targets.spec.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 import { expect, test } from '@playwright/test';

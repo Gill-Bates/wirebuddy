@@ -1,6 +1,7 @@
 //
 // tests/layout/auth.spec.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Login, wrong login, logout and credential hygiene. The specs run against their own throw-away

@@ -2,6 +2,7 @@
 #
 # tests/test_status_dns_leak.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Tests for the status page DNS leak indicator and outbound IP probe.
@@ -15,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 from gillbates_public_ip import FamilyResult, PublicIPs
@@ -89,17 +91,21 @@ def test_outbound_ip_prefers_ipv6_and_reports_unavailable(monkeypatch, ipv4, ipv
 
 def test_speedtest_check_emits_raw_numbers_for_browser_formatting(monkeypatch, tmp_path):
 	"""The status card carries raw values; the browser formats them in its own locale."""
-	from types import SimpleNamespace
-
-	point = SimpleNamespace(
-		ts=datetime.now(UTC),
-		value={"status": "ok", "download_mbit": 1234.5, "upload_mbit": 87.25, "rtt_ms": 12.345, "server": "speed.example.org"},
-	)
-	monkeypatch.setattr(frontend_status.tsdb, "query_latest", lambda *_a, **_kw: [point])
-	monkeypatch.setattr(frontend_status, "get_config", lambda: SimpleNamespace(tsdb_dir=tmp_path))
+	entry = {"status": "ok", "download_mbit": 1234.5, "upload_mbit": 87.25, "rtt_ms": 12.345, "ts": datetime.now(UTC).isoformat()}
+	monkeypatch.setattr(frontend_status.speedtest_series, "latest", lambda *_a, **_kw: entry)
+	monkeypatch.setattr(frontend_status, "db_call_or", lambda *_a, **_kw: {"server": "speed.example.org"})
+	monkeypatch.setattr(frontend_status, "get_config", lambda: SimpleNamespace(tsdb_dir=tmp_path, db_path=tmp_path / "wb.db"))
 	parts = frontend_status._latest_speedtest_check()["detail_parts"]
 	assert [(p.get("kind"), p.get("value")) for p in parts[:3]] == [("bandwidth", 1234.5), ("bandwidth", 87.25), ("fixed", 12.345)]
 	assert parts[-1] == {"text": "speed.example.org"}
+
+
+def test_last_speedtest_status_survives_series_retention(monkeypatch, tmp_path):
+	stored = {"status": "ok", "ts": "2026-01-01T00:00:00+00:00", "download_mbit": 500.0, "server": "speed.example.org"}
+	monkeypatch.setattr(frontend_status.speedtest_series, "latest", lambda *_a, **_kw: None)
+	monkeypatch.setattr(frontend_status, "db_call_or", lambda *_a, **_kw: stored)
+	monkeypatch.setattr(frontend_status, "get_config", lambda: SimpleNamespace(tsdb_dir=tmp_path, db_path=tmp_path / "wb.db"))
+	assert frontend_status._latest_speedtest_check()["label"] == "OK"
 
 
 @pytest.mark.parametrize("chain", ["203.0.113.7, garbage", "203.0.113.7, garbage, 127.0.0.1", "garbage"])

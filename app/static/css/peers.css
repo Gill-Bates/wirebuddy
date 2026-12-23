@@ -499,7 +499,7 @@
         #addPeerModal .modal-footer,
         #editPeerModal .modal-footer {
             bottom: 0;
-            padding-bottom: calc(var(--bs-modal-footer-padding-y) + env(safe-area-inset-bottom));
+            padding-bottom: calc(var(--bs-modal-padding) - var(--bs-modal-footer-gap) * .5 + env(safe-area-inset-bottom));
             box-shadow: 0 -1px 0 var(--bs-border-color-translucent);
         }
     }

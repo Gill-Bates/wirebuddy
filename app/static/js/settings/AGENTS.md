@@ -3,13 +3,14 @@
 # settings
 
 ## Purpose
-Split-out pieces of the Settings page. `settings.html` loads `components.js` and `speedtest.js` before the monolithic `../settings.js`; page behaviour lives in the monolith unless it was split out here.
+Split-out pieces of the Settings page. `settings.html` loads `components.js`, `speedtest.js` and `access.js` before the monolithic `../settings.js`; page behaviour lives in the monolith unless it was split out here.
 
 ## Key Files
 | File | Description |
 |------|-------------|
 | `components.js` | `window.WB.settingsComponents`: settings UI building blocks built with `el()` |
 | `speedtest.js` | `window.WB.settingsSpeedtest`: speedtest settings, retention, SSE-streamed run and result/history rendering for the Settings page |
+| `access.js` | `window.WB.settingsAccess`: admin-only Public URL and HTTPS-only authentication (`/api/settings/access`) |
 
 ## For AI Agents
 ### Working In This Directory

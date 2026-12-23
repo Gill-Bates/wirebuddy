@@ -90,6 +90,9 @@ cat /proc/sys/net/netfilter/nf_conntrack_acct
 
 The output must be `1`.
 
+The analysis is off by default. After the first sign-in, switch on
+**Settings → WireGuard → Country Traffic Analysis**.
+
 !!! warning "Without Conntrack Accounting"
     Country and ASN traffic charts will show no data. WireBuddy will log a warning but continue to function.
 
@@ -151,6 +154,7 @@ To update to the latest version:
 
 ```bash
 cd wirebuddy
+git pull   # a new release can change the Compose file
 docker compose --env-file .env -f docker/docker-compose.yml pull
 docker compose --env-file .env -f docker/docker-compose.yml up -d
 ```

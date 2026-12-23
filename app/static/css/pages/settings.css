@@ -12,6 +12,119 @@
     opacity: 0.65;
 }
 
+/* An auto-width column must not grow past a readable width for long server names. */
+@media (width >=992px) {
+    .speedtest-result-server-col {
+        max-width: 28rem;
+    }
+}
+
+/* General tab: four cards on named areas; the order and column count follow the available width. */
+.settings-general-grid {
+    display: grid;
+    gap: 1rem;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+        "status"
+        "api"
+        "server"
+        "speed";
+}
+
+.settings-general-grid>.card {
+    min-width: 0;
+}
+
+.settings-card-status {
+    grid-area: status;
+}
+
+.settings-card-api {
+    grid-area: api;
+}
+
+.settings-card-speed {
+    grid-area: speed;
+}
+
+.settings-card-server {
+    grid-area: server;
+}
+
+
+/* Long URLs wrap inside narrow cards; the copy button keeps its size. */
+.settings-general-grid .wb-monospace-value {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
+
+/* Medium desktops: Server Settings next to Speedtest keeps the top cards wide enough. */
+@media (992px <= width < 1600px) {
+    .settings-general-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-areas:
+            "status api"
+            "speed server";
+    }
+
+    .settings-card-speed {
+        align-self: start;
+    }
+}
+
+@media (width >= 992px) {
+    .settings-general-grid {
+        gap: 1.5rem;
+    }
+}
+
+/* Wide desktops (1600px, a documented exception in foundations/breakpoints.css): Server Settings spans both rows. */
+@media (width >= 1600px) {
+    .settings-general-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        grid-template-areas:
+            "status api server server"
+            "speed speed server server";
+    }
+}
+
+/* Mobile: compact two-column metric grid, the server spans the full width below it. */
+@media (width <= 767.98px) {
+    .row.speedtest-result-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.75rem;
+        margin: 0;
+    }
+
+    .speedtest-result-grid>* {
+        width: auto;
+        max-width: none;
+        margin: 0;
+        padding: 0;
+    }
+
+    .speedtest-result-grid>.speedtest-result-server-col {
+        grid-column: 1 / -1;
+        order: 1;
+        padding-top: 0.75rem;
+        border-top: 1px solid var(--bs-border-color);
+    }
+
+    #speedtest-result-server-net {
+        overflow: visible;
+        text-overflow: clip;
+        white-space: normal;
+    }
+
+    .speedtest-result-server .speedtest-result-server-label {
+        display: block;
+        max-height: none;
+        overflow: visible;
+    }
+}
+
 .speedtest-result-server {
     display: flex;
     align-items: flex-start;
@@ -116,18 +229,6 @@
         width: 1.2rem;
         height: 1.2rem;
     }
-}
-
-.retention-ticks {
-    display: none;
-}
-
-.retention-tick {
-    position: static;
-    width: 2px;
-    height: 100%;
-    border-radius: 1px;
-    background-color: rgb(var(--wb-accent-red-rgb), 0.55);
 }
 
 .retention-labels {
@@ -376,6 +477,7 @@
 }
 
 .settings-copy-btn {
+    flex-shrink: 0;
     border: 0 !important;
     background: transparent !important;
     box-shadow: none !important;

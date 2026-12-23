@@ -2,6 +2,7 @@
 #
 # app/db/sqlite_runtime.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """SQLite runtime helpers: adapters, connections, and transactions."""
@@ -342,7 +343,8 @@ def transaction(conn: sqlite3.Connection, *, immediate: bool = False):
 	if conn.in_transaction:
 		# Nested transaction: use SAVEPOINT
 		if immediate:
-			_log.warning("transaction(immediate=True) called while already in transaction; lock escalation not possible, using SAVEPOINT instead")
+			# Nesting under a caller that already holds the write lock is normal, so this is not a warning.
+			_log.debug("transaction(immediate=True) nested in an open transaction; using SAVEPOINT")
 		savepoint = _next_savepoint_name()
 		# Safe interpolation: savepoint names are generated internally from a
 		# thread id plus monotonic counter and never include external input.

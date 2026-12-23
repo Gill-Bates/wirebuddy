@@ -2,6 +2,7 @@
 #
 # tests/test_unbound_binaries.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Unbound binaries are resolved to absolute paths, never launched via PATH (P2.4).

@@ -2,6 +2,7 @@
 #
 # app/db/sqlite_nodes.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Database operations for remote node management (Master-Node architecture)."""

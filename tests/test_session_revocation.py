@@ -2,6 +2,7 @@
 #
 # tests/test_session_revocation.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Changing an authentication factor or account status must invalidate sessions.
@@ -19,7 +20,7 @@ import time
 from datetime import timedelta
 from types import SimpleNamespace
 
-import pyotp
+import gillbates_auth_toolkit as auth_toolkit
 import pytest
 from fastapi import HTTPException, Response
 from starlette.requests import Request
@@ -56,9 +57,9 @@ def _request(path: str) -> Request:
 # ---------------------------------------------------------------------------
 
 
-def test_self_otp_confirm_revokes_pre_mfa_sessions_and_reissues_one(conn, monkeypatch):
+def test_self_otp_confirm_revokes_pre_mfa_sessions_and_reissues_one(conn, monkeypatch, totp_code):
 	user_id = create_user(conn, "alice", "Correct-Horse-Battery-9")
-	secret = pyotp.random_base32()
+	secret = auth_toolkit.generate_secret()
 	assert set_user_otp_secret(conn, user_id, secret)
 	_issue_token(conn, user_id, "stolen-" + "x" * 32)
 	_issue_token(conn, user_id, "other-" + "y" * 32)
@@ -72,7 +73,7 @@ def test_self_otp_confirm_revokes_pre_mfa_sessions_and_reissues_one(conn, monkey
 	auth_api.confirm_my_otp_setup(
 		_request("/api/me/otp/confirm"),
 		response,
-		OTPConfirmRequest(code=pyotp.TOTP(secret).now()),
+		OTPConfirmRequest(code=totp_code(secret)),
 		conn,
 		user,
 	)
@@ -84,15 +85,15 @@ def test_self_otp_confirm_revokes_pre_mfa_sessions_and_reissues_one(conn, monkey
 	assert conn.execute("SELECT otp_enabled FROM users WHERE id = ?", (user_id,)).fetchone()[0] == 1
 
 
-def test_self_otp_confirm_keeps_sessions_when_the_code_is_wrong(conn, monkeypatch):
+def test_self_otp_confirm_keeps_sessions_when_the_code_is_wrong(conn, monkeypatch, totp_code):
 	user_id = create_user(conn, "bob", "Correct-Horse-Battery-9")
-	secret = pyotp.random_base32()
+	secret = auth_toolkit.generate_secret()
 	assert set_user_otp_secret(conn, user_id, secret)
 	_issue_token(conn, user_id, "live-" + "z" * 32)
 
 	user = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
 	monkeypatch.setattr(auth_api, "_get_client_ip", lambda request: "198.51.100.7")
-	wrong_code = "000000" if pyotp.TOTP(secret).now() != "000000" else "111111"
+	wrong_code = "000000" if totp_code(secret) != "000000" else "111111"
 
 	with pytest.raises(HTTPException) as excinfo:
 		auth_api.confirm_my_otp_setup(
@@ -118,16 +119,16 @@ def _confirm_via_users(conn, user, code, response):
 
 
 @pytest.mark.parametrize("confirm", [_confirm_via_auth, _confirm_via_users])
-def test_both_otp_confirm_endpoints_leave_a_session_that_can_download_recovery_codes(conn, monkeypatch, confirm):
+def test_both_otp_confirm_endpoints_leave_a_session_that_can_download_recovery_codes(conn, monkeypatch, confirm, totp_code):
 	user_id = create_user(conn, "erin", "Correct-Horse-Battery-9")
-	secret = pyotp.random_base32()
+	secret = auth_toolkit.generate_secret()
 	assert set_user_otp_secret(conn, user_id, secret)
 	_issue_token(conn, user_id, "old-" + "x" * 32)
 	user = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
 	monkeypatch.setattr(auth_api, "_get_client_ip", lambda request: "198.51.100.7")
 	monkeypatch.setattr(auth_api, "_is_https", lambda request: False)
 	response = Response()
-	result = confirm(conn, user, pyotp.TOTP(secret).now(), response)
+	result = confirm(conn, user, totp_code(secret), response)
 	token = response.headers["set-cookie"].split("auth_token=", 1)[1].split(";", 1)[0]
 	assert get_user_by_token(conn, "old-" + "x" * 32) is None
 	session_user = get_user_by_token(conn, token)

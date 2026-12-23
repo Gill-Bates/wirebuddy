@@ -2,6 +2,7 @@
 #
 # app/node/metrics_queue.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Local SQLite queue for reliable metric delivery to master.
@@ -431,6 +432,9 @@ def get_pending_batch(conn: sqlite3.Connection) -> list[QueuedMetric]:
 		metrics: list[QueuedMetric] = []
 		corrupt_seqs: list[int] = []
 		for row in cursor:
+			# The master rejects a batch with a sequence gap, so stop at the first one.
+			if metrics and row["seq"] != metrics[-1].seq + 1:
+				break
 			try:
 				data = json.loads(row["data"])
 				if not isinstance(data, dict):

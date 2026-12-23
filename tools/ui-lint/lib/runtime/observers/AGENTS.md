@@ -1,10 +1,10 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-21 | Updated: 2026-11-22 -->
+<!-- Generated: 2026-09-21 | Updated: 2026-12-22 -->
 # observers
 
 ## Purpose
 
-In-page observers for Core Web Vitals and DOM mutations.
+In-page layout-shift (CLS) observer.
 
 ## Key Files
 

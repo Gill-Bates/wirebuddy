@@ -1,12 +1,14 @@
 //
 // app/static/js/otp-setup.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 (() => {
     const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
     const username = document.body.dataset.username || '';
     const OTP_LENGTH = 6;
+    const BLOB_REVOKE_DELAY_MS = 10000;
     let recoveryDownloadToken = '';
     let submitting = false;
     let recoveryZipDownloaded = false;
@@ -204,6 +206,7 @@
                     d.removeAttribute('aria-invalid');
                     d.value = '';
                 });
+                confirmBtn.disabled = true;
                 document.querySelector('.otp-digit[data-index="0"]')?.focus();
             }, 600);
         } finally {
@@ -273,7 +276,8 @@
             document.body.appendChild(link);
             link.click();
             link.remove();
-            URL.revokeObjectURL(url);
+            // WebKit may start reading the blob after click(); the token is single-use, so no retry.
+            setTimeout(() => URL.revokeObjectURL(url), BLOB_REVOKE_DELAY_MS);
 
             recoveryZipDownloaded = true;
             document.getElementById('continue-btn').disabled = false;

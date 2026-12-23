@@ -2,6 +2,7 @@
 #
 # tests/test_peer_stale_recovery.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """peer_stale_months: alternate-DB recovery and the 'no key means default' semantics."""

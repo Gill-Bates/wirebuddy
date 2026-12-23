@@ -9,7 +9,7 @@ Playwright regression suite for the rendered UI: every page, in a viewport and t
 | File | Description |
 |------|-------------|
 | `playwright.config.mjs` | Projects per engine (`chromium`; `webkit` runs only `@mobile` cells; `firefox` skips `@device`; `a11y.spec.mjs` runs in Chromium only), `forbidOnly`, `retries: 0`, traces/screenshots on failure, validated `WIREBUDDY_LAYOUT_*` variables |
-| `harness.mjs` | `startApp()`/`login()`, the page catalogue `PAGES`, `VIEWPORTS`/`themesFor()` per profile, `openPage()`/`waitSettled()`, `collectPageErrors()`, the overflow audit (`auditPage()`, `ALLOWED_SCROLL_X`), `auditSelfTest()`, and the reasoned allow-lists `EXPECTED_CONSOLE` and `KNOWN_AXE` plus the two WebKit engine quirks tolerated in `collectPageErrors()` |
+| `harness.mjs` | `startApp()`/`login()`, the page catalogue `PAGES`, `VIEWPORTS`/`themesFor()` per profile, `openPage()`/`waitSettled()`, `collectPageErrors()`, the overflow audit (`auditPage()`, `ALLOWED_SCROLL_X`), `auditSelfTest()`, and the reasoned allow-lists `EXPECTED_CONSOLE` and `KNOWN_AXE` plus the two WebKit engine quirks tolerated in `collectPageErrors()`; a request aborted by a main-frame navigation is tolerated in every engine, and WebKit's abort-before-navigation order is covered by the `NAVIGATION_GRACE_MS` window |
 | `fixtures.mjs` | Worker-scoped `app` and `adminState` (one login per worker, in-memory storage state, onboarding modal dismissed through the UI), test fixture `openContext(options, { admin, fresh })` |
 | `run.mjs` | Entry point (`npm run test:layout --`): `--profile quick|full`, `--browsers`, `--pages`, `--viewports`, `--self-test`, `-- <playwright args>` |
 | `layout.spec.mjs` | Audit self-test (`@audit-self-test`) and one smoke test per page x viewport x theme (`@layout`) |
@@ -21,7 +21,7 @@ Playwright regression suite for the rendered UI: every page, in a viewport and t
 ## For AI Agents
 
 ### Working In This Directory
-- `.mjs` files carry the `//` path/copyright header and use 4-space indentation, like `tests/e2e/`.
+- `.mjs` files carry the `//` path/copyright/SPDX header and use 4-space indentation, like `tests/e2e/`.
 - Tags: `@layout` selects the suite (the CI default), `@mobile` marks the cells WebKit also runs, `@device` marks device-descriptor cells (no Firefox), `@audit-self-test` is the mandatory self-test and deliberately carries no `@layout`.
 - Never `waitForTimeout`, never raise a timeout or add a retry to turn a run green, no `test.skip`. Wait on state: web-first assertions, `expect.poll`, `waitForFunction`. Transitions (Bootstrap collapse and modal) are waited on through their classes or focus, because Bootstrap ignores input during a transition.
 - Every allow-list entry (`EXPECTED_CONSOLE`, `KNOWN_AXE`, `ALLOWED_SCROLL_X`, the WebKit quirks) needs a reason and stays as narrow as the observed message or node. The overflow audit also reports elements clipped by an ancestor that reaches the viewport edge (the app shell hides overflow), so a wide element cannot hide behind `overflow-x: hidden`.

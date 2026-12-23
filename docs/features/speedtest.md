@@ -14,28 +14,9 @@ The speed test provides:
 
 ## How It Works
 
-WireBuddy executes `librespeed-cli --json` as a subprocess and parses the structured JSON output. The CLI handles server selection, download/upload measurement, and latency probing internally.
+WireBuddy runs `librespeed-cli` on the server. The progress bar shows server selection, latency, download and upload. An older `librespeed-cli` without live output reports the result only at the end, so the progress shown is an estimate.
 
-**Progress Phases (time-based estimation):**
-1. **Server selection** (10-30%) — Selecting nearest server by ping RTT
-2. **Download test** (30-65%) — Multi-stream download measurement
-3. **Upload test** (65-95%) — Multi-stream upload measurement
-4. **Complete** (100%) — Results parsed and displayed
-
-> **Note:** Progress percentages are time-based estimates since `librespeed-cli --json` 
-> provides output only after completion. The actual test phases may complete faster or
-> slower depending on network conditions.
-
-### Default Parameters
-
-| Parameter | Value | Description |
-|-----------|-------|-------------|
-| `--concurrent` | 4 | Parallel streams for link saturation |
-| `--duration` | 8 s | Per-direction measurement window |
-| `--upload-size` | 4096 KiB | Upload payload size (default 1 MiB is too small) |
-| `--secure` | yes | Forces HTTPS to avoid ISP caching/proxies |
-| `--no-icmp` | yes | Avoids ICMP issues in containers |
-| `--timeout` | 30 s | HTTP timeout (allows slow TLS handshakes) |
+The test uses 4 parallel streams, measures each direction for 8 seconds, and connects to the test server over HTTPS. It generates considerable traffic on the server's connection.
 
 ### Server Selection
 
@@ -58,11 +39,11 @@ Server selection is automatic — no manual configuration needed.
 When enabled, WireBuddy runs a speed test automatically every night:
 
 - **Window:** 02:00 – 04:00 UTC
-- **Execution model:** The scheduler waits for the nightly window and then runs the test if scheduled speed tests are enabled
+- **Schedule:** At most one scheduled run per night
 - **No peer gating:** Active WireGuard peers do not block or defer the nightly run
-- **Cross-process lease:** Concurrent runs are prevented so manual and scheduled tests do not overlap
+- **No overlap:** A manual and a scheduled test cannot run at the same time
 
-If the scheduler reaches the nightly window while speed tests are enabled, the run is attempted regardless of current peer activity. Failed runs are still recorded so the UI can surface the failure instead of silently retrying on the next scheduler tick.
+A failed run stores no measurement and is not retried until the next night. The last successful result stays visible; the container log names the failure.
 
 ## Running a Speed Test
 
@@ -70,10 +51,18 @@ If the scheduler reaches the nightly window while speed tests are enabled, the r
 
 1. Navigate to **Settings → General → Speedtest**
 2. Click **Run Now**
-3. Watch time-based progress via SSE streaming:
-   - Progress bar moves through estimated phases
+3. Watch the progress:
+   - Progress bar follows the measurement, with the live rate in Mbit/s during download and upload
    - Final results appear when test completes
-4. Results are stored and available in the history chart
+4. Results are stored and available in the history chart on the dashboard
+
+The card shows download, upload, RTT, the test server, TLS and the measurement time.
+The progress display reconnects to an active test after you leave the Settings page
+or reload it; the current result includes the server's city and network operator (ASN).
+
+### On a Remote Node
+
+On the **Nodes** page, start a speed test from the node's **Speedtest** column. The result appears there and in the dashboard chart. See [Multi-Node Deployment](multi-node.md).
 
 ### Via API
 
@@ -100,13 +89,16 @@ data: {"phase": "init", "progress": 0.0, "message": "Starting librespeed-cli…"
 event: progress
 data: {"phase": "server_select", "progress": 0.1, "message": "Selecting fastest server…"}
 
+event: progress
+data: {"phase": "download", "progress": 0.475, "message": "Running download test… 212.40 Mbit/s", "detail": {"mbps": 212.4, "seconds": 4.0}}
+
 event: result
 data: {"status": "ok", "server": "Nuremberg, Germany (Hetzner)", "server_url": "https://speed.example.de/", "country_code": "de", "download_mbit": 248.5, "upload_mbit": 47.8, "rtt_ms": 23.1, "jitter_ms": 1.6, "stored": true}
 ```
 
 ### Cooldown
 
-A 30-second cooldown after a successful test prevents rapid consecutive tests. Attempting to run during cooldown returns HTTP 429; a failed test starts no cooldown.
+A 30-second cooldown after a successful test prevents rapid consecutive tests. Attempting to run during cooldown returns HTTP 429, and a start while a test is running returns HTTP 409; a failed test starts no cooldown.
 
 ## History & Storage
 
@@ -145,8 +137,11 @@ Configure under **Settings → Logs → Speedtest Metrics → Retention Period**
 
 | Setting | Value |
 |---|---|
-| **Retention options** | 0 (No Logs: results are pruned after one day), 7, 30, 90, 180, 365 days |
+| **Retention options** | 7, 30, 90, 180, 365 days |
 | **Default** | 365 days |
+
+Only the measured values are stored per run. The last result stays visible on the status and settings pages after
+its history has expired.
 
 ### Storage Management
 
@@ -168,13 +163,13 @@ curl -X DELETE https://vpn.example.com/api/wireguard/speedtest/storage \
 
 ### "librespeed-cli not found in trusted locations"
 
-Check that `librespeed-cli` is installed:
+The Docker image ships the upstream [librespeed-cli](https://github.com/librespeed/speedtest-cli) release in `/usr/local/bin/librespeed-cli`. Check the binary and its version:
 
 ```bash
-apt-get install librespeed-cli
+docker exec wirebuddy librespeed-cli --version
 ```
 
-WireBuddy only runs the binary from `/usr/bin/librespeed-cli` or `/usr/local/bin/librespeed-cli`, not from elsewhere in `$PATH`, and ignores a binary that is group- or world-writable. Check both conditions:
+The version also appears as "LibreSpeed CLI" under Application Details on the About page. WireBuddy only runs the binary from `/usr/bin/librespeed-cli` or `/usr/local/bin/librespeed-cli`, not from elsewhere in `$PATH`, and ignores a binary that is group- or world-writable. Check both conditions:
 
 ```bash
 ls -l /usr/bin/librespeed-cli /usr/local/bin/librespeed-cli

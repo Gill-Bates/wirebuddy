@@ -31,7 +31,7 @@ Common causes are:
 - missing or shorter-than-required `WIREBUDDY_SECRET_KEY` in `.env`;
 - missing WireGuard support in the host kernel;
 - a process already listening on the GUI, WireGuard, or DNS port;
-- a read-only/unwritable `docker/data/` directory, or a data or `tsdb/`
+- a read-only/unwritable `docker/data/` directory, or a data or `metrics/`
   directory that is a symlink or stays group- or world-writable after WireBuddy
   restricts it to `0700`; or
 - unsupported Docker/Compose versions.
@@ -40,10 +40,13 @@ The container intentionally uses host networking and a capability set of `NET_AD
 `DAC_OVERRIDE`, and `KILL`. Dropping any of the last six leaves the web UI running but
 breaks DNS — see [DNS does not resolve or block](#dns-does-not-resolve-or-block).
 
-Its health check probes `/ready` on the scheme and port the container actually
-started with; the container records it in `/run/wirebuddy/listener.env`.
-An unhealthy container therefore points to the application, not to a port or
-HTTPS mismatch: check `docker compose logs` and `/ready`'s `errors` list.
+The container health check calls `/ready` on the address, scheme and port that
+WireBuddy actually serves. An unhealthy container therefore points to the
+application, not to a port or HTTPS mismatch: check `docker compose logs` and the
+`errors` list of `/ready`.
+
+If `/health` reports `degraded`, a metrics file could not be opened. See
+[Corrupt Metric Files](features/monitoring.md#corrupt-metric-files).
 
 ## Web UI or reverse proxy
 
@@ -59,11 +62,26 @@ and that **Only listen on Localhost** matches the deployment. For authentication
 or CSRF problems behind a proxy, verify:
 
 - `WIREBUDDY_TRUSTED_PROXIES` identifies only the trusted proxy (never `*`);
-- `WIREBUDDY_PUBLIC_ORIGIN` matches the browser-visible origin; and
+- the public URL (`WIREBUDDY_PUBLIC_ORIGIN` or **Settings → General → Public
+  URL**) matches the browser-visible origin; and
 - `WIREBUDDY_CSRF_ALLOWED_ORIGINS` contains any additional trusted origins.
 
 Clear stale site cookies after changing origins. Session lifetimes are fixed at
 one hour idle and 24 hours absolute; there is no session-timeout UI setting.
+
+### Locked out by the public URL or HTTPS requirement
+
+If a changed address or a proxy without `X-Forwarded-Proto` blocks every
+sign-in, clear both stored settings from the Docker host and restart:
+
+```bash
+docker exec wirebuddy python -m app.cli reset-access
+docker restart wirebuddy
+```
+
+The command does not change `WIREBUDDY_PUBLIC_ORIGIN` or
+`WIREBUDDY_REQUIRE_HTTPS_AUTH`; correct those in `.env` and recreate the
+container. Accounts and passwords stay as they are.
 
 ## Built-in HTTPS
 
@@ -104,15 +122,17 @@ curl -sS -o /dev/null -w '%{http_code}\n' \
 reachable. A timeout or TLS error means port 80 does not reach it. If the log
 shows `Could not bind plaintext ACME listener`, the port is taken or the
 container lacks `NET_BIND_SERVICE`; HTTPS still runs, only validation is
-affected. Set `gui_acme_http_port` to `0` if another service owns port 80.
+affected. If another service owns port 80, free the port or let that service
+forward `/.well-known/acme-challenge/` to WireBuddy.
 
 ### Login is rejected with "requires HTTPS"
 
-Expected: with HTTPS enabled (or `WIREBUDDY_REQUIRE_HTTPS_AUTH` set), password
+Expected: with **Serve GUI over HTTPS** or **Require HTTPS for authentication**
+(`WIREBUDDY_REQUIRE_HTTPS_AUTH`) enabled, password
 logins, node enrollments and node authentication over plain HTTP are refused
 so credentials are never sent in clear text; loopback clients are exempt. Reach
-the GUI over `https://`. Behind a reverse proxy that terminates TLS, leave this setting off
-and let the proxy handle TLS.
+the GUI over `https://`. Behind a reverse proxy that terminates TLS, leave **Serve
+GUI over HTTPS** off and make sure the proxy sends `X-Forwarded-Proto: https`.
 
 ### Node cannot enroll over HTTPS
 
@@ -239,9 +259,11 @@ download/update messages if the databases are absent:
 docker compose --env-file .env -f docker/docker-compose.yml logs wirebuddy | grep -i geoip
 ```
 
-Retention is configured under **Settings → Logs**. There is no `/api/metrics/*`
-endpoint, metrics export, or configurable sampling interval in the current
-release.
+Retention is configured under **Settings → Logs**. The sampling interval cannot
+be changed.
+
+After an update from a version before 2.1.0, charts start empty: the old metrics
+history is not carried over.
 
 ## Database checks and backups
 
@@ -270,10 +292,21 @@ TOTP depends on accurate time. Use one of the eight recovery codes if the
 authenticator is unavailable. An administrator can manage another account's
 password, TOTP requirement, and passkey requirement from **Users**.
 
-The current release has no standalone `app.utils.reset_password` command and no
-supported unauthenticated admin-reset flow. If the only administrator is locked
-out, preserve `docker/data/` and `.env`, then seek recovery help rather than
-running undocumented database updates.
+2FA recovery codes issued before version 2.1.0 no longer work. Generate a new set
+under **Users → 2FA Settings** by disabling 2FA and enabling it again.
+
+If no administrator can sign in, reset one from a shell on the Docker host:
+
+```bash
+docker exec wirebuddy python -m app.cli reset-admin <username>
+```
+
+The command works only for an active administrator. It prints a temporary password
+once, turns off 2FA, deletes that account's passkeys, signs it out everywhere and
+clears all login lockouts. Change the password at the next sign-in, then set up 2FA
+and passkeys again. Each reset is recorded in `audit.log` in the data directory.
+Anyone with a shell in the container can run it, so restrict Docker access on the
+host accordingly. There is no way to trigger a reset over the network.
 
 Passkeys require a secure, stable browser origin: HTTPS for non-localhost hosts,
 with matching WebAuthn RP/origin settings when the automatic values are not

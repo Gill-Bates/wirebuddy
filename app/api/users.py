@@ -2,18 +2,17 @@
 #
 # app/api/users.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """User management API routes."""
 
 from __future__ import annotations
 
-import base64
-import io
 import logging
 import sqlite3
 
-import qrcode
+import gillbates_auth_toolkit as auth_toolkit
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 
@@ -53,13 +52,8 @@ from ..models.users import (
 from ..utils.coerce import coerce_db_bool
 from ..utils.crypto import hash_password, verify_password
 from ..utils.deps import get_conn
-from ..utils.otp import (
-	build_provisioning_uri,
-	generate_otp_secret,
-	verify_otp_step,
-)
 from ..utils.rate_limit import RATE_LIMIT_AUTH, rate_limit
-from .auth import complete_otp_confirmation, get_current_user, require_admin
+from .auth import _OTP_ISSUER, complete_otp_confirmation, get_current_user, require_admin
 from .response import ok_response
 
 logger = logging.getLogger(__name__)
@@ -70,13 +64,6 @@ router = APIRouter(tags=["users"])
 # ─────────────────────────────────────────────────────────────────────────────
 # Helpers
 # ─────────────────────────────────────────────────────────────────────────────
-def _to_qr_data_url(content: str) -> str:
-	"""Render QR PNG as data URL."""
-	img = qrcode.make(content)
-	buffer = io.BytesIO()
-	img.save(buffer, format="PNG")
-	encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
-	return f"data:image/png;base64,{encoded}"
 
 
 def _row_to_public(row: sqlite3.Row) -> UserPublic:
@@ -360,9 +347,9 @@ def complete_required_password_change(
 		raise HTTPException(status_code=403, detail="No password change is required")
 
 	user_id = current_user["id"]
+	# The hash read together with the session token: a reset since then fails the conditional update.
+	current_hash = str(current_user["password_hash"])
 	# Verify/hash before opening the write transaction (see change_password).
-	user = _get_user_or_404(conn, user_id)
-	current_hash = str(user["password_hash"])
 	if verify_password(payload.new_password, current_hash):
 		raise HTTPException(
 			status_code=422,
@@ -444,8 +431,8 @@ def enable_user_otp(
 			detail="OTP is already enabled; disable it first to run setup again",
 		)
 
-	secret = generate_otp_secret()
-	provisioning_uri = build_provisioning_uri(secret=secret, username=user["username"])
+	secret = auth_toolkit.generate_secret()
+	provisioning_uri = auth_toolkit.provisioning_uri(secret, user["username"], issuer=_OTP_ISSUER)
 	if not set_user_otp_secret(conn, user_id, secret):
 		raise HTTPException(status_code=500, detail="Unable to initialize OTP setup")
 
@@ -453,7 +440,7 @@ def enable_user_otp(
 		logger.info("USER_OTP_SETUP_PENDING user_id=%d by_admin=%d", user_id, current_user["id"])
 		return ok_response(data={"otp_setup_pending": True})
 
-	qr_code_data_url = _to_qr_data_url(provisioning_uri)
+	qr_code_data_url = auth_toolkit.qr_data_url(provisioning_uri)
 	logger.info("USER_OTP_SETUP_STARTED user_id=%d by_user=%d", user_id, current_user["id"])
 	return ok_response(
 		data={
@@ -481,13 +468,17 @@ def confirm_user_otp_setup(
 	if not encrypted_secret:
 		raise HTTPException(status_code=400, detail="OTP setup not initialized")
 
+	# Checked before consume_otp_step so an enabled account does not lose its TOTP step.
+	if coerce_db_bool(user["otp_enabled"]):
+		raise HTTPException(status_code=409, detail="OTP is already enabled")
+
 	plaintext_secret = decrypt_otp_secret(encrypted_secret)
 	if not plaintext_secret:
 		raise HTTPException(status_code=500, detail="Unable to decrypt OTP secret")
 
-	# verify_otp_step() is stateless; consume_otp_step() persists the step so a
+	# auth_toolkit.verify() is stateless; consume_otp_step() persists the step so a
 	# code cannot be replayed within its 30-second validity window.
-	otp_step = verify_otp_step(plaintext_secret, payload.code)
+	otp_step = auth_toolkit.verify(plaintext_secret, payload.code)
 	if otp_step is None or not consume_otp_step(conn, user_id, otp_step):
 		raise HTTPException(status_code=401, detail="Invalid OTP code")
 
@@ -534,17 +525,18 @@ def disable_user_otp_setup(
 				if plaintext_secret:
 					# Disabling the second factor is re-authentication, so the code
 					# must be single-use here too: consume the step atomically.
-					otp_step = verify_otp_step(plaintext_secret, payload.code)
+					otp_step = auth_toolkit.verify(plaintext_secret, payload.code)
 					otp_ok = otp_step is not None and consume_otp_step(conn, user_id, otp_step)
 		if not password_ok and not otp_ok:
 			raise HTTPException(status_code=401, detail="Password or OTP code invalid")
 	elif not password_ok:
 		raise HTTPException(status_code=401, detail="Admin password verification required")
 
-	if not disable_user_otp(conn, user_id):
-		raise HTTPException(status_code=500, detail="Unable to disable OTP")
-
-	delete_user_tokens(conn, user_id)
+	# One unit: a failure between the two must not leave sessions that predate the change.
+	with transaction(conn, immediate=True):
+		if not disable_user_otp(conn, user_id):
+			raise HTTPException(status_code=500, detail="Unable to disable OTP")
+		delete_user_tokens(conn, user_id)
 
 	logger.info("USER_OTP_DISABLED user_id=%d by_user=%d", user_id, current_user["id"])
 	return ok_response(message="OTP disabled")

@@ -2,6 +2,7 @@
 #
 # app/utils/migration.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Database schema migrations for WireBuddy.
@@ -17,16 +18,14 @@ How it works:
    version > current_version, in order
 4. Migrations are idempotent – safe to re-run if interrupted
 
-Adding a new migration:
-1. Create a function `_migrate_NNNN_description(conn)` where NNNN is the version
-2. Add it to _MIGRATIONS list with its version number
-3. Test on both fresh DB and existing DB
+Do not add migrations here: new schema changes are idempotent steps in
+`_run_migrations` in `app/db/sqlite_schema.py`, the authoritative place.
 
 Factory-default baseline note:
 The current schema baseline is fully defined in `init_schema()`.
 Migration history up to this baseline was intentionally absorbed into
 factory defaults, while the recorded baseline remains v2 for existing
-databases. New migrations must therefore start at v3.
+databases.
 """
 
 from __future__ import annotations
@@ -118,21 +117,11 @@ def _migrate_0001_add_show_on_dashboard(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_0002_drop_peers_description(conn: sqlite3.Connection) -> None:
-	"""Remove description column from peers table.
-
-	SQLite doesn't support DROP COLUMN before 3.35.0, so we
-	check the runtime version and use ALTER TABLE DROP COLUMN
-	when available, otherwise recreate the table.
-	"""
+	"""Remove description column from peers table."""
 	if "description" not in _current_columns(conn, "peers"):
 		return  # already removed
-
-	sqlite_version = tuple(int(x) for x in sqlite3.sqlite_version.split("."))
-	if sqlite_version >= (3, 35, 0):
-		conn.execute("ALTER TABLE peers DROP COLUMN description")
-		_log.info("Dropped description column from peers table")
-	else:
-		raise RuntimeError("SQLite >= 3.35 is required to drop peers.description safely")
+	conn.execute("ALTER TABLE peers DROP COLUMN description")
+	_log.info("Dropped description column from peers table")
 
 
 _MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
@@ -196,10 +185,7 @@ def run_pending_migrations(conn: sqlite3.Connection) -> int:
 	if current_version == 0:
 		user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
 		if user_count == 0 and _looks_like_current_schema(conn):
-			_log.info(
-				"MIGRATION Fresh installation detected, setting schema_version to v%d (skipping migrations)",
-				SCHEMA_VERSION,
-			)
+			_log.info("New installation: database created (schema v%d)", SCHEMA_VERSION)
 			with transaction(conn, immediate=True):
 				_set_schema_version(conn, SCHEMA_VERSION)
 			return 0
@@ -220,7 +206,6 @@ def run_pending_migrations(conn: sqlite3.Connection) -> int:
 
 	# Filter and sort migrations that need to run
 	pending = [(ver, func) for ver, func in _MIGRATIONS if ver > current_version]
-	pending.sort(key=lambda x: x[0])
 
 	if not pending:
 		# Normalize version metadata if needed (idempotent)

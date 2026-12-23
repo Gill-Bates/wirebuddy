@@ -2,6 +2,7 @@
 #
 # tests/test_peer_create_keys.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """PeerCreate key-consistency must match the create endpoint contract (P3.2).

@@ -2,11 +2,14 @@
 #
 # tests/test_interface_delete_staging.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Interface delete keeps the config file until the DB transaction committed."""
 
 from __future__ import annotations
+
+import asyncio
 
 import pytest
 from fastapi import HTTPException
@@ -206,3 +209,35 @@ def test_concurrent_overlapping_interface_creates_persist_only_one(tmp_path):
 	assert conns[0].execute("SELECT COUNT(*) FROM interfaces").fetchone()[0] == 1
 	for c in conns:
 		c.close()
+
+
+def test_delete_active_interface_without_conf_uses_snapshot_and_drops_isolation_chains(monkeypatch, threadsafe_conn, tmp_path):
+	create_interface(threadsafe_conn, name="wg7", private_key="enc", public_key="pub", address="10.7.0.1/24")
+	order: list[str] = []
+
+	async def _wg(*args, **kwargs):
+		return 0, "", ""
+
+	async def _down(name, *args, **kwargs):
+		order.append("down")
+		return 0, "", ""
+
+	async def _cleanup(name, *args, **kwargs):
+		order.append(f"cleanup:{name}")
+
+	async def _no_dns(conn):
+		return None
+
+	monkeypatch.setattr(crud, "WG_CONFIG_PATH", tmp_path)
+	monkeypatch.setattr(crud, "run_wg_command", _wg)
+	monkeypatch.setattr(crud, "has_applied_snapshot", lambda name: True)
+	monkeypatch.setattr(crud, "wg_quick_down", _down)
+	monkeypatch.setattr(crud, "cleanup_client_isolation", _cleanup)
+	monkeypatch.setattr(crud, "discard_applied_snapshot", lambda name: None)
+	monkeypatch.setattr(crud, "_regenerate_split_dns", _no_dns)
+	monkeypatch.setattr(crud.unbound, "is_unbound_installed", lambda: False)
+
+	asyncio.run(crud.delete_interface("wg7", threadsafe_conn, tmp_path, None))
+
+	assert order == ["down", "cleanup:wg7"]
+	assert get_interface(threadsafe_conn, "wg7") is None

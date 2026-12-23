@@ -10,24 +10,26 @@ WireBuddy applies route-level rate limits to reduce brute-force and abuse risk.
 
 ## Effective Limits
 
-Each route is decorated with one of these classes, defined in
-`app/utils/rate_limit.py`:
+Each limited route counts requests separately per client address (IPv6 clients
+share a counter per `/64` network). The counters reset when WireBuddy restarts.
 
 | Class | Limit | Applied to |
 |---|---:|---|
 | Authentication | `5/minute` | Login, MFA verification, logout, OTP setup, passkey flows, and user management |
-| Critical | `3/minute` | Secret-bearing and high-impact operations: peer config/QR download, backup restore, node create/update/delete/token/restart, WireGuard settings changes, global preshared key reveal |
-| Heavy | `10/minute` | Expensive operations: peer creation, interface create/update/delete, DNS start/stop/restart, DNS config and blocklist changes |
+| Critical | `3/minute` | Secret-bearing and high-impact operations: peer config/QR download, backup restore, node create/update/delete/token/restart, enrollment key rotation, WireGuard settings changes, global preshared key generate/set/reveal, purging speedtest, traffic or peer-log data |
+| Heavy | `10/minute` | Expensive operations: peer and interface create/update/delete, interface up/down/restart, DNS start/stop/restart, DNS configuration, blocklist and rule changes, DNS log deletion, speedtest runs, certificate request/delete, traffic statistics |
 | General API | `120/minute` | Ordinary authenticated API reads and writes, including dashboard layout saves and resets |
 | Default | `60/minute` | UI pages, Swagger, and the public `/status` page |
 
-`WIREBUDDY_RATE_LIMIT_UI_HEAVY` (default `60/minute`) overrides the limit for
-expensive UI routes. The other classes are application constants. Network
-statistics (`/api/network/stats`) is not rate-limited, because the dashboard
-polls it every 2 seconds.
+`WIREBUDDY_RATE_LIMIT_UI_HEAVY` (default `60/minute`) sets the limit for
+expensive UI routes such as the Peers page and speedtest history. The other
+limits are fixed. Network statistics (`/api/network/stats`) is not
+rate-limited, because the dashboard polls it every 2 seconds. Node enrollment
+allows `10/minute`; the other node sync routes have higher limits
+(`300/minute` to `1800/minute`).
 
-Limits are keyed on the client IP, so correct trusted-proxy configuration is a
-prerequisite — see [Operational Guidance](#operational-guidance).
+Correct trusted-proxy configuration is a
+prerequisite for these limits — see [Operational Guidance](#operational-guidance).
 
 ## Lockout Behavior
 
@@ -65,9 +67,10 @@ any IP immediately clears the throttle for that username.
 
 ### 429 Too Many Requests
 
-Returned when a route limit is exceeded. Clients should:
+Returned when a route limit is exceeded, with `Retry-After` and
+`X-RateLimit-Limit` headers. Clients should:
 
-1. Respect Retry-After if present
+1. Wait for the `Retry-After` time
 2. Back off exponentially for repeated failures
 3. Avoid parallel retries from multiple workers
 

@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/findings/policies/layout-policy.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 import { countFindingRule, customFindingRule, flagFindingRule, thresholdFindingRule } from '../engine/policy-engine.mjs';

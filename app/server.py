@@ -2,6 +2,7 @@
 #
 # app/server.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Start the web server, including the built-in HTTPS listener.
@@ -62,6 +63,14 @@ def create_served_app():
 	# boundaries cannot diverge; loopback only when none parsed.
 	allow_ips = ",".join(str(network) for network in load_config().trusted_proxies) or "127.0.0.1,::1"
 	return wrap_with_proxy_headers(create_app(), allow_ips)
+
+
+def _https_origin(host: str, port: int) -> str:
+	"""Build an https origin; an IPv6 literal needs brackets to stay parseable."""
+	host = host.strip("[]")
+	if ":" in host:
+		host = f"[{host}]"
+	return f"https://{host}" if port == 443 else f"https://{host}:{port}"
 
 
 def _log_https_startup(material, gui_port: int, wg_fqdn: str) -> None:
@@ -282,16 +291,13 @@ def main(host: str | None = None, port: int | None = None, graceful_timeout: int
 		"true",
 		"yes",
 	)
-	public_origin = os.environ.get("WIREBUDDY_PUBLIC_ORIGIN", "").strip()
+	public_origin = cfg.public_origin
 	if not public_origin and wg_fqdn:
 		# The database FQDN is an explicit administrator setting and is safe to
 		# use as a fallback.  The request Host header is never used here.
-		port_suffix = "" if gui_port == 443 else f":{gui_port}"
-		public_origin = f"https://{wg_fqdn}{port_suffix}"
+		public_origin = _https_origin(wg_fqdn, gui_port)
 	if ssl_certfile and acme_http_port > 0 and not public_origin:
-		logging.getLogger("wirebuddy").warning(
-			"Disabling plaintext ACME listener: configure WIREBUDDY_PUBLIC_ORIGIN or Server FQDN before enabling HTTP-01 redirects"
-		)
+		logging.getLogger("wirebuddy").warning("Disabling plaintext ACME listener: configure the public URL or Server FQDN before enabling HTTP-01 redirects")
 		acme_http_port = 0
 
 	_record_listener_state("https" if ssl_certfile else "http", bind_host, gui_port)

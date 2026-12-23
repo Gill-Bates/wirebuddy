@@ -1,64 +1,206 @@
-/* Custom styles for WireBuddy documentation */
+/* Custom styles for the WireBuddy documentation */
 
-/* WireBuddy red, taken from the app tokens in app/static/css/style.css */
+/* WireBuddy red and greys, taken from the app tokens in app/static/css/style.css. */
+/* Selectors carry both attributes so they outrank the theme's per-scheme palette rules. */
 :root {
-    --wb-primary: #88171a;
-    --wb-primary-hover: #6f1215;
-    --wb-accent: #b4234d;
-}
-/* Theme palette is "custom" in zensical.toml; these variables supply it. */
-[data-md-color-primary="custom"] {
-    --md-primary-fg-color: var(--wb-primary);
-    --md-primary-fg-color--light: #a52a2d;
-    --md-primary-fg-color--dark: var(--wb-primary-hover);
-    --md-primary-bg-color: #ffffff;
-    --md-primary-bg-color--light: rgba(255, 255, 255, 0.7);
-}
-[data-md-color-accent="custom"] {
-    --md-accent-fg-color: var(--wb-accent);
-    --md-accent-fg-color--transparent: rgba(180, 35, 77, 0.1);
-    --md-accent-bg-color: #ffffff;
-    --md-accent-bg-color--light: rgba(255, 255, 255, 0.7);
-}
-/* Dark red text is unreadable on the dark background: links and accents use the light red. */
-[data-md-color-scheme="slate"] {
-    --wb-accent: #ff8aa5;
-    --md-accent-fg-color: var(--wb-accent);
-    --md-accent-fg-color--transparent: rgba(255, 138, 165, 0.1);
-    --md-typeset-a-color: #ff8aa5;
+    --doc-brand: #88171a;
+    --doc-brand-strong: #6f1215;
+    --doc-button-bg: #88171a;
+    --doc-button-hover: #6f1215;
+    --doc-button-fg: #ffffff;
+    --doc-surface: rgba(255, 255, 255, 0.94);
+    --doc-border: rgba(33, 37, 41, 0.12);
+    --doc-shadow: 0 18px 42px rgba(33, 37, 41, 0.1);
+    --doc-card-shadow-hover: 0 12px 30px rgba(33, 37, 41, 0.1);
+    --doc-card-border-hover: rgba(136, 23, 26, 0.45);
+    --doc-glow: rgba(136, 23, 26, 0.08);
+    --doc-bg-top: #f8f9fa;
+    --doc-bg-bottom: #e9ecef;
 }
 
-/* Dark mode: Match WireBuddy background colors */
-[data-md-color-scheme="slate"] {
+[data-md-color-primary="custom"] {
+    --md-primary-fg-color: var(--doc-brand);
+    --md-primary-fg-color--light: #a52a2d;
+    --md-primary-fg-color--dark: var(--doc-brand-strong);
+    --md-primary-bg-color: #ffffff;
+    --md-primary-bg-color--light: rgba(255, 255, 255, 0.75);
+}
+
+[data-md-color-scheme="default"][data-md-color-accent] {
+    --md-default-bg-color: #f8f9fa;
+    --md-default-fg-color: #212529;
+    --md-default-fg-color--light: #495057;
+    --md-default-fg-color--lightest: rgba(33, 37, 41, 0.12);
+    --md-typeset-color: #212529;
+    --md-typeset-a-color: #88171a;
+    --md-accent-fg-color: #b4234d;
+    --md-accent-fg-color--transparent: rgba(136, 23, 26, 0.08);
+    --md-code-bg-color: #f1f3f5;
+}
+
+[data-md-color-scheme="slate"][data-md-color-accent] {
+    --doc-surface: rgba(31, 41, 55, 0.92);
+    --doc-border: rgba(243, 244, 246, 0.1);
+    --doc-shadow: 0 18px 42px rgba(0, 0, 0, 0.35);
+    --doc-card-shadow-hover: 0 12px 30px rgba(0, 0, 0, 0.6);
+    --doc-card-border-hover: rgba(255, 138, 165, 0.55);
+    --doc-glow: rgba(136, 23, 26, 0.22);
     --md-default-bg-color: #111827;
     --md-default-bg-color--light: #1f2937;
     --md-default-bg-color--lighter: #1f2937;
     --md-default-bg-color--lightest: #374151;
-    --md-code-bg-color: #1f2937;
+    --md-default-fg-color: #f3f4f6;
+    --md-default-fg-color--light: #d1d5db;
+    --md-default-fg-color--lighter: rgba(209, 213, 219, 0.45);
+    --md-default-fg-color--lightest: rgba(243, 244, 246, 0.14);
+    --md-typeset-color: #f3f4f6;
+    --md-typeset-a-color: #ff8aa5;
+    --md-accent-fg-color: #ff8aa5;
+    --md-accent-fg-color--transparent: rgba(255, 138, 165, 0.1);
+    --md-code-bg-color: #111827;
     --md-footer-bg-color: #0f172a;
     --md-footer-bg-color--dark: #0d1526;
 }
 
-/* Improve code block styling */
-.highlight {
-    border-radius: 8px;
-    margin: 1em 0;
+body {
+    --md-text-font-family: "Avenir Next", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+    font-family: var(--md-text-font-family);
 }
 
-/* Custom admonition colors */
-.md-typeset .admonition.tip {
-    border-left-color: var(--wb-accent);
+body {
+    -webkit-font-smoothing: antialiased;
 }
 
-/* Grid cards: wider tracks and more air than the theme default; card chrome comes from the theme. */
-.grid.cards {
+/* The scheme attribute sits on body itself, so the selector must not be a descendant one. */
+body[data-md-color-scheme="default"] {
+    background:
+        radial-gradient(circle at 84% 8%, var(--doc-glow), transparent 28rem),
+        linear-gradient(180deg, var(--doc-bg-top) 0%, var(--doc-bg-bottom) 100%);
+}
+
+body[data-md-color-scheme="slate"] {
+    background: radial-gradient(circle at 84% 8%, var(--doc-glow), transparent 28rem), var(--md-default-bg-color);
+}
+
+.md-header,
+.md-tabs {
+    background: linear-gradient(110deg, var(--doc-brand), var(--doc-brand-strong));
+}
+
+.md-main__inner {
+    padding-bottom: 2rem;
+}
+
+.md-content__inner {
+    background: var(--doc-surface);
+    border: 1px solid var(--doc-border);
+    border-radius: 1.25rem;
+    box-shadow: var(--doc-shadow);
+    margin-top: 1.25rem;
+    padding: clamp(1.3rem, 3vw, 2.4rem);
+}
+
+.md-typeset h1,
+.md-typeset h2,
+.md-typeset h3 {
+    color: inherit;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+}
+
+.md-typeset h1 {
+    margin-bottom: 0.65em;
+}
+
+.md-typeset .hero {
+    padding: 0 0 0.75rem;
+    text-align: center;
+}
+
+.md-typeset .hero__logo {
+    width: 100%;
+    height: auto;
+    max-width: min(100%, 20rem);
+}
+
+.md-typeset .hero__tagline {
+    color: var(--md-default-fg-color--light);
+    font-size: 1.08rem;
+    margin: 0.75rem auto 1rem;
+    max-width: 46rem;
+}
+
+/* The logo is the visible title; the heading stays for screen readers and search. */
+.md-typeset h1.hero-title {
+    clip-path: inset(50%);
+    height: 1px;
+    margin: 0;
+    overflow: hidden;
+    position: absolute;
+    white-space: nowrap;
+    width: 1px;
+}
+
+/* Grid cards: wider tracks and more air than the theme default. */
+.md-typeset .grid.cards {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
     gap: 1rem;
     margin: 2rem 0;
 }
 
-/* Material icon sizing in lists */
+.md-typeset .grid.cards > ul > li,
+.md-typeset .grid.cards > ol > li {
+    /* Fallback for browsers without color-mix support. */
+    background: var(--md-default-bg-color);
+    background: color-mix(in srgb, var(--md-default-bg-color) 82%, transparent);
+    border: 1px solid var(--md-default-fg-color--lightest);
+    border-radius: 1rem;
+    transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+
+.md-typeset .grid.cards > ul > li:hover,
+.md-typeset .grid.cards > ol > li:hover {
+    border-color: var(--doc-card-border-hover);
+    box-shadow: var(--doc-card-shadow-hover);
+    transform: translateY(-2px);
+}
+
+.md-typeset .md-button {
+    border-radius: 999px;
+    margin: 0.2rem;
+}
+
+/* The theme colours plain buttons with the primary colour, unreadable on dark backgrounds. */
+.md-typeset .md-button:not(.md-button--primary) {
+    border-color: var(--md-typeset-a-color);
+    color: var(--md-typeset-a-color);
+}
+
+.md-typeset .md-button:not(.md-button--primary):hover {
+    background: var(--doc-button-bg);
+    border-color: var(--doc-button-bg);
+    color: var(--doc-button-fg);
+}
+
+.md-typeset .md-button--primary,
+.md-typeset .md-button--primary:hover {
+    background: var(--doc-button-bg);
+    border-color: var(--doc-button-bg);
+    color: var(--doc-button-fg);
+}
+
+.md-typeset .md-button--primary:hover {
+    background: var(--doc-button-hover);
+    border-color: var(--doc-button-hover);
+}
+
+.md-typeset .md-button:focus-visible {
+    outline: 2px solid var(--md-typeset-a-color);
+    outline-offset: 2px;
+}
+
+/* Material icons in lists/cards */
 .md-typeset .lg {
     font-size: 2em;
 }
@@ -67,13 +209,23 @@
     vertical-align: middle;
 }
 
-/* Button styling */
-.md-button {
-    margin: 0.2rem;
+.md-typeset code,
+.highlight {
+    border-radius: 0.65rem;
 }
 
-/* Table improvements */
+.highlight {
+    margin: 1em 0;
+}
+
+/* Tip admonitions follow the accent colour. */
+.md-typeset .admonition.tip {
+    border-left-color: var(--md-accent-fg-color);
+}
+
+/* No overflow override: wide tables must keep scrolling. */
 .md-typeset table:not([class]) {
+    border-radius: 0.75rem;
     font-size: 0.9em;
 }
 
@@ -82,12 +234,46 @@
     font-weight: 600;
 }
 
-/* Code copy button enhancement */
 .md-clipboard {
-    color: var(--md-primary-fg-color);
+    color: var(--md-typeset-a-color);
 }
 
-/* Mermaid diagram styling */
+/* Mermaid diagrams: theme colors, transparent background */
 .mermaid {
     background-color: transparent;
+}
+
+/* The sticky TOC title paints a solid block over the page gradient; static needs no background. */
+@media screen and (min-width: 60em) {
+    .md-sidebar--secondary .md-nav__title {
+        background: transparent;
+        box-shadow: none;
+        position: static;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .md-typeset .grid.cards > ul > li,
+    .md-typeset .grid.cards > ol > li {
+        transition: none;
+    }
+
+    .md-typeset .grid.cards > ul > li:hover,
+    .md-typeset .grid.cards > ol > li:hover {
+        transform: none;
+    }
+}
+
+/* The theme sizes top-level tab labels to the viewport, which overflows inside the content card. */
+@media screen and (max-width: 44.984375em) {
+    .md-content__inner > .tabbed-set .tabbed-labels {
+        max-width: calc(100% + 1.6rem);
+    }
+}
+
+@media screen and (max-width: 76.234375em) {
+    .md-content__inner {
+        border-radius: 1rem;
+        margin-inline: 0.4rem;
+    }
 }

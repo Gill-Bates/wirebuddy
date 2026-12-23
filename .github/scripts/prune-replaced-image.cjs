@@ -94,6 +94,76 @@ async function snapshotRepository({ client }) {
   return { tags, digests: [...digests] };
 }
 
+/**
+ * Adds the digests of an earlier run's snapshot to this run's snapshot, so a later override can finish
+ * a cleanup that stopped after the old tags were gone. Deletion still skips every digest a live tag references.
+ * @param {{tags: string[], digests: string[]}} snapshot
+ * @param {unknown} previous parsed earlier snapshot
+ * @returns {{tags: string[], digests: string[]}}
+ */
+function carryForwardDigests(snapshot, previous) {
+  const carried = previous && typeof previous === 'object' ? previous.digests : undefined;
+  if (!Array.isArray(carried)) throw new Error('Previous snapshot has no digest list');
+  const invalid = carried.filter((digest) => typeof digest !== 'string' || !DIGEST_RE.test(digest));
+  if (invalid.length > 0) throw new Error('Previous snapshot contains an invalid digest');
+  return { ...snapshot, digests: [...new Set([...snapshot.digests, ...carried])] };
+}
+
+/**
+ * @param {object} input `{github, owner, repo, name, currentRunId}`; currentRunId is the release run.
+ * @returns {Promise<number|null>} run id of the newest unexpired artifact called `name`, or null
+ */
+async function findPreviousSnapshotRunId({ github, owner, repo, name, currentRunId }) {
+  if (!Number.isSafeInteger(currentRunId) || currentRunId <= 0) throw new Error('Current workflow run id is invalid');
+  const { data: currentResponse } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: currentRunId });
+  const current = currentResponse.workflow_run || currentResponse;
+  if (
+    !Number.isSafeInteger(current.workflow_id) ||
+    !Number.isSafeInteger(current.repository?.id) ||
+    current.head_repository?.id !== current.repository.id
+  ) {
+    throw new Error('Current workflow run metadata is incomplete');
+  }
+  if (!trustedSnapshotRun(current)) throw new Error('Current workflow run is not a trusted release source');
+
+  const artifacts = await github.paginate(github.rest.actions.listArtifactsForRepo, { owner, repo, name, per_page: 100 });
+  if (!Array.isArray(artifacts)) throw new Error('Snapshot artifact listing is malformed');
+  const candidates = artifacts.filter((item) => !item.expired).map((artifact) => {
+    const runId = artifact.workflow_run?.id;
+    const createdAt = Date.parse(artifact.created_at);
+    if (!Number.isSafeInteger(runId) || runId <= 0 || !Number.isFinite(createdAt)) {
+      throw new Error('Snapshot artifact metadata is malformed');
+    }
+    return { runId, createdAt };
+  }).filter((artifact) => artifact.runId !== currentRunId).sort((a, b) => b.createdAt - a.createdAt);
+  for (const artifact of candidates) {
+    const { runId } = artifact;
+    const { data: previousResponse } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: runId });
+    const previous = previousResponse.workflow_run || previousResponse;
+    if (
+      !Number.isSafeInteger(previous.workflow_id) ||
+      !Number.isSafeInteger(previous.repository?.id) ||
+      !Number.isSafeInteger(previous.head_repository?.id)
+    ) {
+      throw new Error(`Snapshot workflow run ${runId} metadata is incomplete`);
+    }
+    if (
+      previous.repository.id === current.repository.id &&
+      previous.head_repository.id === previous.repository.id &&
+      previous.workflow_id === current.workflow_id &&
+      trustedSnapshotRun(previous)
+    ) {
+      return runId;
+    }
+  }
+  return null;
+}
+
+function trustedSnapshotRun(run) {
+  if (run.event === 'workflow_dispatch') return run.head_branch === 'main';
+  return run.event === 'push' && /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(run.head_branch || '');
+}
+
 function printHeader(log, version) {
   log(`Script: ${SCRIPT_NAME}`);
   log(`Description: ${SCRIPT_DESCRIPTION}`);
@@ -173,6 +243,8 @@ module.exports = {
   manifestChildren,
   snapshotRepository,
   snapshotDockerHub,
+  carryForwardDigests,
+  findPreviousSnapshotRunId,
   createRegistryClient,
   fetchRegistryToken,
 };

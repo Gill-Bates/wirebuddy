@@ -2,6 +2,7 @@
 #
 # app/api/wireguard_stats_country.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Traffic-by-country API endpoint.
@@ -16,12 +17,11 @@ Data pipeline
    every 30 s, single elected worker):
    - Reads ``/proc/net/nf_conntrack``
    - Filters connections originating from WireGuard subnets
-   - Computes byte deltas per destination country since last sample
-   - Stores a single JSON snapshot in TSDB
+   - Computes byte deltas per destination country and ASN since last sample
+   - Stores them as numeric series in the metrics store (``app/db/geo_series.py``)
 
 2. This endpoint (on demand):
-   - Streams TSDB snapshots for the requested time window (no point cap)
-   - Sums per-country deltas across all snapshots
+   - Sums the series of the requested time window
    - Returns the aggregated result sorted by total traffic
 
 No external daemons, no InfluxDB, no NetFlow exporter required.
@@ -44,8 +44,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from ..db import tsdb
-from ..utils.conntrack import ASN_TRAFFIC_KEY, ASN_TRAFFIC_METRIC, GEO_TRAFFIC_KEY, GEO_TRAFFIC_METRIC
+from ..db import geo_series
 from ..utils.deps import get_tsdb_dir
 from ..utils.rate_limit import RATE_LIMIT_HEAVY, rate_limit
 from ..utils.time import utcnow
@@ -67,7 +66,7 @@ _MAX_PEER_NAMES = 20
 # ---------------------------------------------------------------------------
 # Query Result Cache (TTL-based)
 # ---------------------------------------------------------------------------
-# Scanning TSDB JSONL files for long time ranges (30d+) is expensive.
+# Summing the series of long time ranges (30d+) is expensive.
 # Cache results for a short TTL matching the scheduler sampling interval.
 
 _CACHE_TTL_SECONDS = 30.0  # Match scheduler sampling interval
@@ -366,135 +365,34 @@ def _validate_peer_filter(peer: str | None) -> str | None:
 		raise HTTPException(status_code=400, detail="Peer name too long (max 255 characters)")
 
 	# Basic sanitization: allow alphanumeric, underscore, hyphen, dot, hash
-	if not all(c.isalnum() or c in "._- #" for c in peer):
-		raise HTTPException(status_code=400, detail="Peer name contains invalid characters (allowed: alphanumeric, '.', '_', '-', '#', space)")
+	if not all(c.isalnum() or c in "._- #'" for c in peer):
+		raise HTTPException(status_code=400, detail="Peer name contains invalid characters (allowed: alphanumeric, '.', '_', '-', '#', space, apostrophe)")
 
 	return peer
 
 
-def _int_or_zero(value: Any) -> int:
-	"""Return ``value`` as int, or 0 for non-numeric input."""
-	if isinstance(value, bool) or not isinstance(value, (int, float)):
-		return 0
-	return int(value)
-
-
-def _merge_snapshots(acc: dict[str, Any] | None, snapshot: Any) -> dict[str, Any] | None:
-	"""Sum two country/ASN delta snapshots into a new snapshot (TSDB ``reduce_fn``).
-
-	Per key, ``rx``/``tx`` and ``by_peer[peer].rx/tx`` are summed, ``peers`` is
-	the duplicate-free union in first-seen order and ``name`` comes from the
-	first snapshot that carries one. Only the accumulator is mutated (it is
-	created here, never taken from the raw series). Non-dict
-	snapshots/entries are skipped.
-	"""
-	merged: dict[str, Any] = acc if acc is not None else {}
-	if not isinstance(snapshot, dict):
-		return merged
-
-	for key, info in snapshot.items():
-		if not isinstance(info, dict):
-			continue
-		target = merged.get(key)
-		if target is None:
-			target = merged[key] = {"rx": 0, "tx": 0, "peers": [], "by_peer": {}}
-		target["rx"] += _int_or_zero(info.get("rx"))
-		target["tx"] += _int_or_zero(info.get("tx"))
-
-		name = info.get("name")
-		if "name" not in target and isinstance(name, str) and name:
-			target["name"] = name
-
-		peers = info.get("peers")
-		if isinstance(peers, list):
-			for peer_name in peers:
-				if isinstance(peer_name, str) and peer_name not in target["peers"]:
-					target["peers"].append(peer_name)
-
-		by_peer = info.get("by_peer")
-		if isinstance(by_peer, dict):
-			for peer_name, data in by_peer.items():
-				if not isinstance(data, dict):
-					continue
-				slot = target["by_peer"].setdefault(peer_name, {"rx": 0, "tx": 0})
-				slot["rx"] += _int_or_zero(data.get("rx"))
-				slot["tx"] += _int_or_zero(data.get("tx"))
-
-	return merged
-
-
-def _aggregate_snapshots(
-	points: list,
+def _aggregate_window(
+	tsdb_dir: Path,
+	prefix: str,
+	hours: int,
 	peer_filter: str | None,
 ) -> dict[str, dict[str, Any]]:
-	"""Extract and aggregate traffic data from TSDB snapshots.
+	"""Sum the stored series of one window into the per-entry shape the builders expect.
 
-	Args:
-		points: TSDB query results.
-		peer_filter: Optional peer name to filter by.
-
-	Returns:
-		Dict mapping identifier (country code or ASN) to aggregated traffic stats.
+	Peer names are sorted and capped at ``_MAX_PEER_NAMES``; ``peers_seen`` keeps the full set.
 	"""
+	until = utcnow()
+	window = geo_series.read_window(tsdb_dir, prefix, until - timedelta(hours=hours), until, peer_filter)
 	agg: dict[str, dict[str, Any]] = {}
-
-	for pt in points:
-		snapshot = pt.value
-		if not isinstance(snapshot, dict):
-			continue
-
-		for key, info in snapshot.items():
-			if not isinstance(info, dict):
-				continue
-
-			# Extract rx/tx based on peer filter
-			if peer_filter:
-				by_peer = info.get("by_peer", {})
-				if not isinstance(by_peer, dict):
-					continue
-				peer_data = by_peer.get(peer_filter)
-				if not peer_data:
-					continue  # This peer has no traffic to this entry in this snapshot
-				rx = int(peer_data.get("rx", 0))
-				tx = int(peer_data.get("tx", 0))
-			else:
-				# No filter: use aggregated values
-				rx = int(info.get("rx", 0))
-				tx = int(info.get("tx", 0))
-
-			if rx == 0 and tx == 0:
-				continue
-
-			if key not in agg:
-				agg[key] = {
-					"rx": 0,
-					"tx": 0,
-					"name": info.get("name", "Unknown"),
-					"peers": set(),
-					"peers_seen": set(),
-				}
-
-			agg[key]["rx"] += rx
-			agg[key]["tx"] += tx
-
-			# Collect peer names (capped at _MAX_PEER_NAMES)
-			if peer_filter:
-				# When filtering by a specific peer, the result cardinality is 1.
-				# We intentionally skip cap checks in this branch.
-				agg[key]["peers_seen"].add(peer_filter)
-				agg[key]["peers"].add(peer_filter)
-			else:
-				peers = info.get("peers")
-				if peers:
-					for name in peers:
-						agg[key]["peers_seen"].add(name)
-						if len(agg[key]["peers"]) < _MAX_PEER_NAMES:
-							agg[key]["peers"].add(name)
-
-	# Freeze sets into sorted lists for deterministic JSON serialization
-	for info in agg.values():
-		info["peers"] = sorted(info["peers"])
-
+	for key, info in window.items():
+		seen = {peer_filter} if peer_filter else set(info["peers"])
+		agg[key] = {
+			"rx": info["rx"],
+			"tx": info["tx"],
+			"name": "Unknown",
+			"peers": sorted(seen)[:_MAX_PEER_NAMES],
+			"peers_seen": seen,
+		}
 	return agg
 
 
@@ -597,38 +495,23 @@ def _compute_traffic_generic(
 	hours: int,
 	peer_filter: str | None,
 	*,
-	traffic_key: str,
-	traffic_metric: str,
+	prefix: str,
 	log_prefix: str,
 	build_entry_fn: Callable[[str, dict[str, Any], str], Any],
 	build_result_fn: Callable[[list[Any], str, int, bool, float], Any],
 ) -> Any:
 	"""Generic TSDB traffic aggregation for country and ASN endpoints."""
-	now = utcnow()
-	since = now - timedelta(hours=hours)
-
-	# One window-wide bucket: the endpoints only need totals, so the stream is
-	# merged into at most a few epoch-aligned aggregates, uncapped by MAX_QUERY_POINTS.
 	try:
-		points = tsdb.query_bucketed(
-			tsdb_dir,
-			peer_key=traffic_key,
-			metric=traffic_metric,
-			since=since,
-			bucket_seconds=max(1, hours * 3600),
-			reduce_fn=_merge_snapshots,
-		)
+		agg = _aggregate_window(tsdb_dir, prefix, hours, peer_filter)
 	except Exception as exc:
 		_log.error("%s TSDB query failed: %s", log_prefix, exc, exc_info=True)
 		# Not an empty result: the caller must not cache or show it as zero traffic.
 		raise HTTPException(status_code=503, detail="Traffic data is temporarily unavailable") from exc
 
-	# The whole window was streamed, so the result is never partial; the fields
-	# stay in the response for API compatibility.
+	# The whole window is always summed; the fields stay in the response for API compatibility.
 	truncated = False
 	effective_hours = float(hours)
 
-	agg = _aggregate_snapshots(points, peer_filter)
 	max_bytes = max((max(info["rx"], info["tx"]) for info in agg.values()), default=0)
 	display_unit = select_display_unit(max_bytes)
 
@@ -647,10 +530,10 @@ def _compute_traffic_generic(
 			continue
 
 	_log.debug(
-		"%s hours=%d buckets=%d entries=%d display_unit=%s peer_filter=%s",
+		"%s hours=%d keys=%d entries=%d display_unit=%s peer_filter=%s",
 		log_prefix,
 		hours,
-		len(points),
+		len(agg),
 		len(entries),
 		display_unit,
 		peer_filter,
@@ -664,15 +547,7 @@ def _compute_country_traffic(
 	hours: int,
 	peer_filter: str | None = None,
 ) -> CountryTrafficData:
-	"""Sum TSDB country snapshots for the requested time window (blocking).
-
-	Each TSDB point contains a JSON dict of per-country deltas produced
-	by the scheduler task::
-
-	    {"DE": {"rx": 1234, "tx": 5678, "peers": ["Alice"], "by_peer": {"Alice": {"rx": 1234, "tx": 5678}}}, ...}
-
-	This function sums all such snapshots within ``[now - hours, now]`` by
-	streaming them (no point cap).
+	"""Sum the country series for the requested time window (blocking).
 
 	Args:
 		tsdb_dir: Path to TSDB directory.
@@ -684,8 +559,7 @@ def _compute_country_traffic(
 		tsdb_dir,
 		hours,
 		peer_filter,
-		traffic_key=GEO_TRAFFIC_KEY,
-		traffic_metric=GEO_TRAFFIC_METRIC,
+		prefix=geo_series.GEO_PREFIX,
 		log_prefix="COUNTRY_TRAFFIC",
 		build_entry_fn=_build_country_entry,
 		build_result_fn=lambda countries, unit, h, truncated, effective_h: CountryTrafficData(
@@ -776,7 +650,7 @@ async def get_traffic_by_country(
 	"""Traffic aggregated by **destination** country (admin only).
 
 	Analyses where WireGuard clients' internet traffic goes by summing
-	per-country byte deltas from conntrack snapshots stored in TSDB.
+	per-country byte deltas from conntrack samples stored in the metrics store.
 
 	Query params:
 		hours:     Number of hours (1-8760).
@@ -833,14 +707,10 @@ def _compute_asn_traffic(
 	hours: int,
 	peer_filter: str | None = None,
 ) -> ASNTrafficData:
-	"""Sum TSDB ASN snapshots for the requested time window (blocking).
+	"""Sum the ASN series for the requested time window (blocking).
 
-	Each TSDB point contains a JSON dict of per-ASN deltas::
-
-	    {"13335": {"rx": 1234, "tx": 5678, "name": "Cloudflare", "peers": ["Alice"], "by_peer": {"Alice": {"rx": 1234, "tx": 5678}}}, ...}
-
-	This function sums all such snapshots within ``[now - hours, now]`` by
-	streaming them (no point cap).
+	The stored series carry numbers only, so the ASN name is always ``Unknown``.
+	Per-peer data exists for the busiest ASNs of each sample only.
 
 	Args:
 		tsdb_dir: Path to TSDB directory.
@@ -852,8 +722,7 @@ def _compute_asn_traffic(
 		tsdb_dir,
 		hours,
 		peer_filter,
-		traffic_key=ASN_TRAFFIC_KEY,
-		traffic_metric=ASN_TRAFFIC_METRIC,
+		prefix=geo_series.ASN_PREFIX,
 		log_prefix="ASN_TRAFFIC",
 		build_entry_fn=_build_asn_entry,
 		build_result_fn=lambda asns, unit, h, truncated, effective_h: ASNTrafficData(
@@ -879,7 +748,7 @@ async def get_traffic_by_asn(
 	"""Traffic aggregated by **destination** ASN (admin only).
 
 	Analyses where WireGuard clients' internet traffic goes by summing
-	per-ASN byte deltas from conntrack snapshots stored in TSDB.
+	per-ASN byte deltas from conntrack samples stored in the metrics store.
 
 	Query params:
 		hours:     Number of hours (1-8760).

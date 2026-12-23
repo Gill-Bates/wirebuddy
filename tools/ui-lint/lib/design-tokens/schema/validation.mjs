@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/design-tokens/schema/validation.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 import { TOKEN_SCHEMA } from './token-schema.mjs';

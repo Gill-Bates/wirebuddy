@@ -2,6 +2,7 @@
 #
 # app/db/sqlite_peers_mutations.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Peer mutation (create/update/delete) helpers."""
@@ -128,6 +129,7 @@ def _validate_peer_policy_state(
 	allowed_ips_mode: str,
 	node_id: str | None,
 	allow_all_nodes: bool,
+	client_isolation: bool = False,
 ) -> None:
 	"""Validate cross-field policy invariants against a concrete, fully-resolved state.
 
@@ -140,6 +142,10 @@ def _validate_peer_policy_state(
 	"""
 	if allow_all_nodes and node_id is not None:
 		raise ValueError("allow_all_nodes cannot be combined with node_id")
+
+	# Remote nodes do not enforce isolation; refuse instead of silently ignoring it.
+	if client_isolation and (allow_all_nodes or node_id is not None):
+		raise ValueError("client_isolation is only enforced on the master and cannot be combined with node_id or allow_all_nodes")
 
 	if allowed_ips_mode == "full":
 		actual = {ip.strip() for ip in str(allowed_ips or "").split(",")}
@@ -155,6 +161,7 @@ def _assert_effective_state_consistent(
 	allow_all_nodes: bool | UnsetType | None,
 	allowed_ips_mode: str | UnsetType | None,
 	allowed_ips: str | UnsetType | None,
+	client_isolation: bool | UnsetType | None = UNSET,
 ) -> None:
 	"""Validate policy invariants against the effective post-update state.
 
@@ -168,11 +175,11 @@ def _assert_effective_state_consistent(
 	(effective) state — the same values the UPDATE below is about to
 	persist — instead of validating the request in isolation.
 	"""
-	if node_id is UNSET and allow_all_nodes is UNSET and allowed_ips_mode is UNSET and allowed_ips is UNSET:
+	if node_id is UNSET and allow_all_nodes is UNSET and allowed_ips_mode is UNSET and allowed_ips is UNSET and client_isolation is UNSET:
 		return
 
 	row = conn.execute(
-		"SELECT node_id, allow_all_nodes, allowed_ips_mode, allowed_ips FROM peers WHERE id = ?",
+		"SELECT node_id, allow_all_nodes, allowed_ips_mode, allowed_ips, client_isolation FROM peers WHERE id = ?",
 		(peer_id,),
 	).fetchone()
 	if row is None:
@@ -183,6 +190,7 @@ def _assert_effective_state_consistent(
 		allowed_ips_mode=row["allowed_ips_mode"] if allowed_ips_mode is UNSET else allowed_ips_mode,
 		node_id=row["node_id"] if node_id is UNSET else node_id,
 		allow_all_nodes=bool(row["allow_all_nodes"]) if allow_all_nodes is UNSET else bool(allow_all_nodes),
+		client_isolation=bool(row["client_isolation"]) if client_isolation is UNSET else bool(client_isolation),
 	)
 
 
@@ -306,6 +314,7 @@ def create_peer(
 		allowed_ips_mode=allowed_ips_mode,
 		node_id=node_id,
 		allow_all_nodes=allow_all_nodes,
+		client_isolation=client_isolation,
 	)
 	peer_id: int
 	with transaction(conn, immediate=True):
@@ -454,6 +463,7 @@ def update_peer(
 			allow_all_nodes=allow_all_nodes,
 			allowed_ips_mode=allowed_ips_mode,
 			allowed_ips=allowed_ips,
+			client_isolation=client_isolation,
 		)
 		cur = conn.execute(sql, params)
 		return cur.rowcount > 0

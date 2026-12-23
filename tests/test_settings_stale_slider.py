@@ -2,6 +2,7 @@
 #
 # tests/test_settings_stale_slider.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Static wiring checks: the peer stale threshold is a range slider that sends real months."""

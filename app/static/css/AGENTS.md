@@ -28,6 +28,7 @@ WireBuddy's stylesheet tree. A token-driven design system is loaded globally by 
 - Use `var(--wb-*)` tokens for colour, spacing, radius, z-index; do not hard-code hex/px where a token exists (ui-lint reports token drift).
 - Breakpoints follow `foundations/breakpoints.css`; do not invent new ones.
 - Both light and dark themes (Bootstrap `data-bs-theme`) must work.
+- Desktop sidebar links use the base text size and medium weight, semibold for the active link, 22 px icons and a minimum height of 52 px, including on touch desktops. The 240 px sidebar and the separate mobile navigation grid have independent sizing.
 
 ### Testing Requirements
 See `../AGENTS.md`; ui-lint rule groups live under `tools/ui-lint/rules/` (accessibility, component, layout, mobile).

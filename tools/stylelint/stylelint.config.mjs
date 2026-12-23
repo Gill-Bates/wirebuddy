@@ -1,6 +1,7 @@
 //
 // tools/stylelint/stylelint.config.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Lints app/static/css/**/*.css. Complements tools/ui-lint, which audits the

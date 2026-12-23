@@ -2,6 +2,7 @@
 #
 # app/dns/unbound_config.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Unbound DNS configuration generation and management."""
@@ -91,6 +92,9 @@ def _safe_unbound_value(value: str) -> str:
 def _normalize_client_scope(value: str) -> str:
 	"""Normalize and validate client scope as IP network."""
 	raw = _safe_unbound_value(value.strip())
+	# An IPv6 zone id may contain spaces and further directives.
+	if "%" in raw:
+		raise ValueError(f"invalid client scope: {value!r}")
 	try:
 		return str(ipaddress.ip_network(raw, strict=False))
 	except ValueError as exc:
@@ -112,6 +116,8 @@ def _quote_unbound_path(path: Path) -> str:
 
 def _normalize_peer_host_network(value: str) -> str:
 	"""Normalize peer address and require host routes only (/32 or /128)."""
+	if "%" in value:
+		raise ValueError(f"peer address must not contain a zone id: {value!r}")
 	network = ipaddress.ip_network(value.strip(), strict=False)
 	expected_prefix = 32 if network.version == 4 else 128
 	if network.prefixlen != expected_prefix:

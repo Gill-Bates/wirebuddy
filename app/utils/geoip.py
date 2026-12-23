@@ -2,6 +2,7 @@
 #
 # app/utils/geoip.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """GeoIP lookup binding over the shared ``gillbates-geoip`` package.
@@ -18,7 +19,7 @@ import logging
 import os
 from pathlib import Path
 from threading import Lock
-from typing import Required, TypedDict
+from typing import Any, Required, TypedDict
 
 from gillbates_geoip import DEFAULT_ALLOWED_HOSTS, GeoIPConfig, GeoIPDatabases, GeoIPUnavailableError, LogSink
 
@@ -28,7 +29,6 @@ __all__ = [
 	"GeoLocation",
 	"IPInfo",
 	"eager_init",
-	"ensure_geoip_databases",
 	"geolocate_ip",
 	"lookup_asn",
 	"lookup_ip",
@@ -140,11 +140,6 @@ def refresh_geoip_databases(force: bool = False) -> tuple[dict[str, bool], bool]
 	return dict(result), result.confirmed
 
 
-def ensure_geoip_databases(force: bool = False) -> dict[str, bool]:
-	"""Blocking download/verify of both databases; returns which copies are usable."""
-	return refresh_geoip_databases(force=force)[0]
-
-
 def geolocate_ip(ip: str) -> GeoLocation | None:
 	loc = _get_db().locate(ip)
 	if not loc:
@@ -168,6 +163,7 @@ def eager_init() -> None:
 	_get_db().open()
 
 
-def resolve_speedtest_server_country(url: str) -> str | None:
-	"""Blocking: lowercase ISO country of the first public address the URL host resolves to, within 3 s."""
-	return _get_db().lookup_country_from_url(url, timeout=_ASYNC_DNS_TIMEOUT)
+def resolve_speedtest_server_country(url: str) -> dict[str, Any] | None:
+	"""Blocking: country, city and network of the best public address the URL host resolves to, within 3 s."""
+	server = _get_db().lookup_server_from_url(url, timeout=_ASYNC_DNS_TIMEOUT)
+	return dict(server) if server else None

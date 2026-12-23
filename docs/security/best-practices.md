@@ -15,7 +15,8 @@ python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 - Keep the value out of Git, images, screenshots, and logs.
 - Store a protected recovery copy alongside your data backup procedure.
 - Reuse the same key when recreating or upgrading the container.
-- Do not change the key after encrypted WireGuard, 2FA, or ACME values exist.
+- Do not change the key once WireGuard keys, 2FA secrets, or other encrypted
+  settings exist.
 
 Protect the environment file:
 

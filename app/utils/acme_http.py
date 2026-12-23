@@ -2,6 +2,7 @@
 #
 # app/utils/acme_http.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Minimal plaintext HTTP listener used alongside the HTTPS GUI listener.

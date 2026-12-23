@@ -1,8 +1,11 @@
 //
 // app/static/js/dashboard.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
+// Unindented wrapper: keeps page state out of the global scope; WBDashboard is the only export.
+(function () {
 const DEBUG = false;
 const pageConfigEl = document.getElementById('wb-page-config');
 const IS_ADMIN = pageConfigEl?.dataset.isAdmin === 'true';
@@ -1023,12 +1026,8 @@ function stopAutoRefresh() {
     });
 
     // Initial data load – start auto-refresh only after first attempt
-    refreshAll().then(() => {
-        startAutoRefresh();
-    }).catch(() => {
-        // Start auto-refresh even on failure (backoff will handle retries)
-        startAutoRefresh();
-    }).finally(() => {
+    refreshAll().catch((e) => dbg('Initial refresh failed:', e)).finally(() => {
+        if (!document.hidden) startAutoRefresh();
         // Signal the layout layer (dashboard_grid.js) that first data has settled so its reveal
         // race can wait for real tile heights (bounded by REVEAL_TIMEOUT_MS). Fired once.
         document.dispatchEvent(new CustomEvent('wb:dashboard-data-ready'));
@@ -1357,16 +1356,19 @@ async function refreshSpeedtestChart(signal) {
         const res = await api('GET', url, null, { signal, timeoutMs: API_TIMEOUT_MS });
         const data = res?.data || res || {};
         const history = data.history || [];
-
+        const okHistory = history.filter(h => h.status === 'ok');
 
         const emptyEl = document.getElementById('speedtest-chart-empty');
         const canvas = document.getElementById('speedtest-chart');
-        const speedtestDownload = document.getElementById('speedtest-download');
-        const speedtestUpload = document.getElementById('speedtest-upload');
-        if (!history.length) {
+        if (!okHistory.length) {
+            // Failed-only history has nothing to plot; do not leave an older chart visible.
             if (canvas) canvas.hidden = true;
             if (emptyEl) emptyEl.classList.remove('d-none');
-            setChartSummary('speedtest-chart-summary', 'No bandwidth history available.');
+            setChartSummary(
+                'speedtest-chart-summary',
+                history.length ? 'No successful bandwidth measurements available.' : 'No bandwidth history available.',
+            );
+            document.getElementById('speedtest-last-run')?.classList.add('d-none');
             resetBandwidthMetric();
             return true;
         }
@@ -1377,12 +1379,6 @@ async function refreshSpeedtestChart(signal) {
         // Only init chart once
         if (!speedtestChart) initSpeedtestChart();
         if (!speedtestChart) return true;
-
-        const okHistory = history.filter(h => h.status === 'ok');
-        if (!okHistory.length) {
-            resetBandwidthMetric();
-            return true;
-        }
 
         okHistory.sort((left, right) => new Date(left.ts) - new Date(right.ts));
 
@@ -1910,7 +1906,8 @@ function updateGaugeElement(iface, container, globalMax, sparklineMax) {
         // samples into networkTargetHistory — keep that tail instead of
         // discarding it, or the sparkline visibly jumps back on load.
         loadNetworkHistory(iface.name).then(history => {
-            if (history && history.length > 0) {
+            // Interface removed while the request was in flight: do not resurrect its history.
+            if (history && history.length > 0 && networkGauges[iface.name]) {
                 const liveTail = Math.min(SPARKLINE_HISTORY_LENGTH, networkLiveSamples[iface.name] || 0);
                 const currentTarget = networkTargetHistory[iface.name];
                 const merged = (liveTail > 0 && currentTarget)
@@ -1990,16 +1987,14 @@ function updateGaugeElement(iface, container, globalMax, sparklineMax) {
  * Fetch network stats and update gauges
  */
 async function refreshNetworkStats() {
-    if (!networkGaugesContainer) return;
+    // Aborting a request slower than the poll interval would mean no response ever arrives.
+    if (!networkGaugesContainer || networkStatsAbort) return;
 
+    const controller = new AbortController();
+    networkStatsAbort = controller;
     try {
-        if (networkStatsAbort) {
-            networkStatsAbort.abort();
-        }
-        networkStatsAbort = new AbortController();
-
         const res = await api('GET', '/api/network/stats', null, {
-            signal: networkStatsAbort.signal,
+            signal: controller.signal,
             timeoutMs: 5000,
         });
 
@@ -2015,9 +2010,8 @@ async function refreshNetworkStats() {
             return;
         }
 
-        // Clear loading spinner on first data
-        const spinner = networkGaugesContainer.querySelector('.spinner-border');
-        if (spinner) {
+        // Clear the loading spinner or the earlier empty-state message.
+        if (!networkGaugesContainer.querySelector('.network-item')) {
             clearElement(networkGaugesContainer);
         }
 
@@ -2106,6 +2100,8 @@ async function refreshNetworkStats() {
             networkStatsStatus.textContent = 'Error';
             networkStatsStatus.className = 'badge bg-danger';
         }
+    } finally {
+        if (networkStatsAbort === controller) networkStatsAbort = null;
     }
 }
 
@@ -2113,7 +2109,7 @@ async function refreshNetworkStats() {
  * Start periodic network stats refresh
  */
 function startNetworkStatsRefresh() {
-    if (networkStatsTimer) return;
+    if (networkStatsTimer || document.hidden) return;
     refreshNetworkStats();
     networkStatsTimer = setInterval(refreshNetworkStats, NETWORK_STATS_REFRESH_MS);
 }
@@ -2195,3 +2191,4 @@ window.WBDashboard = Object.freeze({
     resizeSpeedtestChart: () => syncSpeedtestChartSize(),
     invalidatePeerMap: () => { if (peerMap && peerMap.getContainer()) peerMap.invalidateSize(true); },
 });
+})();

@@ -1,6 +1,7 @@
 //
 // app/static/js/mfa.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 /**
@@ -110,7 +111,7 @@ function showMfaForm(username, token) {
 
     mfaSubmitting = false;
     clearPendingOtpReset();
-    hideError();
+    WBLoginUI.hideError();
 
     hideElement(document.getElementById('login-form'));
     showElement(document.getElementById('mfa-form'));
@@ -132,8 +133,7 @@ function showMfaForm(username, token) {
  * form again, so a user who started with the wrong account does not have to
  * reload the page.
  *
- * Clears the error alert through hideElement() rather than login.js's
- * hideError(), which lives inside that file's IIFE and is not reachable here.
+ * hideError() also resets aria-invalid on the credential fields; the alert text is emptied here.
  */
 function returnToLoginStep() {
     mfaSubmitting = false;
@@ -141,10 +141,8 @@ function returnToLoginStep() {
     clearOtpDigits();
 
     const errorAlert = document.getElementById('error-alert');
-    if (errorAlert) {
-        errorAlert.textContent = '';
-        hideElement(errorAlert);
-    }
+    if (errorAlert) errorAlert.textContent = '';
+    WBLoginUI.hideError();
 
     mfaUsername = '';
     mfaToken = '';
@@ -273,9 +271,9 @@ async function submitMfa(code) {
 
     clearPendingOtpReset();
     mfaSubmitting = true;
-    hideError();
+    WBLoginUI.hideError();
     updateSubmitState();
-    setBusy(mfaSubmitBtn, 'Verifying...');
+    WBLoginUI.setBusy(mfaSubmitBtn, 'Verifying...');
 
     try {
         const result = await api('POST', '/api/mfa/verify', {
@@ -302,7 +300,7 @@ async function submitMfa(code) {
             });
         }
 
-        showError(error.message || 'Invalid code. Please try again.');
+        WBLoginUI.showError(error.message || 'Invalid code. Please try again.');
 
         errorClearTimeoutId = setTimeout(() => {
             clearOtpErrorState();
@@ -317,7 +315,7 @@ async function submitMfa(code) {
         }, 600);
     } finally {
         mfaSubmitting = false;
-        clearBusy(mfaSubmitBtn, 'Verify');
+        WBLoginUI.clearBusy(mfaSubmitBtn, 'Verify');
         updateSubmitState();
     }
 }
@@ -334,7 +332,7 @@ function showRecoveryForm() {
 async function submitRecoveryCode() {
     const code = recoveryCodeInput.value.trim();
     if (!code) {
-        showError('Please enter a recovery code');
+        WBLoginUI.showError('Please enter a recovery code');
         return;
     }
     await submitMfa(code);

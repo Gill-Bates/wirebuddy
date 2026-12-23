@@ -2,18 +2,19 @@
 #
 # tests/test_backup_schema_only.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
-"""Tests for the schema-and-data (format v2) backup archive.
+"""Tests for the schema-and-data (format v3, v2 restorable) backup archive.
 
 These tests exercise the pure functions in ``app.api.backup`` without booting
 the FastAPI app: schema export, data export, archive creation, tar validation,
-manifest handling, TSDB range filtering and the configuration restore.
+manifest handling, metrics stores (range, verification, restore) and the configuration restore.
 """
 
 from __future__ import annotations
 
-import gzip
+import hashlib
 import io
 import json
 import sqlite3
@@ -25,6 +26,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.api import backup
+from app.db import tsdb
 
 SECRET_KEY = "test-secret-key-0123456789"
 
@@ -156,7 +158,7 @@ def test_archive_without_tsdb_contains_manifest_schema_and_data(tmp_path: Path) 
 		members = _open_members(archive)
 		assert set(members) == {"backup.json", "data/schema.sql", "data/data.sql"}
 		manifest = json.loads(members["backup.json"])
-		assert manifest["format_version"] == 2
+		assert manifest["format_version"] == 3
 		assert manifest["database"] == "schema_and_data"
 		assert manifest["include_tsdb_metrics"] is False
 		assert manifest["tsdb_range"] is None
@@ -170,34 +172,237 @@ def test_archive_without_tsdb_contains_manifest_schema_and_data(tmp_path: Path) 
 		archive.unlink(missing_ok=True)
 
 
-def test_archive_with_tsdb_filters_by_range(tmp_path: Path) -> None:
+def _write_metrics(data_dir: Path) -> Path:
+	"""Fill the metrics stores of *data_dir* with one old and one recent point."""
+	metrics = data_dir / "metrics"
+	metrics.mkdir(mode=0o700, exist_ok=True)
+	now = datetime.now(UTC)
+	name = tsdb.peer_series_name("A" * 43 + "=", "rx_bytes")
+	tsdb.write_points(metrics, tsdb.Store.METRICS, name, [(now - timedelta(days=200), 1), (now - timedelta(days=3), 2)], tsdb.SeriesKind.COUNTER)
+	tsdb.write_points(metrics, tsdb.Store.DNS, tsdb.dns_series_name("queries_total"), [(now - timedelta(hours=2), 9)])
+	return metrics
+
+
+def _metric_values(metrics: Path, store: tsdb.Store, name: str) -> list[float]:
+	start = datetime(2000, 1, 1, tzinfo=UTC)
+	return [p.value for p in tsdb.read_points(metrics, store, name, start, datetime.now(UTC) + timedelta(days=1))]
+
+
+@pytest.fixture
+def stores():
+	opened: list[Path] = []
+	yield opened
+	for path in opened:
+		tsdb.close_all(path)
+
+
+def _extract(archive: Path, root: Path) -> tuple[Path, backup.BackupManifest]:
+	with tarfile.open(archive, mode="r:gz") as tar:
+		backup._safe_tar_extract(tar, root)
+	return root / "data", backup._read_backup_manifest(root)
+
+
+def test_archive_with_metrics_carries_verified_range_limited_stores(tmp_path: Path, stores: list[Path]) -> None:
 	db = tmp_path / "wirebuddy.db"
 	_make_db(db)
-
-	tsdb = tmp_path / "tsdb" / "network"
-	tsdb.mkdir(parents=True)
-	now = datetime.now(UTC)
-	recent = (now - timedelta(days=3)).isoformat()
-	old = (now - timedelta(days=200)).isoformat()
-	series = tsdb / "iface_eth0.jsonl"
-	series.write_text(
-		json.dumps({"ts": old, "value": {"total": 1}}) + "\n" + json.dumps({"ts": recent, "value": {"total": 2}}) + "\n",
-		encoding="utf-8",
-	)
-	rotated = tsdb / "iface_eth0.jsonl.000001.gz"
-	rotated.write_bytes(gzip.compress((json.dumps({"ts": old, "value": {"total": 0}}) + "\n").encode()))
-
+	metrics = _write_metrics(tmp_path)
+	stores.append(metrics)
 	archive, _filename, _size = backup._create_backup_archive(tmp_path, db, SECRET_KEY, _opts(True, "30d"))
 	try:
 		members = _open_members(archive)
-		assert "data/data.sql" in members
-		assert "data/tsdb/network/iface_eth0.jsonl" in members
-		assert "data/tsdb/network/iface_eth0.jsonl.000001.gz" not in members
-		lines = members["data/tsdb/network/iface_eth0.jsonl"].decode().splitlines()
-		assert len(lines) == 1
-		assert json.loads(lines[0])["value"]["total"] == 2
+		expected = {f"data/metrics/{store.value}.db" for store in tsdb.Store}
+		assert expected <= set(members)
+		manifest = json.loads(members["backup.json"])
+		assert manifest["metrics_format"] == "tsdb-sqlite-v1"
+		listed = {entry["name"]: entry for entry in manifest["metrics_files"]}
+		assert set(listed) == {store.value for store in tsdb.Store}
+		for name, entry in listed.items():
+			blob = members[f"data/metrics/{name}.db"]
+			assert entry["size"] == len(blob)
+			assert entry["sha256"] == hashlib.sha256(blob).hexdigest()
+		# The live stores stay writable and untouched by the export.
+		assert _metric_values(metrics, tsdb.Store.METRICS, tsdb.peer_series_name("A" * 43 + "=", "rx_bytes")) == [1.0, 2.0]
+		extracted_data, parsed = _extract(archive, tmp_path / "x")
+		assert backup._verify_metrics_part(extracted_data, parsed) == extracted_data / "metrics"
 	finally:
 		archive.unlink(missing_ok=True)
+	copy = tmp_path / "copy"
+	copy.mkdir(mode=0o700)
+	for store in tsdb.Store:
+		(copy / f"{store.value}.db").write_bytes((extracted_data / "metrics" / f"{store.value}.db").read_bytes())
+		(copy / f"{store.value}.db").chmod(0o600)
+	stores.append(copy)
+	assert _metric_values(copy, tsdb.Store.METRICS, tsdb.peer_series_name("A" * 43 + "=", "rx_bytes")) == [2.0]
+	assert _metric_values(copy, tsdb.Store.DNS, tsdb.dns_series_name("queries_total")) == [9.0]
+
+
+def test_metrics_round_trip_replaces_live_stores_and_keeps_them_usable(tmp_path: Path, stores: list[Path]) -> None:
+	src = tmp_path / "src"
+	src.mkdir()
+	src_db = src / "wirebuddy.db"
+	_make_db(src_db)
+	stores.append(_write_metrics(src))
+	archive, _f, _s = backup._create_backup_archive(src, src_db, SECRET_KEY, _opts(True, "1y"))
+	extracted_data, manifest = _extract(archive, tmp_path / "x")
+	archive.unlink(missing_ok=True)
+	backup._validate_extracted_backup_structure(extracted_data, manifest)
+	assert backup._verify_metrics_part(extracted_data, manifest) is not None
+	schema_sql = backup._read_schema_sql(extracted_data)
+	data_sql = backup._read_data_sql(extracted_data)
+	live = tmp_path / "live"
+	live.mkdir()
+	live_db = live / "wirebuddy.db"
+	_make_db(live_db, username="stale")
+	live_metrics = live / "metrics"
+	live_metrics.mkdir(mode=0o700)
+	stores.append(live_metrics)
+	tsdb.write_points(live_metrics, tsdb.Store.METRICS, "peer/stale/rx_bytes", [(datetime.now(UTC), 5)])
+	restored = backup._apply_restored_backup(live, live_db, extracted_data, schema_sql, data_sql, restore_metrics=True)
+	assert restored == ["wirebuddy.db", "metrics"]
+	name = tsdb.peer_series_name("A" * 43 + "=", "rx_bytes")
+	assert _metric_values(live_metrics, tsdb.Store.METRICS, name) == [1.0, 2.0]
+	assert _metric_values(live_metrics, tsdb.Store.METRICS, "peer/stale/rx_bytes") == []
+	assert all(path.stat().st_mode & 0o777 == 0o600 for path in live_metrics.glob("*.db"))
+	assert live_metrics.stat().st_mode & 0o777 == 0o700
+	# The reopened store accepts new writes.
+	assert tsdb.write_points(live_metrics, tsdb.Store.DNS, tsdb.dns_series_name("queries_total"), [(datetime.now(UTC), 1)]) == 1
+
+
+def test_failed_metrics_swap_rolls_back_database_and_metrics(tmp_path: Path, stores: list[Path], monkeypatch: pytest.MonkeyPatch) -> None:
+	src = tmp_path / "src"
+	src.mkdir()
+	src_db = src / "wirebuddy.db"
+	_make_db(src_db)
+	stores.append(_write_metrics(src))
+	archive, _f, _s = backup._create_backup_archive(src, src_db, SECRET_KEY, _opts(True, "1y"))
+	extracted_data, manifest = _extract(archive, tmp_path / "x")
+	archive.unlink(missing_ok=True)
+	backup._verify_metrics_part(extracted_data, manifest)
+	live = tmp_path / "live"
+	live.mkdir()
+	live_db = live / "wirebuddy.db"
+	_make_db(live_db, username="keep-me")
+	live_metrics = live / "metrics"
+	live_metrics.mkdir(mode=0o700)
+	stores.append(live_metrics)
+	tsdb.write_points(live_metrics, tsdb.Store.METRICS, "peer/live/rx_bytes", [(datetime.now(UTC), 5)])
+	# Corrupt a staged store after verification: reopening it must fail and undo the swap.
+	staged = extracted_data / "metrics" / "network.db"
+	staged.write_bytes(b"not a store" * 200)
+	with pytest.raises(HTTPException) as exc:
+		backup._apply_restored_backup(
+			live, live_db, extracted_data, backup._read_schema_sql(extracted_data), backup._read_data_sql(extracted_data), restore_metrics=True
+		)
+	assert exc.value.status_code == 500
+	conn = sqlite3.connect(str(live_db))
+	try:
+		assert conn.execute("SELECT username FROM users").fetchone()[0] == "keep-me"
+	finally:
+		conn.close()
+	assert len(_metric_values(live_metrics, tsdb.Store.METRICS, "peer/live/rx_bytes")) == 1
+
+
+def test_tampered_missing_and_partial_metrics_are_rejected(tmp_path: Path, stores: list[Path]) -> None:
+	db = tmp_path / "wirebuddy.db"
+	_make_db(db)
+	stores.append(_write_metrics(tmp_path))
+	archive, _f, _s = backup._create_backup_archive(tmp_path, db, SECRET_KEY, _opts(True, "30d"))
+	try:
+		# Altered content: the recorded checksum no longer matches.
+		extracted_data, manifest = _extract(archive, tmp_path / "tamper")
+		target = extracted_data / "metrics" / "dns.db"
+		target.write_bytes(target.read_bytes() + b"x")
+		with pytest.raises(HTTPException) as exc:
+			backup._verify_metrics_part(extracted_data, manifest)
+		assert exc.value.status_code == 400
+		# Matching checksum but not a valid store: the store verification refuses it.
+		extracted_data, manifest = _extract(archive, tmp_path / "foreign")
+		blob = b"x" * 4096
+		(extracted_data / "metrics" / "dns.db").write_bytes(blob)
+		manifest.metrics_files = [
+			entry.model_copy(update={"size": len(blob), "sha256": hashlib.sha256(blob).hexdigest()}) if entry.name == "dns" else entry
+			for entry in manifest.metrics_files
+		]
+		with pytest.raises(HTTPException) as exc:
+			backup._verify_metrics_part(extracted_data, manifest)
+		assert exc.value.status_code == 400
+		# A listed member that is missing from the archive.
+		extracted_data, manifest = _extract(archive, tmp_path / "missing")
+		(extracted_data / "metrics" / "speedtest.db").unlink()
+		with pytest.raises(HTTPException) as exc:
+			backup._validate_extracted_backup_structure(extracted_data, manifest)
+		assert exc.value.status_code == 400
+		# An unlisted extra member.
+		extracted_data, manifest = _extract(archive, tmp_path / "extra")
+		(extracted_data / "metrics" / "extra.db").write_bytes(b"x")
+		with pytest.raises(HTTPException):
+			backup._validate_extracted_backup_structure(extracted_data, manifest)
+	finally:
+		archive.unlink(missing_ok=True)
+
+
+def test_manifest_rejects_empty_and_partial_metrics_listing() -> None:
+	entry = {"size": 1, "sha256": "0" * 64}
+	base = {"format_version": 3, "created_at": "2026-06-15T00:00:00+00:00", "database": "schema_and_data", "include_tsdb_metrics": True, "tsdb_range": "30d"}
+	with pytest.raises(ValueError):
+		backup.BackupManifest.model_validate({**base, "metrics_format": "tsdb-sqlite-v1", "metrics_files": []})
+	with pytest.raises(ValueError):
+		backup.BackupManifest.model_validate({**base, "metrics_format": "tsdb-sqlite-v1", "metrics_files": [{"name": "metrics", **entry}]})
+	full = [{"name": store.value, **entry} for store in tsdb.Store]
+	assert backup.BackupManifest.model_validate({**base, "metrics_format": "tsdb-sqlite-v1", "metrics_files": full}).format_version == 3
+	with pytest.raises(ValueError):
+		backup.BackupManifest.model_validate({**base, "format_version": 2, "metrics_format": "tsdb-sqlite-v1", "metrics_files": full})
+
+
+def test_v2_backup_with_old_metrics_restores_configuration_and_skips_metrics(tmp_path: Path, stores: list[Path]) -> None:
+	"""A v2 archive (JSONL metrics under data/tsdb) is built from literal members, as the old code wrote it."""
+	src_db = tmp_path / "src.db"
+	_make_db(src_db)
+	schema_sql = backup._export_sqlite_schema(src_db)
+	data_sql = backup._export_sqlite_data(src_db)
+	manifest_v2 = {
+		"format_version": 2,
+		"created_at": "2026-06-15T00:00:00+00:00",
+		"database": "schema_and_data",
+		"include_tsdb_metrics": True,
+		"tsdb_range": "30d",
+	}
+	archive = tmp_path / "old.tar.gz"
+	members = {
+		"backup.json": json.dumps(manifest_v2).encode(),
+		"data/schema.sql": schema_sql.encode(),
+		"data/data.sql": data_sql.encode(),
+		"data/tsdb/network/iface_eth0.jsonl": b'{"ts": "2026-06-14T00:00:00+00:00", "value": {"total": 2}}\n',
+	}
+	with tarfile.open(archive, mode="w:gz") as tar:
+		for name, blob in members.items():
+			info = tarfile.TarInfo(name)
+			info.size = len(blob)
+			tar.addfile(info, io.BytesIO(blob))
+	extracted_data, manifest = _extract(archive, tmp_path / "x")
+	backup._validate_extracted_backup_structure(extracted_data, manifest)
+	assert backup._verify_metrics_part(extracted_data, manifest) is None
+	notices = backup._restore_notices(manifest)
+	assert len(notices) == 1 and "old format" in notices[0] and "not restored" in notices[0]
+	live = tmp_path / "live"
+	live.mkdir()
+	live_db = live / "wirebuddy.db"
+	_make_db(live_db, username="stale")
+	live_metrics = live / "metrics"
+	live_metrics.mkdir(mode=0o700)
+	stores.append(live_metrics)
+	tsdb.write_points(live_metrics, tsdb.Store.METRICS, "peer/live/rx_bytes", [(datetime.now(UTC), 5)])
+	restored = backup._apply_restored_backup(live, live_db, extracted_data, backup._read_schema_sql(extracted_data), backup._read_data_sql(extracted_data))
+	assert restored == ["wirebuddy.db"]
+	conn = sqlite3.connect(str(live_db))
+	try:
+		assert conn.execute("SELECT username FROM users").fetchone()[0] == "admin"
+	finally:
+		conn.close()
+	# Neither imported nor removed: the live metrics are as before, nothing appears under data/tsdb.
+	assert len(_metric_values(live_metrics, tsdb.Store.METRICS, "peer/live/rx_bytes")) == 1
+	assert not (live / "tsdb").exists()
+	assert backup._restore_notices(backup.BackupManifest.model_validate({**manifest_v2, "include_tsdb_metrics": False, "tsdb_range": None})) == []
 
 
 # ─── Tar validation ───────────────────────────────────────────────────────────
@@ -281,6 +486,22 @@ def test_validate_data_sql_rejects_mismatched_table() -> None:
 			schema,
 			'INSERT INTO "nonexistent" ("id") VALUES (1);',
 		)
+
+
+def test_sql_validators_reject_second_statement_on_one_line() -> None:
+	"""A line that passes the prefix check but chains another statement is rejected, not executed."""
+	for smuggled in (
+		"CREATE TABLE a (x INTEGER); DROP TABLE a;",
+		"CREATE TABLE a (x INTEGER); ATTACH DATABASE 'x.db' AS x;",
+		"CREATE TABLE a (x INTEGER); PRAGMA journal_mode=WAL;",
+	):
+		with pytest.raises(HTTPException) as schema_exc:
+			backup._validate_schema_sql(smuggled)
+		assert schema_exc.value.status_code == 400
+	schema = "CREATE TABLE t (id INTEGER PRIMARY KEY);"
+	with pytest.raises(HTTPException) as data_exc:
+		backup._validate_data_sql(schema, 'INSERT INTO "t" ("id") VALUES (1); DROP TABLE t;')
+	assert data_exc.value.status_code == 400
 
 
 # ─── Manifest validation ──────────────────────────────────────────────────────
@@ -403,10 +624,65 @@ def test_restore_preserves_configuration_data(tmp_path: Path) -> None:
 		conn.close()
 
 
+def test_restored_database_is_private(tmp_path: Path) -> None:
+	src_db = tmp_path / "src.db"
+	_make_db(src_db)
+	live_db = _restore_into(tmp_path, src_db)
+	assert live_db.stat().st_mode & 0o777 == 0o600
+
+
+def test_restore_endpoint_runs_with_a_real_admin_session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+	"""The restore route takes the exclusive guard while its auth dependency holds neither guard nor connection."""
+	import secrets
+
+	from fastapi.testclient import TestClient
+
+	from app import main
+	from app.db.sqlite_auth import create_auth_token
+	from app.db.sqlite_runtime import close_connection, connect
+	from app.db.sqlite_schema import init_schema
+	from app.db.sqlite_users import create_user
+	from app.utils.time import utcnow
+
+	monkeypatch.setenv("WIREBUDDY_SECRET_KEY", "x" * 48)
+	monkeypatch.setenv("WIREBUDDY_DATA_DIR", str(tmp_path))
+	monkeypatch.setattr(backup.os, "kill", lambda *_: None)  # restart_app would SIGTERM pytest
+	app = main.create_app()
+	token = secrets.token_urlsafe(32)
+	conn = connect(app.state.db_path)
+	try:
+		init_schema(conn)
+		user_id = create_user(conn, "restore-admin", "correct horse battery", is_admin=True)
+		assert user_id is not None
+		expires = utcnow() + timedelta(hours=1)
+		create_auth_token(conn, user_id, token, expires, expires)
+	finally:
+		close_connection(conn)
+	archive, filename, _size = backup._create_backup_archive(
+		app.state.cfg.data_dir,
+		app.state.db_path,
+		app.state.cfg.secret_key,
+		_opts(),
+	)
+	try:
+		client = TestClient(app, raise_server_exceptions=False)
+		with archive.open("rb") as handle:
+			response = client.post(
+				"/api/backup/restore",
+				data={"password": "correct horse battery"},
+				files={"file": (filename, handle, "application/gzip")},
+				headers={"Authorization": f"Bearer {token}"},
+			)
+	finally:
+		archive.unlink(missing_ok=True)
+	assert response.status_code == 200, response.text
+	assert "wirebuddy.db" in response.json()["data"]["restored"]
+
+
 # ─── Scheduler integration ────────────────────────────────────────────────────
 
 
-def test_scheduled_backup_uses_persisted_options(tmp_path: Path) -> None:
+def test_scheduled_backup_uses_persisted_options(tmp_path: Path, stores: list[Path]) -> None:
 	"""Integration: the scheduler reads include_tsdb/range from settings and the produced archive's manifest and members reflect them."""
 	from app.db import sqlite_runtime as rt
 	from app.db.sqlite_schema import init_schema
@@ -428,13 +704,7 @@ def test_scheduled_backup_uses_persisted_options(tmp_path: Path) -> None:
 	finally:
 		conn.close()
 
-	series_dir = data_dir / "tsdb" / "network"
-	series_dir.mkdir(parents=True)
-	(series_dir / "iface_eth0.jsonl").write_text(
-		json.dumps({"ts": datetime.now(UTC).isoformat(), "value": {"total": 1}}) + "\n",
-		encoding="utf-8",
-	)
-
+	stores.append(_write_metrics(data_dir))
 	result = backup.run_scheduled_backup(data_dir, db_path, SECRET_KEY)
 	assert "filename" in result, result
 
@@ -445,7 +715,7 @@ def test_scheduled_backup_uses_persisted_options(tmp_path: Path) -> None:
 	assert manifest["include_tsdb_metrics"] is True
 	assert manifest["tsdb_range"] == "90d"
 	assert "data/data.sql" in members
-	assert any(name.startswith("data/tsdb/") for name in members)
+	assert any(name.startswith("data/metrics/") for name in members)
 
 
 # ─── scheduled backup time (03:00 UTC, independent of the process zone) ─────

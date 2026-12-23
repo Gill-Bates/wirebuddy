@@ -2,26 +2,20 @@
 #
 # app/utils/node_token.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Enrollment token generation and verification for Master-Node architecture.
 
-Two wire formats exist; the format is decided by the literal prefix:
-
-- v2 (default): ``wb2.<b64url payload>.<b64url Ed25519 signature>``. Signed with
-  a private key that exists only on the master; nodes verify with the pinned
-  public key and cannot forge tokens.
-- v1 (legacy, deprecated): base64url(JSON_PAYLOAD.HMAC_HEX), HMAC-SHA256 keyed
-  with a key derived from WIREBUDDY_SECRET_KEY, which nodes must hold to verify.
+Tokens are ``wb2.<b64url payload>.<b64url Ed25519 signature>``, signed with a private
+key that exists only on the master; nodes verify with the pinned public key and
+cannot forge tokens.
 
 The payload contains the master URL, node identity, and a one-time API secret.
 """
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
 import ipaddress
 import json
 import re
@@ -36,14 +30,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from . import enrollment_signing
-from .key_domains import derive_enrollment_hmac_key
 
 MAX_TOKEN_AGE = timedelta(hours=24)
 _CLOCK_SKEW = timedelta(minutes=5)
 _MAX_TOKEN_SIZE = 16_384
-_MAX_DECODED_TOKEN_SIZE = 65_536
 _MAX_CERT_PEM_SIZE = 65_536
-_MIN_SECRET_KEY_BYTES = 32
 _MAX_NODE_ID_LENGTH = 64
 _MAX_NODE_NAME_LENGTH = 128
 _NODE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
@@ -63,14 +54,6 @@ _REQUIRED_PAYLOAD_FIELD_TYPES = {
 # ─────────────────────────────────────────────────────────────────────────────
 # Enrollment Token
 # ─────────────────────────────────────────────────────────────────────────────
-
-
-def _require_secret_key(secret_key: str) -> None:
-	"""Ensure the shared secret key has sufficient length."""
-	if not isinstance(secret_key, str) or not secret_key:
-		raise ValueError("secret_key must not be empty")
-	if len(secret_key.encode("utf-8")) < _MIN_SECRET_KEY_BYTES:
-		raise ValueError(f"secret_key must be at least {_MIN_SECRET_KEY_BYTES} bytes")
 
 
 def _normalize_master_url(master_url: str) -> str:
@@ -137,45 +120,6 @@ def _serialize_payload(payload: dict[str, str]) -> str:
 	return json.dumps(payload, separators=(",", ":"), sort_keys=True)
 
 
-def _sign_payload(payload_json: str, secret_key: str) -> str:
-	"""Return the HMAC-SHA256 hex signature for a serialized payload."""
-	return hmac.new(
-		derive_enrollment_hmac_key(secret_key),
-		payload_json.encode("utf-8"),
-		hashlib.sha256,
-	).hexdigest()
-
-
-def _encode_token(payload_json: str, signature: str) -> str:
-	"""Encode payload JSON and signature into the wire token format."""
-	raw = payload_json + "." + signature
-	return base64.urlsafe_b64encode(raw.encode("utf-8")).decode("ascii")
-
-
-def _decode_token(token_string: str) -> tuple[str, str]:
-	"""Decode a wire token into payload JSON and signature parts."""
-	if len(token_string) > _MAX_TOKEN_SIZE:
-		raise ValueError("Token too large")
-	try:
-		decoded = base64.urlsafe_b64decode(token_string.encode("ascii"))
-	except Exception as exc:
-		raise ValueError("Invalid token encoding") from exc
-	if len(decoded) > _MAX_DECODED_TOKEN_SIZE:
-		raise ValueError("Decoded token payload too large")
-	try:
-		raw = decoded.decode("utf-8")
-	except UnicodeDecodeError as exc:
-		raise ValueError("Invalid token encoding") from exc
-
-	if "." not in raw:
-		raise ValueError("Malformed token: missing signature separator")
-
-	payload_json, signature = raw.rsplit(".", 1)
-	if len(signature) != 64:
-		raise ValueError("Malformed token signature")
-	return payload_json, signature
-
-
 def _parse_created_at(created_at_raw: str) -> datetime:
 	"""Parse and validate the created_at field from a token payload."""
 	if not isinstance(created_at_raw, str):
@@ -190,38 +134,6 @@ def _parse_created_at(created_at_raw: str) -> datetime:
 		raise ValueError("Token field 'created_at' must include a timezone offset")
 
 	return created_at
-
-
-def generate_enrollment_token(
-	master_url: str,
-	node_id: str,
-	node_name: str,
-	secret_key: str,
-) -> tuple[str, str]:
-	"""Generate a signed enrollment token.
-
-	Returns:
-		(token_string, api_secret)
-		The caller must hash api_secret before DB storage.
-		The returned token embeds api_secret and must therefore be handled as
-		a one-time credential, not as a non-sensitive identifier.
-	"""
-	_require_secret_key(secret_key)
-	master_url = _normalize_master_url(master_url)
-	node_id = _validate_node_id(node_id)
-	node_name = _validate_node_name(node_name)
-
-	api_secret = secrets.token_urlsafe(32)
-	payload = {
-		"master_url": master_url,
-		"node_id": node_id,
-		"node_name": node_name,
-		"api_secret": api_secret,
-		"created_at": datetime.now(UTC).isoformat(),
-	}
-	payload_json = _serialize_payload(payload)
-	signature = _sign_payload(payload_json, secret_key)
-	return _encode_token(payload_json, signature), api_secret
 
 
 def _validate_payload(payload: object, max_age: timedelta | None) -> dict:
@@ -254,37 +166,6 @@ def _validate_payload(payload: object, max_age: timedelta | None) -> dict:
 	return payload
 
 
-def token_version(token_string: str) -> int:
-	"""Return the protocol version of a token from its prefix (2 for ``wb2.``, else 1)."""
-	return 2 if enrollment_signing.is_token_v2(token_string) else 1
-
-
-def verify_enrollment_token(
-	token_string: str,
-	secret_key: str,
-	max_age: timedelta | None = MAX_TOKEN_AGE,
-) -> dict[str, str]:
-	"""Decode and verify a legacy (v1, HMAC) enrollment token.
-
-	Returns the parsed payload dict on success.
-	Raises ValueError on any verification failure, including a v2 token.
-	"""
-	_require_secret_key(secret_key)
-	if enrollment_signing.is_token_v2(token_string):
-		raise ValueError("Token is not a legacy v1 token")
-	payload_json, signature = _decode_token(token_string)
-	expected = _sign_payload(payload_json, secret_key)
-
-	if not hmac.compare_digest(expected, signature):
-		raise ValueError("Token signature verification failed")
-
-	try:
-		payload = json.loads(payload_json)
-	except json.JSONDecodeError as exc:
-		raise ValueError("Token payload is not valid JSON") from exc
-	return _validate_payload(payload, max_age)
-
-
 def generate_enrollment_token_v2(
 	master_url: str,
 	node_id: str,
@@ -294,7 +175,10 @@ def generate_enrollment_token_v2(
 	"""Generate a v2 enrollment token signed with the master's Ed25519 key.
 
 	Returns:
-		(token_string, api_secret); same one-time-credential rules as v1.
+		(token_string, api_secret)
+		The caller must hash api_secret before DB storage.
+		The returned token embeds api_secret and must therefore be handled as
+		a one-time credential, not as a non-sensitive identifier.
 	"""
 	master_url = _normalize_master_url(master_url)
 	node_id = _validate_node_id(node_id)

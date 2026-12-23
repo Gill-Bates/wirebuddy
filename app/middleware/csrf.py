@@ -2,6 +2,7 @@
 #
 # app/middleware/csrf.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """CSRF protection for UI routes and cookie-authenticated API requests."""
@@ -187,7 +188,8 @@ class CSRFMiddleware(BaseHTTPMiddleware):
 						status_code=403,
 					)
 
-			if not submitted_token or not secrets.compare_digest(csrf_token, submitted_token):
+			# Bytes: compare_digest raises TypeError on non-ASCII str, which headers and forms can carry.
+			if not submitted_token or not secrets.compare_digest(csrf_token.encode(), submitted_token.encode()):
 				return JSONResponse(content={"detail": "CSRF token missing or invalid"}, status_code=403)
 
 		response = await call_next(request)

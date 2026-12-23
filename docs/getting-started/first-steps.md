@@ -27,8 +27,9 @@ or IP address that clients use. Do not include a port. This value becomes the
 endpoint in generated client configurations.
 
 If a reverse proxy exposes the UI on a different HTTPS port, also set
-**External Port (Reverse Proxy)**. This setting affects generated web URLs; the
-WireGuard UDP port is configured on the interface itself.
+**External Port (Reverse Proxy)**. Remote nodes use this port in the master
+address of their enrollment token. The WireGuard UDP port is configured on the
+interface itself.
 
 ## 3. Create and start an interface
 
@@ -120,6 +121,13 @@ Open **Settings → Let’s Encrypt** to request an HTTP-01 certificate. The dom
 must resolve to the server and the challenge path must be reachable through port
 80. WireBuddy stores certificates but does not automatically configure a reverse
 proxy to use them. See [Let’s Encrypt](../features/acme.md).
+
+### Speed test and status page
+
+**Settings → General** also has the **Speedtest** card (**Run Now** or
+**Scheduled**, see [Speed Test](../features/speedtest.md)) and the
+[Public Status Page](../configuration/status-page.md), which is reachable only
+for WireGuard clients.
 
 ### Backups
 

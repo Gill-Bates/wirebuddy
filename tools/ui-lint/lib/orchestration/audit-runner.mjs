@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/orchestration/audit-runner.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 export { CONSOLE_ALLOWLIST } from '../console/allowlist.mjs';

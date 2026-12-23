@@ -2,6 +2,7 @@
 #
 # app/dns/custom_rules.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Custom DNS rules with AdGuard-compatible syntax.
@@ -147,6 +148,9 @@ def normalize_client_scope(value: str) -> str:
 	text = str(value or "").strip()
 	if not text:
 		raise ValueError("client scope must not be empty")
+	# An IPv6 zone id is free text that would end up verbatim in the Unbound config.
+	if "%" in text:
+		raise ValueError("client scope must not contain a zone id")
 	if "/" in text:
 		net = ipaddress.ip_network(text, strict=False)
 		return str(net)

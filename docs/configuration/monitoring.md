@@ -5,7 +5,7 @@ WireBuddy's monitoring settings are split between **Settings → WireGuard**,
 
 ## Enable Traffic Analysis
 
-Use **Settings → WireGuard → Traffic Analysis** to enable or disable country
+Use **Settings → WireGuard → Country Traffic Analysis** to enable or disable country
 and ASN analysis. This controls conntrack-based geographic collection and the
 Traffic page's analysis views.
 
@@ -51,8 +51,7 @@ Current fixed scheduler intervals are:
 | WireGuard peer counters and handshakes | 30 seconds |
 | Country and ASN conntrack counters | 30 seconds |
 | Network-interface counters | 30 seconds |
-| TSDB maintenance | 6 hours, first run at startup |
-| TSDB retention cleanup | daily, first run at startup |
+| Metrics maintenance and retention | 6 hours, first run at startup |
 | GeoIP update check | 7 days |
 
 Sampling intervals are not configurable in the current UI or through supported
@@ -65,27 +64,35 @@ All persistent paths derive from `WIREBUDDY_DATA_DIR`:
 ```text
 <data-dir>/
 ├── wirebuddy.db
-├── tsdb/
+├── metrics/
 ├── dns/
 └── geolite2/
 ```
 
-The TSDB uses append-oriented series files and compressed archives. SQLite
-stores settings and peer connection metadata. Do not edit TSDB files while the
-application is running.
+Metrics are stored in `metrics/`; do not edit these files while the application
+is running. `wirebuddy.db` holds settings and peer connection metadata.
+
+Metrics history recorded before 2.1.0 is not carried over, so charts start empty
+after the update. The old `tsdb/` directory is no longer used; you can delete it
+once you no longer need it.
 
 ## Retention
 
-Manage retention under **Settings → Logs**.
+Manage retention under **Settings → Logs**, with the **Retention Period** slider
+of each card.
 
-| Series | Default | Choices |
+| Card | Default | Choices |
 |---|---:|---|
-| Traffic metrics | 7 days | 7, 30, 90, 180, 365 days |
-| DNS query/trend data | 7 days | 0, 7, 30, 90, 180, 365 days |
-| Speed-test results | 365 days | 0, 7, 30, 90, 180, 365 days |
+| Traffic Metrics | 7 days | 7, 30, 90, 180, 365 days |
+| DNS Metrics | 7 days | No Logs, 7, 30, 90, 180, 365 days |
+| Speedtest Metrics | 365 days | 7, 30, 90, 180, 365 days |
 
-For DNS and speed-test data, `0` is presented as **No Logs**. Maintenance enforces retention regularly;
-the page also provides immediate purge actions.
+Only DNS data can be switched off with **No Logs**. An installation that had
+selected it for speed tests before 2.1.0 now keeps them for one year.
+
+WireBuddy removes expired data regularly. To delete data immediately, use
+**Purge** on the Traffic, DNS, or Speedtest card. **Reset** on the
+**Peer Metrics** card resets peer connection tracking.
 
 ## GeoIP Databases
 
@@ -106,7 +113,9 @@ Custom paths and download sources are documented under
 Application backups can include metric history for a selected time range.
 Configure scheduled backups under **Settings → Backup**; they run daily at
 03:00 UTC, and a failed run is retried with backoff. Large
-TSDB histories increase archive creation time and size.
+metric histories increase archive creation time and size. Backups created before
+2.1.0 still restore, but their metrics are skipped and the restore message says
+so.
 
 For a cold filesystem backup:
 
@@ -163,6 +172,13 @@ the `/health`/`/ready` probes or ingest container logs.
 1. Confirm active peers have transferred data.
 2. Inspect container logs for `TSDB_SAMPLE` or scheduler errors.
 3. Verify the data volume is writable.
+
+### `/health` Reports `degraded`
+
+A metric store was corrupt at startup. WireBuddy moved the damaged file to
+`<data-dir>/metrics-quarantine`, created an empty store, and started normally.
+The history in that store is missing from the charts. Keep the quarantined file
+if you want to examine it, and check the disk that holds the data directory.
 
 ### No Country or ASN Data
 

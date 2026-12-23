@@ -2,6 +2,7 @@
 #
 # app/dns/ingestion_writer.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Batch writer for DNS query ingestion."""
@@ -16,7 +17,7 @@ import queue
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ..db import tsdb
@@ -37,10 +38,10 @@ MAX_FLUSH_RETRIES = 3  # Raise a persistent failure after N consecutive flush fa
 JSONL_SCHEMA_VERSION = 1  # For future schema migrations
 MAX_DRAIN_TIME = 0.05  # Seconds: time-bound queue draining to avoid event loop starvation
 
-# TSDB metric constants for DNS stats
-DNS_STATS_PEER_KEY = "__dns_stats__"
-DNS_METRIC_TOTAL = "queries_total"  # Counter: total DNS queries per minute bucket
-DNS_METRIC_BLOCKED = "queries_blocked"  # Counter: blocked DNS queries per minute bucket
+# Per-minute DNS query counts, stored as gauges (one point per minute and series).
+DNS_SERIES_TOTAL = tsdb.dns_series_name("queries_total")
+DNS_SERIES_BLOCKED = tsdb.dns_series_name("queries_blocked")
+MINUTE_BUCKET_KEEP = timedelta(minutes=2)  # Clean buckets older than this are dropped from memory
 
 __all__ = ["DnsTsdbWriter", "DnsWriterPersistentFailureError", "read_recent_queries"]
 
@@ -108,8 +109,9 @@ class DnsTsdbWriter:
 		self._dns_logging_disabled_ips_func = dns_logging_disabled_ips_func
 		self._dns_logging_disabled_ips: set[str] = set()
 		self._pending_commit: TailItem | None = None
-		# Minute-bucket aggregates for TSDB (key: ISO minute string, value: {total, blocked})
-		self._minute_buckets: dict[str, dict[str, int]] = {}
+		# Minute-bucket counts for the TSDB, keyed by ISO minute string. They hold the
+		# full per-minute value because a series keeps one point per timestamp.
+		self._minute_buckets: dict[str, dict[str, int | bool]] = {}
 
 	async def run(self, q: queue.Queue[TailItem]) -> None:
 		"""Run writer loop until stopped."""
@@ -156,6 +158,9 @@ class DnsTsdbWriter:
 					await asyncio.to_thread(self._flush)
 				except DnsWriterPersistentFailureError:
 					_log.error("DNS_WRITER final shutdown flush failed; data retained for next start")
+			# Offsets committed for skipped lines may still wait for the save interval.
+			if not cancelled:
+				await asyncio.to_thread(self.tracker.save_if_needed, force=True)
 			_log.info("DNS_WRITER stopped")
 
 	def _maybe_refresh_settings(self) -> None:
@@ -253,14 +258,13 @@ class DnsTsdbWriter:
 		self.batch.append((point, item))
 		self._pending_commit = item
 
-		# Update minute bucket aggregates for TSDB (independent of JSONL batching)
-		# Extract minute bucket from ISO timestamp: "2026-04-01T12:05:23+00:00" -> "2026-04-01T12:05"
+		# "2026-04-01T12:05:23+00:00" -> "2026-04-01T12:05"
 		minute_bucket = point.ts[:16] if len(point.ts) >= 16 else point.ts[:10] + "T00:00"
-		if minute_bucket not in self._minute_buckets:
-			self._minute_buckets[minute_bucket] = {"total": 0, "blocked": 0}
-		self._minute_buckets[minute_bucket]["total"] += 1
+		bucket = self._minute_buckets.setdefault(minute_bucket, {"total": 0, "blocked": 0, "seeded": False, "dirty": False})
+		bucket["total"] += 1
 		if point.blocked:
-			self._minute_buckets[minute_bucket]["blocked"] += 1
+			bucket["blocked"] += 1
+		bucket["dirty"] = True
 
 	def _should_flush(self) -> bool:
 		"""Check if batch should be flushed."""
@@ -328,8 +332,11 @@ class DnsTsdbWriter:
 			if not self.tracker.save_if_needed(force=True):
 				raise OSError("DNS writer failed to persist offset after flush")
 
-			# Flush aggregated minute buckets to TSDB for fast trend queries
-			self._flush_tsdb_aggregates()
+			# A failing aggregate write must not fail the log flush; dirty buckets are retried.
+			try:
+				self._flush_tsdb_aggregates()
+			except Exception as e:
+				_log.warning("DNS_WRITER failed to flush TSDB aggregates: %s", e)
 
 			elapsed = time.monotonic() - start
 			_log.debug("DNS_WRITER flushed %d queries in %.3fs (%d days)", count, elapsed, len(by_day))
@@ -353,89 +360,53 @@ class DnsTsdbWriter:
 			self.last_flush = time.monotonic()
 
 	def _flush_tsdb_aggregates(self) -> None:
-		"""Write minute bucket aggregates to TSDB for fast trend queries.
+		"""Write the per-minute counts to the TSDB in one transaction (blocking, run in thread).
 
-		Writes two separate counter metrics per bucket:
-		- queries_total: total DNS queries
-		- queries_blocked: blocked DNS queries
-
-		Separate counters are more flexible than a single dict value:
-		- Standard TSDB pattern (one integer per point)
-		- No precision issues
-		- UI computes blockrate from raw counters
-
-		Crash/partial-failure safety: the two append_point() calls per bucket
-		are independent, and the TSDB trend query SUMS all points in a minute
-		bucket. A naive append-and-clear therefore corrupts aggregates
-		permanently when only one counter is written: the offset is already
-		committed, raw JSONL has _event_id dedup but TSDB does not, and
-		/api/dns/trend only falls back to JSONL when NO TSDB counters exist, so
-		the skewed window is never auto-repaired.
-
-		To stay consistent across a partial failure this flush is
-		remainder-safe, not best-effort: each counter that is durably written
-		is zeroed in its bucket, so a retry on the next flush re-adds 0 (a
-		no-op under the summing read) for the part already stored. A bucket is
-		removed only once BOTH counters are written; a bucket with an unwritten
-		remainder is retained for the next flush instead of being dropped.
+		A series keeps one point per timestamp (the last write wins), so each
+		bucket is written with its full count. A bucket first seen in this process
+		adds the value already stored for that minute, which keeps the count
+		whole after a restart or for a late line of an earlier minute. A failed
+		write keeps every dirty bucket for the next flush; the retry rewrites the
+		same values, so nothing is lost or added twice.
 		"""
-		if not self._minute_buckets or not self._tsdb_dir:
+		if not self._tsdb_dir:
 			self._minute_buckets.clear()
 			return
 
-		written_buckets: list[str] = []
-		failed = False
-
-		for minute_bucket, counts in self._minute_buckets.items():
-			# Parse minute bucket to datetime for TSDB.
-			# Format: "2026-04-01T12:05" -> datetime. An unparseable bucket can
-			# never be stored, so drop it rather than retain it forever.
+		batch_total: list[tuple[datetime, int]] = []
+		batch_blocked: list[tuple[datetime, int]] = []
+		pending: list[dict[str, int | bool]] = []
+		for minute_bucket in list(self._minute_buckets):
+			counts = self._minute_buckets[minute_bucket]
 			try:
 				bucket_dt = datetime.fromisoformat(minute_bucket + ":00+00:00")
 			except ValueError:
-				written_buckets.append(minute_bucket)
+				del self._minute_buckets[minute_bucket]
 				continue
+			if not counts["dirty"]:
+				continue
+			if not counts["seeded"]:
+				end = bucket_dt + timedelta(minutes=1)
+				for name, field in ((DNS_SERIES_TOTAL, "total"), (DNS_SERIES_BLOCKED, "blocked")):
+					stored = tsdb.read_points(self._tsdb_dir, tsdb.Store.DNS, name, bucket_dt, end, limit=1)
+					counts[field] += int(stored[0].value) if stored else 0
+				counts["seeded"] = True
+			batch_total.append((bucket_dt, counts["total"]))
+			if counts["blocked"]:
+				batch_blocked.append((bucket_dt, counts["blocked"]))
+			pending.append(counts)
 
-			try:
-				if counts["total"] != 0:
-					tsdb.append_point(
-						self._tsdb_dir,
-						peer_key=DNS_STATS_PEER_KEY,
-						metric=DNS_METRIC_TOTAL,
-						value=counts["total"],
-						retention_days=self._log_retention_days,
-						at=bucket_dt,
-						sync=False,
-					)
-					# Zero only after a durable write, so a later retry of this
-					# same bucket (blocked counter failed below) re-adds nothing.
-					counts["total"] = 0
-				if counts["blocked"] != 0:
-					tsdb.append_point(
-						self._tsdb_dir,
-						peer_key=DNS_STATS_PEER_KEY,
-						metric=DNS_METRIC_BLOCKED,
-						value=counts["blocked"],
-						retention_days=self._log_retention_days,
-						at=bucket_dt,
-						sync=False,
-					)
-					counts["blocked"] = 0
-				written_buckets.append(minute_bucket)
-			except Exception as e:
-				# Stop on first failure: keep this bucket (with the already-
-				# written counter zeroed) and every later bucket for the next
-				# flush. The TSDB stays internally consistent; no counter is
-				# double-added and none is silently dropped.
-				failed = True
-				_log.warning("DNS_WRITER failed to flush TSDB aggregate for bucket %s: %s", minute_bucket, e)
-				break
+		if pending:
+			batch = {(DNS_SERIES_TOTAL, tsdb.SeriesKind.GAUGE): batch_total}
+			if batch_blocked:
+				batch[(DNS_SERIES_BLOCKED, tsdb.SeriesKind.GAUGE)] = batch_blocked
+			tsdb.write_many(self._tsdb_dir, tsdb.Store.DNS, batch)
+			for counts in pending:
+				counts["dirty"] = False
 
-		for minute_bucket in written_buckets:
+		cutoff = (datetime.now(UTC) - MINUTE_BUCKET_KEEP).strftime("%Y-%m-%dT%H:%M")
+		for minute_bucket in [k for k, v in self._minute_buckets.items() if not v["dirty"] and k < cutoff]:
 			del self._minute_buckets[minute_bucket]
-
-		if not failed:
-			_log.debug("DNS_WRITER flushed %d minute buckets to TSDB", len(written_buckets))
 
 	def _write_day_file(self, date_str: str, points: list[dict]) -> None:
 		"""Append points to day-specific JSONL file with fsync.

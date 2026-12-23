@@ -2,6 +2,7 @@
 #
 # app/dns/unbound_blocklist.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Unbound DNS blocklist management and domain filtering."""
@@ -23,9 +24,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 try:
-	import httpx
+	import httpx2
 except ImportError:
-	httpx = None  # type: ignore[assignment]  # optional import, callers check for None
+	httpx2 = None  # type: ignore[assignment]  # optional import, callers check for None
 
 try:
 	import idna
@@ -80,6 +81,15 @@ _log = logging.getLogger(__name__)
 
 class _CapacityExceededError(Exception):
 	"""Domain/size/line cap hit — not worth retrying."""
+
+
+@dataclass(frozen=True, slots=True)
+class BlocklistUpdateResult:
+	"""Outcome of ``update_blocklists``; ``ok`` is False when the update was incomplete."""
+
+	ok: bool
+	count: int
+	message: str
 
 
 @dataclass(slots=True)
@@ -261,7 +271,7 @@ def _extract_domains_from_hosts_line(line: str) -> list[str]:
 
 
 async def _download_hosts_domains(
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	url: str,
 	existing_domains: AbstractSet[str],
 ) -> _DownloadResult:
@@ -336,7 +346,7 @@ async def _download_hosts_domains(
 	return _DownloadResult(line_count=line_count, domains=parsed_domains)
 
 
-async def _iter_response_lines(resp: httpx.Response):
+async def _iter_response_lines(resp: httpx2.Response):
 	"""Yield decoded lines with a per-line cap and an overall streaming deadline."""
 	deadline = time.monotonic() + _BLOCKLIST_DOWNLOAD_DEADLINE
 	buffer = bytearray()
@@ -373,7 +383,7 @@ async def _iter_response_lines(resp: httpx.Response):
 def _is_safe_url(url: str) -> bool:
 	"""Validate URL and reject SSRF targets (private IPs, localhost, etc.).
 
-	Note: This check is subject to DNS rebinding (TOCTOU) since httpx resolves
+	Note: This check is subject to DNS rebinding (TOCTOU) since httpx2 resolves
 	the hostname again. Mitigated by only allowing URLs from BLOCKLIST_REGISTRY.
 	"""
 	parsed = urllib.parse.urlparse(url)
@@ -431,11 +441,11 @@ def _parse_custom_rules(custom_rules_text: str) -> list[ParsedRule]:
 
 
 async def _open_safe_stream(
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	url: str,
 	*,
 	max_redirects: int = _MAX_REDIRECTS,
-) -> httpx.Response:
+) -> httpx2.Response:
 	"""Open a streaming GET and validate every redirect hop against SSRF rules."""
 	current_url = url
 
@@ -498,7 +508,7 @@ def _format_tag_string(tags: AbstractSet[str]) -> str:
 async def update_blocklists(
 	urls: list[str] | None = None,
 	custom_rules_text: str = "",
-) -> tuple[int, str]:
+) -> BlocklistUpdateResult:
 	"""Download blocklists and generate tagged local-zone entries.
 
 	Each domain is tagged with its source blocklist ID(s) for per-peer filtering.
@@ -510,10 +520,11 @@ async def update_blocklists(
 	  - Wildcard/regex rules are cached for runtime matching
 
 	Returns:
-		(count_of_blocked_domains, status_message)
+		BlocklistUpdateResult(ok, count_of_blocked_domains, status_message). ``ok`` is False
+		when nothing was updated or the update was only partially applied.
 	"""
-	if httpx is None:
-		raise RuntimeError("httpx required for blocklist updates: pip install httpx")
+	if httpx2 is None:
+		raise RuntimeError("httpx2 required for blocklist updates: pip install httpx2")
 
 	# Only use default if urls is None (not provided).
 	# An empty list [] means user explicitly disabled all blocklists.
@@ -555,9 +566,10 @@ async def update_blocklists(
 			# Client-scoped overrides did not apply even though the global
 			# blocklist file did; report the update as incomplete rather than
 			# silently succeeding with stale client-specific rules.
-			return (
+			return BlocklistUpdateResult(
+				False,
 				len(domain_tags),
-				(f"Blocklist updated ({len(domain_tags)} custom domains) but client-specific rule overrides failed to apply; see server logs"),
+				f"Blocklist updated ({len(domain_tags)} custom domains) but client-specific rule overrides failed to apply; see server logs",
 			)
 		set_custom_rules_cache(parsed_custom_rules)
 
@@ -565,10 +577,10 @@ async def update_blocklists(
 
 		if parsed_custom_rules and not domain_tags:
 			_log.info("DNS_BLOCKLIST custom-only mode active with runtime-only rules")
-			return 0, "Blocklist updated: 0 static domains (runtime custom rules active)"
+			return BlocklistUpdateResult(True, 0, "Blocklist updated: 0 static domains (runtime custom rules active)")
 
 		_log.info("DNS_BLOCKLIST custom-only mode wrote %d domains", len(domain_tags))
-		return len(domain_tags), f"Blocklist updated: {len(domain_tags)} custom domains"
+		return BlocklistUpdateResult(True, len(domain_tags), f"Blocklist updated: {len(domain_tags)} custom domains")
 
 	# Track domains and their source tags: domain -> set of blocklist IDs
 	domain_tags: dict[str, set[str]] = {}
@@ -582,7 +594,7 @@ async def update_blocklists(
 			continue
 		known_sources.append((url, blocklist_id))
 	if not known_sources:
-		return 0, "No supported blocklist URLs provided"
+		return BlocklistUpdateResult(False, 0, "No supported blocklist URLs provided")
 
 	# Validate scheme/host safety only for supported registry URLs.
 	safe_results = await asyncio.gather(*(_is_safe_url_async(url) for url, _ in known_sources))
@@ -593,11 +605,11 @@ async def update_blocklists(
 			continue
 		safe_sources.append((url, blocklist_id))
 	if not safe_sources:
-		return 0, "No valid blocklist URLs provided"
+		return BlocklistUpdateResult(False, 0, "No valid blocklist URLs provided")
 	loaded_any = False
 	failed_sources: list[str] = []
 
-	async with httpx.AsyncClient(
+	async with httpx2.AsyncClient(
 		timeout=30,
 		follow_redirects=False,
 		verify=True,
@@ -646,9 +658,9 @@ async def update_blocklists(
 						_log.warning("DNS_BLOCKLIST failed to load %s: %s", url, e)
 						failed_sources.append(blocklist_id)
 	if not loaded_any:
-		return 0, "No blocklist could be downloaded; existing blocklist kept"
+		return BlocklistUpdateResult(False, 0, "No blocklist could be downloaded; existing blocklist kept")
 	if not domain_tags:
-		return 0, "Downloaded blocklists contained no domains; existing blocklist kept"
+		return BlocklistUpdateResult(False, 0, "Downloaded blocklists contained no domains; existing blocklist kept")
 	if failed_sources:
 		# A source that failed to download is NOT the same as one that hit
 		# BLOCKLIST_MAX_DOMAINS (a deliberate, admin-configurable cap that
@@ -660,7 +672,8 @@ async def update_blocklists(
 			"DNS_BLOCKLIST update incomplete; existing blocklist retained (failed sources: %s)",
 			", ".join(failed_sources),
 		)
-		return (
+		return BlocklistUpdateResult(
+			False,
 			await asyncio.to_thread(get_blocklist_count),
 			f"Blocklist update incomplete (failed: {', '.join(failed_sources)}); existing list retained",
 		)
@@ -715,15 +728,16 @@ async def update_blocklists(
 		# Global blocklist file did apply; client-scoped overrides did not.
 		# Report as incomplete instead of silently succeeding with stale
 		# client-specific rules.
-		return (
+		return BlocklistUpdateResult(
+			False,
 			len(domain_tags),
-			(f"Blocklist updated ({len(domain_tags)} domains) but client-specific rule overrides failed to apply; see server logs"),
+			f"Blocklist updated ({len(domain_tags)} domains) but client-specific rule overrides failed to apply; see server logs",
 		)
 	set_custom_rules_cache(parsed_custom_rules)
 
 	_invalidate_blocked_domains_cache()
 	_log.info("DNS_BLOCKLIST wrote %d tagged domains to %s", len(domain_tags), blocklist_path)
-	return len(domain_tags), f"Blocklist updated: {len(domain_tags)} domains"
+	return BlocklistUpdateResult(True, len(domain_tags), f"Blocklist updated: {len(domain_tags)} domains")
 
 
 # ---------------------------------------------------------------------------
@@ -901,6 +915,7 @@ def check_and_reset_stale_blocklist() -> bool:
 
 
 __all__ = [
+	"BlocklistUpdateResult",
 	"check_and_reset_stale_blocklist",
 	"get_blocked_domains",
 	"get_blocklist_count",

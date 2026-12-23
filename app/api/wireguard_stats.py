@@ -2,6 +2,7 @@
 #
 # app/api/wireguard_stats.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """WireGuard traffic and connection statistics API routes.
@@ -16,7 +17,7 @@ import logging
 import sqlite3
 import time as _time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -61,76 +62,6 @@ _HOURS_TO_RANGE: dict[int, str] = {v: k for k, v in TRAFFIC_RANGE_TO_HOURS.items
 
 # Resource limits to prevent DoS
 MAX_PEERS_TRAFFIC = 100  # Max peers to include in traffic stats
-MAX_POINTS_PER_PEER = 5000  # Cap per-peer TSDB points to bound memory and query time.
-
-
-def _bucket_counter_delta(
-	points: list[tsdb.MetricPoint],
-	since: datetime,
-	bucket_seconds: int,
-) -> dict[str, float]:
-	"""Aggregate counter deltas into time buckets (consumption per bucket).
-
-	Points must already be chronological (TSDB contract; only a debug-mode
-	assertion checks it, nothing is re-sorted). If consecutive points
-	have a time gap wider than ``2 * bucket_seconds``, we reset the baseline.
-	The delta spanning that gap is discarded to avoid unreliable spikes.
-
-	Args:
-	    points: Time-series data points (expected to be counter values).
-	    since: Only include deltas from points after this time.
-	    bucket_seconds: Bucket size in seconds.
-
-	Returns:
-	    Dict mapping ISO timestamp labels to summed byte deltas.
-	"""
-	if __debug__:
-		assert all(  # noqa: S101  (guarded by `if __debug__` above: a development-time invariant, deliberately absent under -O)
-			points[i].ts <= points[i + 1].ts for i in range(len(points) - 1)
-		), "TSDB returned points out of chronological order"
-
-	buckets: dict[str, float] = {}
-	prev: float | None = None
-	prev_ts: datetime | None = None
-	gap_limit = bucket_seconds * 2
-
-	for pt in points:
-		if not isinstance(pt.value, (int, float)):
-			continue
-		value = pt.value
-
-		if prev is None:
-			prev = value
-			prev_ts = pt.ts
-			continue
-
-		# Guard: if the gap between consecutive points is too large the
-		# delta would attribute an unreliable amount of traffic to one
-		# bucket.  Reset the baseline instead.
-		gap = (pt.ts - prev_ts).total_seconds() if prev_ts else 0
-		if gap > gap_limit:
-			prev = value
-			prev_ts = pt.ts
-			continue
-
-		delta = value - prev
-		prev = value
-		prev_ts = pt.ts
-
-		# Counter reset (e.g., WireGuard restart): discard this delta.
-		# The next sample will establish a new baseline from the reset value.
-		if delta < 0:
-			continue
-
-		if pt.ts < since:
-			continue
-
-		ts_epoch = pt.ts.timestamp()
-		bucket_ts = int(ts_epoch // bucket_seconds) * bucket_seconds
-		label = datetime.fromtimestamp(bucket_ts, UTC).isoformat()
-		buckets[label] = buckets.get(label, 0) + delta
-
-	return dict(sorted(buckets.items()))
 
 
 def _downsample_buckets(
@@ -207,31 +138,41 @@ MIN_MAX_POINTS = 10  # Minimum allowed (small mobile screens)
 MAX_MAX_POINTS = 200  # Maximum allowed (prevents DoS)
 
 
+def _counter_buckets(
+	tsdb_dir: Path,
+	public_key: str,
+	metric: str,
+	query_since: datetime,
+	since: datetime,
+	until: datetime,
+	bucket_seconds: int,
+) -> dict[str, float]:
+	"""Return reset-aware counter consumption per bucket for one peer series.
+
+	The store sums the steps between consecutive samples. A decrease (WireGuard
+	restart) counts as the new value, and a step that spans a sampling gap lands
+	in the bucket of the sample that ends it.
+	"""
+	sid = tsdb.lookup_series_id(tsdb_dir, tsdb.Store.METRICS, tsdb.peer_series_name(public_key, metric))
+	if sid is None:
+		return {}
+	bucket_us = bucket_seconds * 1_000_000
+	first_visible = tsdb.to_us(since) // bucket_us * bucket_us
+	buckets = tsdb.get_store(tsdb_dir, tsdb.Store.METRICS).counter_delta(sid, tsdb.to_us(query_since), tsdb.to_us(until), bucket_us=bucket_us)
+	return {tsdb.from_us(b.start).isoformat(): b.value for b in buckets if b.start >= first_visible and b.value > 0}
+
+
 def _query_peer_metrics(
 	key: str,
 	tsdb_dir: Path,
 	query_since: datetime,
 	since: datetime,
+	until: datetime,
 	bucket_seconds: int,
 ) -> tuple[str, dict[str, float], dict[str, float]]:
-	"""Query RX and TX metrics for one peer and bucket them."""
-	rx_points = tsdb.query(
-		tsdb_dir,
-		peer_key=key,
-		metric="rx_bytes",
-		since=query_since,
-		limit=MAX_POINTS_PER_PEER,
-	)
-	rx_buckets = _bucket_counter_delta(rx_points, since, bucket_seconds)
-
-	tx_points = tsdb.query(
-		tsdb_dir,
-		peer_key=key,
-		metric="tx_bytes",
-		since=query_since,
-		limit=MAX_POINTS_PER_PEER,
-	)
-	tx_buckets = _bucket_counter_delta(tx_points, since, bucket_seconds)
+	"""Query RX and TX consumption buckets for one peer."""
+	rx_buckets = _counter_buckets(tsdb_dir, key, "rx_bytes", query_since, since, until, bucket_seconds)
+	tx_buckets = _counter_buckets(tsdb_dir, key, "tx_bytes", query_since, since, until, bucket_seconds)
 	return key, rx_buckets, tx_buckets
 
 
@@ -252,6 +193,7 @@ def _compute_traffic_stats(
 	Returns:
 	    Dict with traffic data ready for JSON response.
 	"""
+	until = utcnow() + timedelta(seconds=1)
 	since = utcnow() - timedelta(hours=hours)
 	resolved_range = _HOURS_TO_RANGE.get(hours, f"{hours}h")
 
@@ -313,7 +255,7 @@ def _compute_traffic_stats(
 	with ThreadPoolExecutor(max_workers=min(8, len(peer_keys))) as executor:
 		results = list(
 			executor.map(
-				lambda k: _query_peer_metrics(k, tsdb_dir, query_since, since, bucket_seconds),
+				lambda k: _query_peer_metrics(k, tsdb_dir, query_since, since, until, bucket_seconds),
 				peer_keys,
 			)
 		)

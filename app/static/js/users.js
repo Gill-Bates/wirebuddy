@@ -1,6 +1,7 @@
 //
 // app/static/js/users.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 (function () {
@@ -235,6 +236,7 @@
         submitBtn.disabled = true;
         const originalText = submitBtn.innerHTML;
         submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm align-middle me-1" aria-label="Processing"></span> Changing...';
+        let redirecting = false;
         try {
             const data = { new_password: newPassword };
             if (isSelf) {
@@ -248,6 +250,7 @@
             if (modal) modal.hide();
 
             if (isSelf) {
+                redirecting = true;
                 // Session invalidated - show overlay and redirect immediately
                 const overlay = document.createElement('div');
                 overlay.className = 'wb-redirect-overlay';
@@ -262,7 +265,7 @@
         } catch (error) {
             wbAlert('Failed to change password: ' + error.message, 'danger');
         } finally {
-            if (!isSelf) {
+            if (!redirecting) {
                 submitBtn.innerHTML = originalText;
                 submitBtn.disabled = false;
             }
@@ -303,6 +306,8 @@
         if (otpBtn) {
             otpBtn.dataset.otpEnabled = isEnabled ? 'true' : 'false';
             otpBtn.dataset.otpSecret = hasSecret ? 'true' : 'false';
+            // Enabling or disabling 2FA replaces the recovery set with a new-format one.
+            otpBtn.dataset.otpRecoveryLegacy = 'false';
         }
 
         const indicator = document.getElementById(`otp-indicator-${userId}`);
@@ -339,6 +344,9 @@
         modalEl.dataset.username = username;
 
         document.getElementById('otp-modal-username').textContent = username;
+        const legacyNote = document.getElementById('otp-recovery-legacy-note');
+        const legacyBtn = document.getElementById(`otp-settings-btn-${userId}`);
+        legacyNote.classList.toggle('d-none', !(isEnabled && legacyBtn?.dataset.otpRecoveryLegacy === 'true'));
         const toggleBtn = document.getElementById('otp-toggle-btn');
         const toggleIcon = document.getElementById('otp-toggle-icon');
         const toggleLabel = document.getElementById('otp-toggle-label');
@@ -568,16 +576,16 @@
 
     // Sanitize device name input
     function sanitizeDeviceName(name) {
-        if (!name || typeof name !== 'string') return '';
+        if (!name || typeof name !== 'string') return null;
 
-        // Remove control characters, zero-width spaces, direction marks
+        // Remove control, zero-width and bidi direction characters, collapse whitespace
         const cleaned = name
-            .replace(/[\x00-\x1F\x7F-\x9F]/g, '') // Control characters
-            .replace(/[\u200B-\u200D\uFEFF]/g, '') // Zero-width spaces
-            .replace(/[\u202A-\u202E]/g, '') // Direction marks
-            .trim();
+            .replace(/[\x00-\x1F\x7F-\x9F\u200B-\u200D\uFEFF\u202A-\u202E]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .substring(0, 100);
 
-        return cleaned.slice(0, 100); // Enforce max length
+        return cleaned || null;
     }
 
     // Friendly error messages for common WebAuthn errors
@@ -701,10 +709,15 @@
         await loadPasskeys(userId, isCurrentUser, isAdmin);
     }
 
+    let passkeyLoadSeq = 0;
+
     async function loadPasskeys(userId, isCurrentUser, isAdmin) {
+        // Only the latest request may fill the shared modal.
+        const seq = ++passkeyLoadSeq;
         try {
             let endpoint = isCurrentUser ? '/api/passkeys' : `/api/passkeys/user/${userId}`;
             const passkeys = await api('GET', endpoint) || [];
+            if (seq !== passkeyLoadSeq) return;
 
             setHidden(document.getElementById('passkey-list-loading'), true);
 
@@ -772,6 +785,7 @@
             setHidden(document.getElementById('passkey-list-error'), true);
 
         } catch (error) {
+            if (seq !== passkeyLoadSeq) return;
             setHidden(document.getElementById('passkey-list-loading'), true);
             setHidden(document.getElementById('passkey-list-empty'), true);
             setHidden(document.getElementById('passkey-list-error'), false);
@@ -820,7 +834,7 @@
 
             await api('POST', '/api/passkeys/register/finish', {
                 credential: credentialJSON,
-                device_name: deviceName || null,
+                device_name: deviceName,
             });
 
             // 4. Success - refresh list
@@ -830,7 +844,7 @@
 
         } catch (error) {
             // Show friendly error message
-            if (error.name !== 'NotAllowedError' && error.name !== 'AbortError') {
+            if (error.name !== 'NotAllowedError') {
                 const friendlyMsg = FRIENDLY_ERRORS[error.name] || 'Failed to register passkey';
                 const serverMsg = error.message ? String(error.message).slice(0, 200) : '';
                 const displayMsg = FRIENDLY_ERRORS[error.name] ? friendlyMsg : `${friendlyMsg}: ${serverMsg}`;
@@ -878,6 +892,7 @@
             const resp = await api('POST', `/api/passkeys/reset/${currentPasskeyUserId}`);
             const deletedCount = resp?.deleted_count || 0;
             wbToast(`Reset ${deletedCount} passkey(s)`, 'success');
+            updatePasskeyIndicator(currentPasskeyUserId, false);
 
             // Close modal
             const modalEl = document.getElementById('passkeySettingsModal');

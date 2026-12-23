@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/config/runtime/policies.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 import { COMPONENT_CONTRACTS, ABOUT_CONTRACT, FORM_CONTRACT, STATUS_CONTRACT } from '../components/contracts.mjs';

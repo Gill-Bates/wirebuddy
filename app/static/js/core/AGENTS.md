@@ -1,5 +1,5 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-21 | Updated: 2026-11-22 -->
+<!-- Generated: 2026-09-21 | Updated: 2026-12-22 -->
 # core
 
 ## Purpose
@@ -19,7 +19,7 @@ Runtime infrastructure shared by every page controller; loaded from `base.html` 
 - `el()` passes other `attrs` values through unchecked; validate URL-bearing attributes (`href`, `src`, `srcdoc`) at the call site when the value is not a constant.
 
 ### Testing Requirements
-See `../../AGENTS.md`; `tools/ui-lint/tests/runtime/dom-runtime.spec.js` loads `dom.js` and `format.js`, and `tests/js/format.test.mjs` covers `format.js` per locale and time zone (`npm run test:js`, which runs `node --test "tests/js/*.test.mjs"`). Smoke test several pages.
+See `../../AGENTS.md`; `tools/ui-lint/tests/runtime/dom-runtime.spec.js` loads `dom.js` and `format.js`, `tests/js/dom.test.mjs` covers `dom.js`, and `tests/js/format.test.mjs` covers `format.js` per locale and time zone (`npm run test:js`, which runs `node --test "tests/js/*.test.mjs"`). Smoke test several pages.
 
 ### Common Patterns
 - Global namespace objects, frozen/guarded exports.

@@ -1,6 +1,7 @@
 //
 // app/static/js/ui-state.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Central UI state management helpers.
@@ -78,7 +79,7 @@
     }
 
     /**
-     * Set element busy state with spinner icon swap.
+     * Set busy state: loading class, disabled, and optional busy text (restored when idle).
      * @param {Element|null} el - Button or container element
      * @param {boolean} busy
      * @param {string} [busyText] - Optional text while busy

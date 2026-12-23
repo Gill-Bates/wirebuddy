@@ -1,6 +1,7 @@
 //
 // app/static/js/passkey-setup.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 (async () => {
@@ -267,11 +268,11 @@
     // ============================================================================
 
     function sanitizeDeviceName(name) {
-        if (!name) return null;
+        if (!name || typeof name !== 'string') return null;
 
-        // Remove control characters, zero-width characters, excessive whitespace
+        // Remove control, zero-width and bidi direction characters, collapse whitespace
         const cleaned = name
-            .replace(/[\x00-\x1F\x7F-\x9F\u200B-\u200D\uFEFF]/g, '')
+            .replace(/[\x00-\x1F\x7F-\x9F\u200B-\u200D\uFEFF\u202A-\u202E]/g, '')
             .replace(/\s+/g, ' ')
             .trim()
             .substring(0, 100);

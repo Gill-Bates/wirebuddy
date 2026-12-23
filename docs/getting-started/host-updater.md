@@ -19,7 +19,7 @@ The files live in `tools/host-updater/`. The updater needs Python 3.11 or newer,
 4. Skips a digest that was quarantined by an earlier failed rollout (exit code 3).
 5. Pulls the digest. A failed pull changes nothing.
 6. Records the previous image and build generation, stops the service and writes an encrypted snapshot of the
-   data directory (SQLite, configuration, TSDB state). The service is stopped so the snapshot is consistent.
+   data directory (SQLite, configuration, metrics). The service is stopped so the snapshot is consistent.
 7. Writes the override file, which pins only that service to the digest, and starts it with `docker compose up`.
 8. Waits for readiness and then runs the role check, both bounded by `ready_timeout`.
 9. On failure it quarantines the digest and restores the previous image. If `data_compat_command` proves the

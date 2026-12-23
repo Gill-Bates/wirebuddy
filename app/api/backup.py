@@ -2,21 +2,23 @@
 #
 # app/api/backup.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Backup and restore API routes (admin-only).
 
 Provides functionality to:
-- Download a configuration backup as .tar.gz (format v2)
+- Download a configuration backup as .tar.gz (format v3)
 - Restore the SQLite schema and configuration data from an uploaded backup
 - Schedule nightly automatic backups with configurable retention
 - Optionally include time-range-limited TSDB metrics in the archive
 
-Backup archive layout (format v2):
+Backup archive layout (format v3; v2 differs only in the metrics member):
     backup.json            # manifest
     data/schema.sql        # SQLite DDL (CREATE TABLE/INDEX/VIEW/TRIGGER)
     data/data.sql          # SQLite INSERT statements for configuration tables
-    data/tsdb/...          # optional, only when include_tsdb_metrics is set
+    data/metrics/<store>.db  # optional, only when include_tsdb_metrics is set (v3)
+    data/tsdb/...          # v2 only: old JSONL metrics, validated but never restored
 
 Configuration tables included in data.sql:
     schema_version, users, dashboard_layouts, passkeys, settings, interfaces, peers, nodes,
@@ -29,11 +31,9 @@ Excluded (ephemeral): auth_tokens, passkey_challenges, login_attempts,
 from __future__ import annotations
 
 import asyncio
-import gzip
 import hashlib
 import hmac
 import io
-import json
 import logging
 import os
 import re
@@ -46,15 +46,17 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Literal, TypeVar, cast
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from gillbates_sqlite_toolkit import backup_to, check_connection
+from pydantic import BaseModel, Field, model_validator
 
+from ..db import tsdb
 from ..db.sqlite_runtime import close_all_connections, close_connection, connect, thread_connection
 from ..db.sqlite_settings import get_bool_setting, get_setting, set_setting
 from ..db.sqlite_users import get_user_by_id
@@ -67,7 +69,7 @@ from ..utils.crypto import verify_password
 from ..utils.key_domains import derive_backup_hmac_key
 from ..utils.rate_limit import RATE_LIMIT_CRITICAL, rate_limit
 from ..utils.time import utcnow
-from .auth import require_admin
+from .auth import require_admin, require_admin_without_connection
 from .response import OkResponse
 
 _log = logging.getLogger(__name__)
@@ -82,12 +84,17 @@ BACKUP_RETENTION_OPTIONS = (1, 7, 14, 21, 30)  # Valid retention values (tuple f
 # 1 GB is a generous upper bound for a long (1y) metrics export.
 MAX_BACKUP_UPLOAD_BYTES = 1 * 1024 * 1024 * 1024  # 1 GB
 
-# Backup archive format (v2: schema-only DB + optional range-bounded TSDB)
-_BACKUP_FORMAT_VERSION = 2
+# Backup archive format (v3: schema and data + optional range-bounded metrics stores).
+# v2 archives (JSONL metrics under data/tsdb) stay restorable except for their metrics.
+_BACKUP_FORMAT_VERSION = 3
+_BACKUP_METRICS_FORMAT = "tsdb-sqlite-v1"
+_BACKUP_METRICS_DIRNAME = "metrics"
 _BACKUP_MANIFEST_MEMBER = "backup.json"
 _BACKUP_SCHEMA_MEMBER = "data/schema.sql"
 _BACKUP_DATA_MEMBER = "data/data.sql"
-_BACKUP_TSDB_DIRNAME = "tsdb"
+_BACKUP_TSDB_DIRNAME = "tsdb"  # v2 member directory with old JSONL metrics
+_OLD_METRICS_NOTICE = "The metrics in this backup use the old format and were not restored; configuration was restored."
+_METRICS_STORE_NAMES = tuple(store.value for store in tsdb.Store)
 
 # Optional TSDB metrics export ranges (label -> day count)
 BACKUP_TSDB_RANGE_DAYS: dict[str, int] = {
@@ -160,14 +167,15 @@ _BACKUP_HMAC_TIMEOUT_SECONDS = 60.0
 _DB_INTEGRITY_CHECK_TIMEOUT_SECONDS = 30.0
 _BACKUP_HMAC_HEX_LENGTH = 32  # 128 bits of HMAC-SHA256, carried in the filename
 MAX_BACKUP_EXTRACTED_BYTES = 10 * 1024 * 1024 * 1024  # 10 GB
-# Allowed top-level archive members for format v2. TSDB is matched by prefix.
-_ALLOWED_BACKUP_FILES_V2 = frozenset(
+# Allowed top-level archive members. The metrics directories are matched by prefix.
+_ALLOWED_BACKUP_FILES = frozenset(
 	{
 		_BACKUP_MANIFEST_MEMBER,
 		_BACKUP_SCHEMA_MEMBER,
 		_BACKUP_DATA_MEMBER,
 		"data",
 		f"data/{_BACKUP_TSDB_DIRNAME}",
+		f"data/{_BACKUP_METRICS_DIRNAME}",
 	}
 )
 
@@ -322,16 +330,16 @@ def _compute_backup_hmac(filepath: Path, secret: bytes | str) -> str:
 
 
 def _is_allowed_backup_member(member_name: str) -> bool:
-	"""Return True when the tar member is inside the expected v2 backup layout.
+	"""Return True when the tar member is inside the expected backup layout.
 
-	Permitted: ``backup.json``, ``data/schema.sql`` and anything under
-	``data/tsdb/``. Legacy full-data members (``data/wirebuddy.db``,
-	``data/dns``, ``data/certs``) are rejected.
+	Permitted: ``backup.json``, ``data/schema.sql``, ``data/data.sql`` and anything
+	under ``data/metrics/`` or (v2) ``data/tsdb/``. Legacy full-data members
+	(``data/wirebuddy.db``, ``data/dns``, ``data/certs``) are rejected.
 	"""
 	normalized = member_name.rstrip("/")
-	if normalized in _ALLOWED_BACKUP_FILES_V2:
+	if normalized in _ALLOWED_BACKUP_FILES:
 		return True
-	return normalized.startswith(f"data/{_BACKUP_TSDB_DIRNAME}/")
+	return normalized.startswith((f"data/{_BACKUP_TSDB_DIRNAME}/", f"data/{_BACKUP_METRICS_DIRNAME}/"))
 
 
 def _validate_tar_members(tar: tarfile.TarFile) -> None:
@@ -374,9 +382,11 @@ def _validate_extracted_backup_structure(extracted_data: Path, manifest: BackupM
 	if not data_file.is_file():
 		raise HTTPException(status_code=400, detail="Backup is missing data/data.sql")
 
-	tsdb_dir = extracted_data / _BACKUP_TSDB_DIRNAME
-	if tsdb_dir.exists():
-		if not tsdb_dir.is_dir():
+	legacy_dir = extracted_data / _BACKUP_TSDB_DIRNAME
+	if legacy_dir.exists():
+		if manifest.format_version >= 3:
+			raise HTTPException(status_code=400, detail="Backup contains old-format metrics but is not a v2 backup")
+		if not legacy_dir.is_dir():
 			raise HTTPException(
 				status_code=400,
 				detail=f"Backup entry data/{_BACKUP_TSDB_DIRNAME} is not a directory",
@@ -390,12 +400,64 @@ def _validate_extracted_backup_structure(extracted_data: Path, manifest: BackupM
 	if manifest.include_tsdb_metrics and manifest.tsdb_range is None:
 		raise HTTPException(status_code=400, detail="Backup manifest is missing the TSDB range")
 
+	metrics_dir = extracted_data / _BACKUP_METRICS_DIRNAME
+	if not manifest.metrics_files:
+		if metrics_dir.exists():
+			raise HTTPException(status_code=400, detail="Backup contains metrics that its manifest does not list")
+		return
+	if not metrics_dir.is_dir():
+		raise HTTPException(status_code=400, detail="Backup is missing the metrics listed in its manifest")
+	listed = {entry.name + ".db" for entry in manifest.metrics_files}
+	present = {path.name for path in metrics_dir.iterdir()}
+	if present != listed or any(not (metrics_dir / name).is_file() for name in listed):
+		raise HTTPException(status_code=400, detail="Backup metrics do not match its manifest")
+
+
+def _sha256_file(path: Path) -> str:
+	"""Return the SHA-256 hex digest of *path*, read in blocks."""
+	digest = hashlib.sha256()
+	with path.open("rb") as handle:
+		for block in iter(lambda: handle.read(1024 * 1024), b""):
+			digest.update(block)
+	return digest.hexdigest()
+
+
+def _restore_notices(manifest: BackupManifest) -> list[str]:
+	"""Return what a restore of this backup skips: the old-format metrics of a v2 backup."""
+	if manifest.format_version == 2 and manifest.include_tsdb_metrics:
+		return [_OLD_METRICS_NOTICE]
+	return []
+
+
+def _verify_metrics_part(extracted_data: Path, manifest: BackupManifest) -> Path | None:
+	"""Verify the metrics stores of a v3 backup before anything live changes.
+
+	Every listed file must match its recorded size and SHA-256 and pass the
+	store verification (integrity, foreign keys, chunks, schema fingerprint).
+	Returns the staged directory, or ``None`` when the backup carries no
+	metrics. Files are made private; the directory is only touched, never moved.
+	"""
+	if not manifest.metrics_files:
+		return None
+	metrics_dir = extracted_data / _BACKUP_METRICS_DIRNAME
+	metrics_dir.chmod(0o700)
+	for entry in manifest.metrics_files:
+		path = metrics_dir / f"{entry.name}.db"
+		path.chmod(0o600)
+		if path.stat().st_size != entry.size or _sha256_file(path) != entry.sha256:
+			raise HTTPException(status_code=400, detail=f"Backup metrics file {entry.name} does not match its checksum")
+		problems = tsdb.verify_store_file(path)
+		if problems:
+			_log.error("Backup metrics store %s failed verification: %s", entry.name, "; ".join(problems))
+			raise HTTPException(status_code=400, detail=f"Backup metrics store {entry.name} failed verification")
+	return metrics_dir
+
 
 def _read_backup_manifest(extract_root: Path) -> BackupManifest:
 	"""Read and validate the archive manifest, rejecting unsupported formats.
 
-	Legacy full-data backups (no manifest) and any future format are rejected so
-	the schema-only restore path never operates on an unexpected layout.
+	Legacy full-data backups (no manifest) and any unknown format are rejected so
+	the restore path never operates on an unexpected layout.
 	"""
 	manifest_path = extract_root / _BACKUP_MANIFEST_MEMBER
 	if not manifest_path.is_file():
@@ -522,6 +584,12 @@ def _iter_sql_statements(sql: str) -> Iterator[str]:
 		raise HTTPException(status_code=400, detail="Backup schema contains an incomplete SQL statement")
 
 
+def _execute_statements(conn: sqlite3.Connection, sql: str) -> None:
+	"""Run *sql* one statement at a time; a line that smuggles a second statement raises ``sqlite3.ProgrammingError``."""
+	for statement in _iter_sql_statements(sql):
+		conn.execute(statement)
+
+
 def _validate_schema_statement_types(schema_sql: str) -> None:
 	"""Reject any statement that is not schema-creating DDL."""
 	for statement in _iter_sql_statements(schema_sql):
@@ -547,11 +615,11 @@ def _validate_schema_sql(schema_sql: str) -> None:
 			test_db = Path(tmpdir) / "schema_test.db"
 			test_conn = sqlite3.connect(str(test_db))
 			try:
-				test_conn.executescript(schema_sql)
-				result = test_conn.execute("PRAGMA integrity_check").fetchone()
+				_execute_statements(test_conn, schema_sql)
+				integrity_errors = check_connection(test_conn).integrity_errors
 			finally:
 				test_conn.close()
-			if result is None or result[0] != "ok":
+			if integrity_errors:
 				raise HTTPException(status_code=400, detail="Backup schema failed integrity check")
 	except sqlite3.Error as exc:
 		raise HTTPException(status_code=400, detail=f"Backup schema is invalid: {exc}") from exc
@@ -591,19 +659,18 @@ def _validate_data_sql(schema_sql: str, data_sql: str) -> None:
 			test_db = Path(tmpdir) / "data_test.db"
 			test_conn = sqlite3.connect(str(test_db))
 			try:
-				test_conn.executescript(schema_sql)
-				test_conn.executescript(data_sql)
-				result = test_conn.execute("PRAGMA integrity_check").fetchone()
+				_execute_statements(test_conn, schema_sql)
+				_execute_statements(test_conn, data_sql)
 				# integrity_check validates page/structure only, not relational
 				# integrity. FK enforcement stays off during import (the schema
-				# has a circular nodes<->peers reference), so run an explicit
-				# foreign_key_check afterwards to reject orphaned references.
-				fk_violations = test_conn.execute("PRAGMA foreign_key_check").fetchall()
+				# has a circular nodes<->peers reference), so the report's
+				# foreign-key findings reject orphaned references.
+				report = check_connection(test_conn)
 			finally:
 				test_conn.close()
-			if result is None or result[0] != "ok":
+			if report.integrity_errors:
 				raise HTTPException(status_code=400, detail="Backup data failed integrity check")
-			if fk_violations:
+			if report.foreign_key_violations:
 				raise HTTPException(status_code=400, detail="Backup data has foreign-key violations")
 	except sqlite3.Error as exc:
 		raise HTTPException(status_code=400, detail=f"Backup data is invalid: {exc}") from exc
@@ -633,17 +700,21 @@ def _move_sqlite_files_to_rollback(db_path: Path, rollback_dir: Path) -> None:
 	"""Move the database and any WAL/SHM sidecars into the rollback directory."""
 	for path in _sqlite_files(db_path):
 		if path.exists():
-			shutil.move(str(path), str(rollback_dir / path.name))
+			path.replace(rollback_dir / path.name)
 
 
-def _restore_sqlite_files_from_rollback(db_path: Path, rollback_dir: Path) -> None:
-	"""Restore the database and sidecars from rollback, discarding the new DB."""
-	for path in _sqlite_files(db_path):
-		path.unlink(missing_ok=True)
+def _restore_sqlite_files_from_rollback(db_path: Path, rollback_dir: Path, *, discard_new: bool) -> None:
+	"""Restore the database and sidecars from rollback.
+
+	*discard_new* removes the new DB first; it is only safe once every original was moved away.
+	"""
+	if discard_new:
+		for path in _sqlite_files(db_path):
+			path.unlink(missing_ok=True)
 	for original in _sqlite_files(db_path):
 		saved = rollback_dir / original.name
 		if saved.exists():
-			shutil.move(str(saved), str(original))
+			saved.replace(original)
 
 
 def _apply_restored_backup(
@@ -652,14 +723,17 @@ def _apply_restored_backup(
 	extracted_data: Path,
 	schema_sql: str,
 	data_sql: str,
+	*,
+	restore_metrics: bool = False,
 ) -> list[str]:
 	"""Apply a configuration restore with rollback protection.
 
 	Replaces the live database with a fresh database created from the backed-up
 	DDL and INSERT statements.  The database and its WAL/SHM sidecars are moved
 	aside as a unit so a restore never starts against stale WAL frames.  When
-	the archive contains TSDB metrics, the ``tsdb`` directory is replaced as
-	well.  The previous database/sidecars/directory are kept in a rollback
+	*restore_metrics* is set, the verified ``metrics`` stores of *extracted_data*
+	replace the live ``metrics`` directory while the stores are closed, then
+	reopened and verified.  The previous database/sidecars/directory are kept in a rollback
 	directory until the restore succeeds.
 
 	Runs in a worker thread because it performs blocking filesystem operations.
@@ -670,20 +744,22 @@ def _apply_restored_backup(
 	closed_count = close_all_connections()
 	_log.info("Closed %d SQLite connections before restore", closed_count)
 
-	extracted_tsdb = extracted_data / _BACKUP_TSDB_DIRNAME
-
 	rollback_dir = data_dir / f".rollback_{utcnow().strftime('%Y%m%d_%H%M%S')}"
 	rollback_dir.mkdir(exist_ok=True)
 	restore_succeeded = False
+	db_moved_aside = False
 
 	try:
 		# Move the existing database + WAL/SHM aside, then build a fresh DB.
 		_move_sqlite_files_to_rollback(db_path, rollback_dir)
+		db_moved_aside = True
+		# Create the file private up front; sqlite would use the umask default.
+		os.close(os.open(db_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
 		new_conn = sqlite3.connect(str(db_path))
 		try:
-			new_conn.executescript(schema_sql)
+			_execute_statements(new_conn, schema_sql)
 			if data_sql.strip():
-				new_conn.executescript(data_sql)
+				_execute_statements(new_conn, data_sql)
 			# Reject a restore that would leave orphaned references. FK
 			# enforcement is off during import (circular nodes<->peers ref), so
 			# check explicitly before commit; a violation raises and the outer
@@ -697,13 +773,33 @@ def _apply_restored_backup(
 		restored_items.append(BACKUP_DATABASE_NAME)
 		_log.info("Restored database schema and configuration data")
 
-		if extracted_tsdb.exists():
-			target_tsdb = data_dir / _BACKUP_TSDB_DIRNAME
-			if target_tsdb.exists():
-				shutil.move(str(target_tsdb), str(rollback_dir / _BACKUP_TSDB_DIRNAME))
-			shutil.move(str(extracted_tsdb), str(target_tsdb))
-			restored_items.append(_BACKUP_TSDB_DIRNAME)
-			_log.info("Restored directory: %s", _BACKUP_TSDB_DIRNAME)
+		if restore_metrics:
+			staged_metrics = extracted_data / _BACKUP_METRICS_DIRNAME
+			target_metrics = data_dir / _BACKUP_METRICS_DIRNAME
+			rollback_metrics = rollback_dir / _BACKUP_METRICS_DIRNAME
+
+			had_metrics = target_metrics.exists()
+
+			def _swap_metrics() -> None:
+				if had_metrics:
+					# Atomic: the original is either still in place or completely in the rollback directory.
+					target_metrics.replace(rollback_metrics)
+				shutil.move(str(staged_metrics), str(target_metrics))
+				target_metrics.chmod(0o700)
+				for stored in target_metrics.iterdir():
+					stored.chmod(0o600)
+
+			def _undo_metrics() -> None:
+				if had_metrics and not rollback_metrics.exists():
+					return
+				if target_metrics.exists():
+					shutil.rmtree(target_metrics)
+				if had_metrics:
+					rollback_metrics.replace(target_metrics)
+
+			tsdb.swap_stores(target_metrics, _swap_metrics, _undo_metrics)
+			restored_items.append(_BACKUP_METRICS_DIRNAME)
+			_log.info("Restored directory: %s", _BACKUP_METRICS_DIRNAME)
 
 		restore_succeeded = True
 		_log.info("Restored %d items: %s", len(restored_items), ", ".join(restored_items))
@@ -714,14 +810,7 @@ def _apply_restored_backup(
 		try:
 			# Discard the freshly created DB (incl. its own new WAL/SHM) and
 			# restore the original database files as a unit.
-			_restore_sqlite_files_from_rollback(db_path, rollback_dir)
-
-			target_tsdb = data_dir / _BACKUP_TSDB_DIRNAME
-			rollback_tsdb = rollback_dir / _BACKUP_TSDB_DIRNAME
-			if rollback_tsdb.exists() and target_tsdb.exists():
-				shutil.rmtree(target_tsdb)
-			if rollback_tsdb.exists():
-				shutil.move(str(rollback_tsdb), str(target_tsdb))
+			_restore_sqlite_files_from_rollback(db_path, rollback_dir, discard_new=db_moved_aside)
 
 			_log.info("Rollback successful")
 		except Exception as rollback_error:
@@ -754,11 +843,8 @@ def _create_sqlite_snapshot(source: Path, target: Path) -> None:
 	"""
 	src = sqlite3.connect(str(source))
 	try:
-		dst = sqlite3.connect(str(target))
-		try:
-			src.backup(dst)
-		finally:
-			dst.close()
+		# verify=False keeps the earlier contract: a snapshot never fails on findings of the live database.
+		backup_to(src, target, verify=False)
 	finally:
 		src.close()
 
@@ -815,8 +901,7 @@ def _sqlite_value_to_sql(value: object) -> str:
 def _export_sqlite_data(db_path: Path) -> str:
 	"""Export INSERT statements for configuration tables (no ephemeral data).
 
-	Tables exported: schema_version, users, settings, interfaces, nodes, peers,
-	passkeys, node_interfaces.  Ephemeral tables (auth_tokens,
+	The exported tables are ``_BACKUP_DATA_TABLES``.  Ephemeral tables (auth_tokens,
 	passkey_challenges, login_attempts, node_commands) are intentionally
 	excluded.
 
@@ -855,84 +940,15 @@ def _add_bytes_to_tar(tar: tarfile.TarFile, arcname: str, data: bytes, mtime: in
 	tar.addfile(info, io.BytesIO(data))
 
 
-def _line_is_in_range(line: bytes, cutoff: datetime) -> bool:
-	"""Return True when a JSONL line's ``ts`` is >= *cutoff* (UTC-aware).
-
-	Unparseable lines are treated as out of range (the TSDB reader skips them).
-	"""
-	try:
-		ts = datetime.fromisoformat(json.loads(line)["ts"])
-	except ValueError, KeyError, TypeError:
-		return False
-	if ts.tzinfo is None:
-		ts = ts.replace(tzinfo=UTC)
-	return ts >= cutoff
-
-
-def _write_filtered_tsdb_file(src: Path, dst: Path, cutoff: datetime) -> bool:
-	"""Stream-filter one TSDB series file by timestamp into *dst*.
-
-	Reads line-by-line (so memory stays bounded regardless of file size),
-	preserving the source's plain/gzip encoding. Returns True if any in-range
-	line was written.
-	"""
-	is_gzip = src.suffix == ".gz"
-	opener = gzip.open if is_gzip else open
-	wrote = False
-	with opener(src, "rb") as inp, opener(dst, "wb") as out:
-		for line in inp:
-			stripped = line.strip()
-			if not stripped:
-				continue
-			if _line_is_in_range(stripped, cutoff):
-				out.write(stripped + b"\n")
-				wrote = True
-	return wrote
-
-
-def _export_tsdb_range_to_tar(
-	tar: tarfile.TarFile,
-	tsdb_dir: Path,
-	range_days: int,
-	now: datetime,
-) -> int:
-	"""Add TSDB series data within the last *range_days* to the archive.
-
-	Each series file (current ``.jsonl`` plus rotated ``.gz``/uncompressed
-	archives) is stream-filtered line-by-line by timestamp into a temp file and
-	only then added to the tar; memory use stays bounded even for 1y exports of
-	large rotated files. Files with no in-range points and internal marker files
-	(``.lock``/``.prune``/``.tmp``) are skipped. Returns the number of files
-	written.
-	"""
-	if not tsdb_dir.is_dir():
-		return 0
-
-	cutoff = now - timedelta(days=range_days)
-	written = 0
-
-	with tempfile.TemporaryDirectory() as tmpdir:
-		tmp_root = Path(tmpdir)
-		for path in sorted(tsdb_dir.rglob("*")):
-			if not path.is_file():
-				continue
-			if path.suffix in (".lock", ".prune", ".tmp"):
-				continue
-
-			tmp_file = tmp_root / path.name
-			try:
-				if not _write_filtered_tsdb_file(path, tmp_file, cutoff):
-					continue
-			except (OSError, EOFError) as exc:
-				_log.warning("Skipping unreadable/corrupt TSDB file %s: %s", path, exc)
-				continue
-
-			arcname = f"data/{_BACKUP_TSDB_DIRNAME}/{path.relative_to(tsdb_dir).as_posix()}"
-			tar.add(tmp_file, arcname=arcname)
-			written += 1
-
-	_log.debug("Added %d TSDB series file(s) within %dd to backup", written, range_days)
-	return written
+def _export_metrics_stores(tsdb_dir: Path, range_days: int, work_dir: Path) -> list[BackupMetricsFile]:
+	"""Write a consistent, range-limited copy of every metrics store into *work_dir*."""
+	entries: list[BackupMetricsFile] = []
+	for store in tsdb.Store:
+		dest = work_dir / f"{store.value}.db"
+		tsdb.export_store_range(tsdb_dir, store, dest, range_days)
+		entries.append(BackupMetricsFile(name=store.value, size=dest.stat().st_size, sha256=_sha256_file(dest)))
+	_log.debug("Exported %d metrics stores within %dd to backup", len(entries), range_days)
+	return entries
 
 
 def _create_backup_archive(
@@ -941,10 +957,10 @@ def _create_backup_archive(
 	secret_key: str,
 	options: BackupCreateOptions,
 ) -> tuple[Path, str, int]:
-	"""Create a schema-only backup archive (format v2).
+	"""Create a schema-and-data backup archive (format v3).
 
 	The archive contains a manifest, the SQLite DDL (no row data) and, when
-	requested, range-bounded TSDB metrics. No full database copy is included.
+	requested, range-bounded metrics stores. No full database copy is included.
 
 	Returns:
 		Tuple of (archive_path, filename, file_size)
@@ -958,25 +974,35 @@ def _create_backup_archive(
 	mtime = int(now.timestamp())
 
 	try:
-		manifest = BackupManifest(
-			format_version=_BACKUP_FORMAT_VERSION,
-			created_at=now.isoformat(),
-			database="schema_and_data",
-			include_tsdb_metrics=options.include_tsdb_metrics,
-			tsdb_range=options.tsdb_range if options.include_tsdb_metrics else None,
-		)
+		if not db_path.exists():
+			raise HTTPException(status_code=404, detail="Database not found")
 
-		with tarfile.open(tmp_path, mode="w:gz") as tar:
-			manifest_bytes = manifest.model_dump_json().encode("utf-8")
-			_add_bytes_to_tar(tar, _BACKUP_MANIFEST_MEMBER, manifest_bytes, mtime)
+		with tempfile.TemporaryDirectory() as work:
+			work_dir = Path(work)
+			metrics_files: list[BackupMetricsFile] = []
+			if options.include_tsdb_metrics:
+				metrics_files = _export_metrics_stores(
+					data_dir / _BACKUP_METRICS_DIRNAME,
+					BACKUP_TSDB_RANGE_DAYS[options.tsdb_range],
+					work_dir,
+				)
+			manifest = BackupManifest(
+				format_version=_BACKUP_FORMAT_VERSION,
+				created_at=now.isoformat(),
+				database="schema_and_data",
+				include_tsdb_metrics=options.include_tsdb_metrics,
+				tsdb_range=options.tsdb_range if options.include_tsdb_metrics else None,
+				metrics_format=_BACKUP_METRICS_FORMAT if metrics_files else None,
+				metrics_files=metrics_files,
+			)
 
-			if not db_path.exists():
-				raise HTTPException(status_code=404, detail="Database not found")
+			with tarfile.open(tmp_path, mode="w:gz") as tar:
+				manifest_bytes = manifest.model_dump_json().encode("utf-8")
+				_add_bytes_to_tar(tar, _BACKUP_MANIFEST_MEMBER, manifest_bytes, mtime)
 
-			# Export schema and data from one consistent snapshot rather than
-			# from the live database (see _create_sqlite_snapshot).
-			with tempfile.TemporaryDirectory() as snap_dir:
-				snapshot_path = Path(snap_dir) / "wirebuddy.snapshot.db"
+				# Export schema and data from one consistent snapshot rather than
+				# from the live database (see _create_sqlite_snapshot).
+				snapshot_path = work_dir / "wirebuddy.snapshot.db"
 				_create_sqlite_snapshot(db_path, snapshot_path)
 
 				schema_bytes = _export_sqlite_schema(snapshot_path).encode("utf-8")
@@ -987,13 +1013,8 @@ def _create_backup_archive(
 				_add_bytes_to_tar(tar, _BACKUP_DATA_MEMBER, data_bytes, mtime)
 				_log.debug("Added SQLite data (%d bytes) to backup", len(data_bytes))
 
-			if options.include_tsdb_metrics:
-				_export_tsdb_range_to_tar(
-					tar,
-					data_dir / _BACKUP_TSDB_DIRNAME,
-					BACKUP_TSDB_RANGE_DAYS[options.tsdb_range],
-					now,
-				)
+				for entry in metrics_files:
+					tar.add(work_dir / f"{entry.name}.db", arcname=f"data/{_BACKUP_METRICS_DIRNAME}/{entry.name}.db")
 
 		# Calculate HMAC signature
 		hmac_signature = _compute_backup_hmac(tmp_path, _derive_backup_hmac_secret(secret_key))
@@ -1024,14 +1045,36 @@ class BackupCreateOptions:
 	tsdb_range: BackupMetricsRange
 
 
+class BackupMetricsFile(BaseModel):
+	"""One metrics store file of a v3 backup with its recorded size and checksum."""
+
+	name: Literal["metrics", "network", "speedtest", "dns"]
+	size: int = Field(ge=0)
+	sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class BackupManifest(BaseModel):
 	"""Backup archive manifest (member ``backup.json``)."""
 
-	format_version: Literal[2]
+	format_version: Literal[2, 3]
 	created_at: str
 	database: Literal["schema_and_data"]
 	include_tsdb_metrics: bool
 	tsdb_range: BackupMetricsRange | None = None
+	metrics_format: Literal["tsdb-sqlite-v1"] | None = None
+	metrics_files: list[BackupMetricsFile] = Field(default_factory=list)
+
+	@model_validator(mode="after")
+	def _check_metrics_listing(self) -> BackupManifest:
+		"""A v3 backup with metrics lists every store exactly once; v2 and metric-less backups list none."""
+		names = [entry.name for entry in self.metrics_files]
+		if self.format_version == 2 or not self.include_tsdb_metrics:
+			if names or self.metrics_format is not None:
+				raise ValueError("manifest lists metrics files that this backup cannot contain")
+			return self
+		if self.metrics_format != _BACKUP_METRICS_FORMAT or sorted(names) != sorted(_METRICS_STORE_NAMES):
+			raise ValueError("manifest must list every metrics store exactly once")
+		return self
 
 
 class BackupSettingsResponse(BaseModel):
@@ -1069,6 +1112,7 @@ class BackupListItem(BaseModel):
 
 class RestoreResult(BaseModel):
 	restored: list[str]
+	skipped: list[str] = Field(default_factory=list)
 
 
 @router.get("/settings", response_model=BackupSettingsResponse)
@@ -1177,7 +1221,6 @@ def update_backup_settings(
 @router.post("/download")
 async def create_backup(
 	request: Request,
-	background_tasks: BackgroundTasks,
 	tsdb_range: str | None = Form(default=None),
 	admin: sqlite3.Row = Depends(require_admin),
 ):
@@ -1247,15 +1290,16 @@ async def create_backup(
 
 		archive_path = tmp_path
 
-		# Stream the file (conn is already closed)
-		def iter_file(path: Path):
-			with path.open("rb") as f:
-				yield from iter(lambda: f.read(1024 * 1024), b"")
+		# Unlinked while open: a client disconnect skips background tasks and would leave the archive behind.
+		archive = await asyncio.to_thread(archive_path.open, "rb")
+		archive_path.unlink(missing_ok=True)
 
-		# Guaranteed cleanup even on client disconnect
-		background_tasks.add_task(archive_path.unlink, missing_ok=True)
+		def iter_file():
+			with archive:
+				yield from iter(lambda: archive.read(1024 * 1024), b"")
+
 		response = StreamingResponse(
-			iter_file(archive_path),
+			iter_file(),
 			media_type="application/gzip",
 			headers={
 				"Content-Disposition": f'attachment; filename="{filename}"',
@@ -1312,7 +1356,7 @@ async def restore_backup(  # async: uses await for file I/O
 	background_tasks: BackgroundTasks,
 	password: str = Form(...),
 	file: UploadFile = File(...),
-	admin: sqlite3.Row = Depends(require_admin),
+	admin: sqlite3.Row = Depends(require_admin_without_connection),
 ):
 	"""Restore configuration from an uploaded backup.
 
@@ -1325,6 +1369,7 @@ async def restore_backup(  # async: uses await for file I/O
 	data_dir = request.app.state.cfg.data_dir
 	db_path = request.app.state.cfg.db_path
 	restored_items: list[str] = []
+	skipped_items: list[str] = []
 	conn: sqlite3.Connection | None = None
 	tmp_upload_path: Path | None = None
 
@@ -1383,7 +1428,7 @@ async def restore_backup(  # async: uses await for file I/O
 							detail="Failed to extract backup archive",
 						)
 
-					# Reject anything that is not a supported schema-only (v2) backup
+					# Reject anything that is not a supported (v2 or v3) backup
 					manifest = await _run_blocking(
 						_read_backup_manifest,
 						tmp_path,
@@ -1433,6 +1478,18 @@ async def restore_backup(  # async: uses await for file I/O
 						timeout=_DB_INTEGRITY_CHECK_TIMEOUT_SECONDS,
 						operation="validate restored backup data",
 					)
+					# Verify the metrics stores before anything live changes; a failure is HTTP 400.
+					metrics_dir = await _run_blocking(
+						_verify_metrics_part,
+						extracted_data,
+						manifest,
+						# No timeout: the files live in the TemporaryDirectory of this block.
+						timeout=None,
+						operation="verify backup metrics",
+					)
+					skipped_items = _restore_notices(manifest)
+					for notice in skipped_items:
+						_log.warning("Backup restore: %s", notice)
 					_log.info("Restoring configuration backup (format v%d)", manifest.format_version)
 
 					with acquire_restore_guard(data_dir):
@@ -1452,6 +1509,7 @@ async def restore_backup(  # async: uses await for file I/O
 								schema_sql,
 								data_sql,
 								timeout=None,
+								restore_metrics=metrics_dir is not None,
 								operation="apply restored backup",
 							)
 							if not restored_items:
@@ -1491,9 +1549,12 @@ async def restore_backup(  # async: uses await for file I/O
 
 	background_tasks.add_task(restart_app)
 
+	message = "Backup restored successfully. Application is restarting..."
+	if skipped_items:
+		message = f"{message} {' '.join(skipped_items)}"
 	return OkResponse[RestoreResult](
-		message="Backup restored successfully. Application is restarting...",
-		data=RestoreResult(restored=restored_items),
+		message=message,
+		data=RestoreResult(restored=restored_items, skipped=skipped_items),
 	)
 
 

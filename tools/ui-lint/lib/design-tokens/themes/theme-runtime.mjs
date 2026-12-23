@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/design-tokens/themes/theme-runtime.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 import { THEME_REGISTRY, buildThemeOverlay } from './overlays.mjs';

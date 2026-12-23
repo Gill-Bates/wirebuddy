@@ -2,6 +2,7 @@
 #
 # docker/healthcheck.sh
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 # Probes /ready on exactly the transport this container start serves, as
@@ -31,17 +32,24 @@ case "$PORT" in
 esac
 [ -n "$HOST" ] || exit 1
 
+# An IPv6 literal (::1, ::) needs brackets in a URL.
+case "$HOST" in
+    *:*) URL_HOST="[${HOST}]" ;;
+    *) URL_HOST="$HOST" ;;
+esac
+
+# --noproxy: an inherited HTTP(S)_PROXY must not route the local probe elsewhere.
 case "$SCHEME" in
     http)
-        exec curl --fail --silent --show-error --max-time 5 \
-            "http://${HOST}:${PORT}/ready"
+        exec curl --fail --silent --show-error --max-time 5 --noproxy '*' \
+            "http://${URL_HOST}:${PORT}/ready"
         ;;
     https)
         # --insecure is fine here: the probe targets the local listener to check
         # readiness, not the public server identity, and the certificate may be
         # self-signed.
-        exec curl --fail --silent --show-error --max-time 5 --insecure \
-            "https://${HOST}:${PORT}/ready"
+        exec curl --fail --silent --show-error --max-time 5 --noproxy '*' --insecure \
+            "https://${URL_HOST}:${PORT}/ready"
         ;;
     *)
         exit 1

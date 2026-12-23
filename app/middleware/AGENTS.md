@@ -1,5 +1,5 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-21 | Updated: 2026-11-22 -->
+<!-- Generated: 2026-09-21 | Updated: 2026-12-22 -->
 
 # middleware
 
@@ -28,7 +28,7 @@ CSRF protection for UI and cookie-authenticated API requests, the only middlewar
 ## Dependencies
 
 ### Internal
-- `app/main.py` (registration), `app/api/frontend_shared.py` (token provisioning).
+- `app/main.py` (registration), `app/api/frontend_shared.py` (token provisioning), `app/api/auth.py` (lazy `_is_https` for the cookie's `Secure` flag).
 
 ### External
 - Starlette, FastAPI.

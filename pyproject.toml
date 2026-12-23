@@ -13,15 +13,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wirebuddy"
-# The one place the release version lives. app/utils/version.py reads it back
-# at runtime, the release workflow validates the git tag against it, and
-# docker/Dockerfile copies this file into the image so the About page reports
-# the same number the tag was cut from.
-version = "2.0.1"
+version = "2.1.0"
+requires-python = ">=3.14,<3.15"
+license = "MPL-2.0"
 description = "Self-hosted WireGuard management with DNS ad-blocking, multi-node clusters and traffic analytics"
 readme = "README.md"
-requires-python = ">=3.14"
-license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Gill-Bates" }]
 keywords = ["wireguard", "vpn", "fastapi", "dns", "ad-blocking", "unbound", "self-hosted"]
@@ -38,31 +34,31 @@ classifiers = [
 # the private packages by git tag. Only uv.lock fixes the full transitive set,
 # so reproducible installs go through `uv sync --locked`.
 dependencies = [
-    "gillbates-country-flags @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-country-flags-v0.1.0#subdirectory=packages/country-flags",
-    "gillbates-geoip @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-geoip-v0.10.0#subdirectory=packages/geoip",
-    "gillbates-logging @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-logging-v0.10.0#subdirectory=packages/logging",
-    "gillbates-public-ip @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-public-ip-v0.10.0#subdirectory=packages/public-ip",
-    "gillbates-shutdown-handler @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-shutdown-handler-v0.10.0#subdirectory=packages/shutdown-handler",
-    "gillbates-speedtest @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-speedtest-v0.10.0#subdirectory=packages/speedtest",
-    "aiosqlite==0.22.1",
-    "cbor2==6.3.0",
+    "gillbates-auth-toolkit[passkeys] @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-auth-toolkit-v0.3.3#subdirectory=packages/auth-toolkit",
+    "gillbates-country-flags @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-country-flags-v0.6.2#subdirectory=packages/country-flags",
+    "gillbates-geoip @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-geoip-v0.17.0#subdirectory=packages/geoip",
+    "gillbates-github-release-checker @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-github-release-checker-v0.3.5#subdirectory=packages/github-release-checker",
+    "gillbates-logging @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-logging-v0.17.5#subdirectory=packages/logging",
+    "gillbates-public-ip @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-public-ip-v0.14.2#subdirectory=packages/public-ip",
+    "gillbates-shutdown-handler @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-shutdown-handler-v0.15.3#subdirectory=packages/shutdown-handler",
+    "gillbates-smtp-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-smtp-client-v0.14.1#subdirectory=packages/smtp-client",
+    "gillbates-speedtest @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-speedtest-v0.16.2#subdirectory=packages/speedtest",
+    "gillbates-sqlite-toolkit @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-sqlite-toolkit-v0.6.3#subdirectory=packages/sqlite-toolkit",
+    "gillbates-tsdb-sqlite @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-tsdb-sqlite-v0.2.6#subdirectory=packages/tsdb-sqlite",
     "cryptography==51.0.1",
     "email-validator==2.4.0",
-    "fastapi==0.168.0",
-    "httpx[http2]==0.29.0",
+    "fastapi==0.168.4",
+    "httpx2[http2]==2.18.2",
     "jinja2==3.1.6",
     "markdown==3.11.4",
     "nh3==0.3.8",
     "Pillow==13.0.0",
     "pydantic==2.14.4",
-    "pydantic-settings==2.16.4",
-    "pyotp==2.12.5",
-    "python-multipart==0.0.34",
-    "qrcode[pil]==8.2",
+    "python-multipart==0.0.37",
+    "qrcode[pil]==8.3.1",
     # Imported directly (middleware, responses); pinned to the version FastAPI resolves to.
-    "starlette==1.10.0",
-    "uvicorn[standard]==0.56.0",
-    "webauthn==3.0.1",
+    "starlette==1.11.2",
+    "uvicorn[standard]==0.58.0",
 ]
 
 
@@ -70,16 +66,12 @@ dependencies = [
 # installs `docs` alone, without the private runtime dependencies or a token.
 [dependency-groups]
 dev = [
-    "httpx2==2.18.1",
     "pytest==9.2.0",
-    "pytest-asyncio==1.5.0",
     "pytest-cov==7.1.0",
-    "questionary==2.1.1",
-    "ruff==0.17.7",
+    "ruff==0.17.8",
 ]
 docs = [
-    
-    "zensical==0.1.6",
+    "zensical==0.1.7",
 ]
 
 [project.urls]
@@ -113,7 +105,7 @@ exclude = ["app.static*", "app.templates*"]
 line-length = 160
 target-version = "py314"
 # A different local ruff must not silently produce other results than the CI gate.
-required-version = "==0.17.7"
+required-version = "==0.17.8"
 extend-exclude = ["data", "dev-data", "site"]
 
 [tool.ruff.lint]
@@ -318,7 +310,6 @@ testpaths = ["tests"]
 pythonpath = ["."]
 python_files = ["test_*.py"]
 addopts = "-q --strict-markers --strict-config"
-asyncio_default_fixture_loop_scope = "function"
 
 [tool.coverage.run]
 source = ["app"]

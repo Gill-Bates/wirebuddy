@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/rules/component/dashboard-light-surfaces.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Rule: Dashboard KPI cards must use a light surface in the light theme.

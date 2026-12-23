@@ -1,5 +1,5 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-21 | Updated: 2026-11-22 -->
+<!-- Generated: 2026-09-21 | Updated: 2026-12-22 -->
 # docs
 
 ## Purpose
@@ -10,7 +10,7 @@ Sources of the WireBuddy documentation site, built with Zensical (`classic` vari
 |------|-------------|
 | `index.md` | Landing page (`hide: navigation`): what WireBuddy is, key features, quick start snippet, screenshots, security pointer to the Security Overview, community buttons |
 | `troubleshooting.md` | Symptom-driven fixes: container start, web UI/reverse proxy, built-in HTTPS, peer handshake, no internet through tunnel, DNS, empty traffic/GeoIP analytics, database checks and backups, login/TOTP/passkeys, Let's Encrypt, bug-report data |
-| `stylesheets/extra.css` | Supplies the `custom` primary/accent palette of `zensical.toml` (WireBuddy red, taken from `app/static/css/style.css`), light-red links and app-matching backgrounds in the dark scheme, grid-card and admonition tweaks |
+| `stylesheets/extra.css` | Site design (header/tabs gradient, content card, hero, cards) and the `custom` palette of `zensical.toml` for both schemes, with colours taken from `app/static/css/style.css`; system font stack |
 | `assets/favicon.png` | Site favicon |
 
 ## Subdirectories
@@ -33,7 +33,7 @@ Sources of the WireBuddy documentation site, built with Zensical (`classic` vari
 - Keep docs in sync with behaviour: env vars (`app/`), ports and volumes (`docker/`), API routes (`app/api/`).
 
 ### Testing Requirements
-- `zensical build --config-file zensical.toml --strict --clean` from the repository root (docs extra from `pyproject.toml`); CI also runs lychee link checks on the built site.
+- `zensical build --config-file zensical.toml --strict --clean` from the repository root (`docs` dependency group of `pyproject.toml`); CI also runs lychee link checks on the built site.
 
 ### Common Patterns
 - Task-oriented Markdown with fenced shell/YAML examples, admonitions, "Next Steps" links at the end of guides.
@@ -41,9 +41,9 @@ Sources of the WireBuddy documentation site, built with Zensical (`classic` vari
 ## Dependencies
 
 ### Internal
-- Root `zensical.toml`, `CHANGELOG.md`, `LICENSE`, `pyproject.toml` (docs extra), `.github/workflows/docs-build.yml`; `index.md` loads logos and screenshots from `.github/img/` through `raw.githubusercontent.com/.../main/` URLs, so new images render only after they reach `main`.
+- Root `zensical.toml`, `CHANGELOG.md`, `LICENSE`, `pyproject.toml` (`docs` group), `.github/workflows/docs-build.yml`; `index.md` loads logos and screenshots from `.github/img/` through `raw.githubusercontent.com/.../main/` URLs, so new images render only after they reach `main`.
 
 ### External
-- Zensical (pinned in the `docs` extra of `pyproject.toml`; built-in search and minify plugins), GitHub Pages, lychee. No MkDocs plugins: Zensical does not load them, so page revision dates (`git-revision-date-localized`) are not available.
+- Zensical (pinned in the `docs` group of `pyproject.toml`; `zensical.toml` enables the search, minify and `git-revision-date-localized` plugins, the last needs the full Git history), GitHub Pages, lychee.
 
 <!-- MANUAL: Any manually added notes below this line are preserved on regeneration -->

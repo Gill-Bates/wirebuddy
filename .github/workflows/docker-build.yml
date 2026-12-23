@@ -6,8 +6,7 @@
 #   smoke-test both architectures, Trivy-scan, push the architecture images,
 #   assemble a candidate index, verify and promote it to the version tag (and
 #   `latest`), clean up and prune Docker Hub tags and publish the GitHub Release.
-# Related: ci.yml (gate, called below), security.yml (weekly rescan of the
-#   published image), docs-build.yml (rebuilds after a release);
+# Related: ci.yml (gate, called below), docs-build.yml (rebuilds after a release);
 #   .github/scripts/release_tags.py, toolchain_parity.py, release_notes.py,
 #   release_publish.cjs; .github/workflows/AGENTS.md.
 #
@@ -52,22 +51,21 @@ jobs:
     permissions:
       contents: read
     secrets:
-      # Read access to the private gillbates-* git dependencies.
+      # Read access to the private gillbates-* git dependencies; only the wheels job of ci.yml uses it.
       RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
 
   meta:
     name: Validate build metadata
-    # Named, not ubuntu-latest: this job resolves the versions both
+    # Named, not a moving label: this job resolves the versions both
     # architectures are then built against, so a runner image that can differ
     # between two runs is exactly the kind of unannounced change the resolution
     # steps below exist to rule out.
     runs-on: ubuntu-26.04
     timeout-minutes: 10
-    # Holds the Docker Hub credentials of the is_newest listing. Every job that
-    # touches registry or release credentials references this environment, so a
-    # deployment rule on it (tags v* only) guards all of them.
+    # This job uses Docker Hub credentials after validating the source metadata.
     environment: release
     permissions:
+      actions: read
       contents: read
     env:
       SOURCE_BRANCH: ${{ inputs.branch || '' }}
@@ -83,18 +81,28 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
       is_newest: ${{ steps.newest.outputs.is_newest }}
-      python_base: ${{ steps.rolling.outputs.python_base }}
       wireguard_tools_ref: ${{ steps.rolling.outputs.wireguard_tools_ref }}
+      librespeed_cli_version: ${{ steps.rolling.outputs.librespeed_cli_version }}
       matrix: ${{ steps.matrix.outputs.matrix }}
       arches: ${{ steps.matrix.outputs.arches }}
 
     steps:
-      - name: Checkout repository
+      - name: Checkout release scripts
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: .github/scripts
+
+      - name: Checkout selected source metadata
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
           ref: ${{ inputs.branch && format('refs/heads/{0}', inputs.branch) || github.sha }}
           fetch-depth: 0
+          path: source
+          sparse-checkout: /pyproject.toml
+          sparse-checkout-cone-mode: false
 
       # tomllib (stdlib) reads the version back out of pyproject.toml below and
       # the release scripts need 3.14; pinned so the runner's system Python
@@ -104,40 +112,15 @@ jobs:
         with:
           python-version: '3.14'
 
-      - name: Agent banner and job temp directory
-        run: python3 .github/scripts/ci_job_setup.py
-
-      - name: Validate Docker Hub secrets
-        env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          : "${DOCKERHUB_USERNAME:?Missing DOCKERHUB_USERNAME secret}"
-          : "${DOCKERHUB_TOKEN:?Missing DOCKERHUB_TOKEN secret}"
-
       - name: Validate and set build metadata
         id: meta
-        env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
           set -euo pipefail
 
-          if ! echo "$DOCKERHUB_USERNAME" | grep -qE '^[a-z0-9][a-z0-9_-]{2,}$'; then
-            echo "ERROR: Invalid Docker Hub username/namespace: '$DOCKERHUB_USERNAME'"
-            exit 1
-          fi
-
-          if [ ! -f pyproject.toml ]; then
-            echo "ERROR: pyproject.toml not found"
-            exit 1
-          fi
-
-          # pyproject.toml [project] version is the single source of truth -
-          # app/utils/version.py reads the same key at runtime.
-          VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])' | tr -d '[:space:]')"
-          if [ -z "$VERSION" ]; then
-            echo "ERROR: pyproject.toml has no [project] version"
+          # Read branch-controlled metadata as a Git blob without importing from that checkout.
+          VERSION="$(git -C source show HEAD:pyproject.toml | python3 -I -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["project"]["version"])')"
+          if [[ -z "$VERSION" || "$VERSION" == *$'\n'* || "$VERSION" == *$'\r'* ]]; then
+            echo "ERROR: pyproject.toml must contain a single-line [project] version."
             exit 1
           fi
 
@@ -173,8 +156,8 @@ jobs:
               exit 1
             fi
 
-            git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
-            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            git -C source fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+            if ! git -C source merge-base --is-ancestor HEAD origin/main; then
               echo "ERROR: ${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not contained in main."
               echo "Merge the release commit into main first, then tag that commit."
               exit 1
@@ -192,13 +175,29 @@ jobs:
 
           {
             echo "mode=${MODE}"
-            echo "source_sha=$(git rev-parse HEAD)"
+            echo "source_sha=$(git -C source rev-parse HEAD)"
             echo "override=${OVERRIDE_IMAGE}"
             echo "apt_cache_date=${APT_CACHE_DATE}"
             echo "build_date=${BUILD_DATE}"
             echo "tag=${TAG}"
             echo "version=${VERSION}"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+
+      - name: Validate Docker Hub secrets
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${DOCKERHUB_USERNAME:?Missing DOCKERHUB_USERNAME secret}"
+          : "${DOCKERHUB_TOKEN:?Missing DOCKERHUB_TOKEN secret}"
+          if [[ ! "$DOCKERHUB_USERNAME" =~ ^[a-z0-9][a-z0-9_-]{2,}$ ]]; then
+            echo "ERROR: Invalid Docker Hub username/namespace."
+            exit 1
+          fi
 
       - name: Check that the Docker Hub version is available
         if: env.OVERRIDE_IMAGE != 'true'
@@ -231,7 +230,7 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
-          if git show-ref --verify --quiet "refs/tags/v${VERSION}"; then
+          if git -C source show-ref --verify --quiet "refs/tags/v${VERSION}"; then
             echo "ERROR: Git tag v${VERSION} already exists; enable override to replace it."
             exit 1
           fi
@@ -245,10 +244,40 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: python3 .github/scripts/release_tags.py check-override-safe
 
+      # An earlier override may have stopped after removing the old tags; their digests
+      # are then only in its snapshot, so this run carries them forward.
+      - name: Find the snapshot of the previous override
+        id: previous_snapshot
+        if: env.OVERRIDE_IMAGE == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { findPreviousSnapshotRunId } = require('./.github/scripts/prune-replaced-image.cjs');
+            const runId = await findPreviousSnapshotRunId({
+              github,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              name: 'dockerhub-before-override',
+              currentRunId: context.runId,
+            });
+            core.info(runId ? `Carrying forward the snapshot of run ${runId}.` : 'No earlier snapshot to carry forward.');
+            core.setOutput('run_id', runId ? String(runId) : '');
+
+      - name: Download the previous snapshot
+        if: env.OVERRIDE_IMAGE == 'true' && steps.previous_snapshot.outputs.run_id != ''
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: dockerhub-before-override
+          path: ${{ runner.temp }}/previous-snapshot
+          run-id: ${{ steps.previous_snapshot.outputs.run_id }}
+          github-token: ${{ github.token }}
+
       - name: Snapshot all tagged Docker Hub manifests
         if: env.OVERRIDE_IMAGE == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
+          PREVIOUS_SNAPSHOT_PATH: ${{ runner.temp }}/previous-snapshot/dockerhub-snapshot.json
+          PREVIOUS_SNAPSHOT_RUN_ID: ${{ steps.previous_snapshot.outputs.run_id }}
           IMAGE_NAME: ${{ format('{0}/wirebuddy', secrets.DOCKERHUB_USERNAME) }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -257,14 +286,23 @@ jobs:
         with:
           script: |
             const fs = require('node:fs');
-            const { snapshotDockerHub } = require('./.github/scripts/prune-replaced-image.cjs');
-            const snapshot = await snapshotDockerHub({
+            const { snapshotDockerHub, carryForwardDigests } = require('./.github/scripts/prune-replaced-image.cjs');
+            let snapshot = await snapshotDockerHub({
               imageName: process.env.IMAGE_NAME,
               username: process.env.DOCKERHUB_USERNAME,
               password: process.env.DOCKERHUB_TOKEN,
               version: process.env.SOURCE_SHA,
               log: (message) => core.info(message),
             });
+            if (process.env.PREVIOUS_SNAPSHOT_RUN_ID) {
+              // A found run whose snapshot is missing or unreadable must stop the run, or the old digests are lost.
+              if (!fs.existsSync(process.env.PREVIOUS_SNAPSHOT_PATH)) {
+                throw new Error(`Snapshot of run ${process.env.PREVIOUS_SNAPSHOT_RUN_ID} was downloaded but ${process.env.PREVIOUS_SNAPSHOT_PATH} is missing.`);
+              }
+              snapshot = carryForwardDigests(snapshot, JSON.parse(fs.readFileSync(process.env.PREVIOUS_SNAPSHOT_PATH, 'utf8')));
+            } else {
+              core.info('No previous snapshot, nothing to carry forward.');
+            }
             fs.writeFileSync(process.env.SNAPSHOT_PATH, JSON.stringify(snapshot));
             core.info(`Captured ${snapshot.tags.length} tags and ${snapshot.digests.length} manifest digests.`);
 
@@ -285,19 +323,10 @@ jobs:
       # in the two halves of one manifest.
       - name: Resolve rolling toolchain versions
         id: rolling
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-
-          # The base image by digest, so both architectures build on the same
-          # multi-arch index even if a new python:3.14-slim is pushed mid-run.
-          python_base="python:3.14-slim"
-          digest="$(docker buildx imagetools inspect "$python_base" \
-            --format '{{.Manifest.Digest}}')"
-          case "$digest" in
-            sha256:*) ;;
-            *) echo "ERROR: could not resolve a digest for ${python_base}"; exit 1 ;;
-          esac
-          python_base="python:3.14-slim@${digest}"
 
           # wireguard-tools master -> one commit SHA, compiled on both
           # architectures by docker/Dockerfile.
@@ -307,19 +336,52 @@ jobs:
             exit 1
           fi
 
+          # librespeed-cli: the newest stable upstream release (the API's
+          # releases/latest skips drafts and prereleases). The build fails here,
+          # before any image work, unless both architecture archives and
+          # checksums.txt exist and checksums.txt lists both archives.
+          release_json="$RUNNER_TEMP/librespeed-release.json"
+          curl -fsS --retry 3 --max-time 30 \
+            --header "Authorization: Bearer ${GITHUB_TOKEN}" \
+            --header "Accept: application/vnd.github+json" \
+            --output "$release_json" \
+            https://api.github.com/repos/librespeed/speedtest-cli/releases/latest
+          librespeed_tag="$(jq -r 'select(.draft == false and .prerelease == false) | .tag_name' "$release_json")"
+          if [[ ! "$librespeed_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: could not resolve a stable librespeed-cli release (got '${librespeed_tag}')"
+            exit 1
+          fi
+          librespeed_cli_version="${librespeed_tag#v}"
+          for asset in "librespeed-cli_${librespeed_cli_version}_linux_amd64.tar.gz" \
+                       "librespeed-cli_${librespeed_cli_version}_linux_arm64.tar.gz" \
+                       checksums.txt; do
+            if ! jq -e --arg name "$asset" '.assets | any(.name == $name)' "$release_json" > /dev/null; then
+              echo "ERROR: librespeed-cli ${librespeed_tag} has no release asset ${asset}"
+              exit 1
+            fi
+          done
+          curl -fsSL --retry 3 --max-time 30 --output "$RUNNER_TEMP/librespeed-checksums.txt" \
+            "https://github.com/librespeed/speedtest-cli/releases/download/${librespeed_tag}/checksums.txt"
+          for arch in amd64 arm64; do
+            if ! grep -Eq "^[0-9a-f]{64}[[:space:]]+\*?librespeed-cli_${librespeed_cli_version}_linux_${arch}\.tar\.gz$" \
+              "$RUNNER_TEMP/librespeed-checksums.txt"; then
+              echo "ERROR: checksums.txt of librespeed-cli ${librespeed_tag} lists no sha256 for linux_${arch}"
+              exit 1
+            fi
+          done
           {
-            echo "python_base=${python_base}"
             echo "wireguard_tools_ref=${wireguard_tools_ref}"
+            echo "librespeed_cli_version=${librespeed_cli_version}"
           } >> "$GITHUB_OUTPUT"
 
           echo "Resolved once for every architecture:"
-          echo "  python base      : ${python_base}"
           echo "  wireguard-tools  : ${wireguard_tools_ref}"
+          echo "  librespeed-cli   : ${librespeed_cli_version}"
 
       # The only place architectures are declared. Both run on native runners -
       # no QEMU - because both compile wireguard-tools from source. Both runners
-      # name an image rather than following ubuntu-latest; if the arm64 job
-      # starts queueing for capacity, ubuntu-24.04-arm is the fallback.
+      # name a concrete OS-version image on the same Ubuntu version; the
+      # label changes only together with the workflows, tests and AGENTS.md.
       # release_tags.py checks the list against the architectures every release
       # must carry, and the candidate, parity and cleanup steps take their
       # expected architectures from this output, never from downloaded artifacts.
@@ -356,7 +418,7 @@ jobs:
       matrix: ${{ fromJSON(needs.meta.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
-    # Holds the Docker Hub credentials of the base-image pull and the push.
+    # Holds the Docker Hub credentials for pushing the scanned image.
     environment: release
     # No actions: write. The gha cache backend authenticates with the runner's
     # cache token (ACTIONS_RUNTIME_TOKEN), not with GITHUB_TOKEN.
@@ -373,12 +435,19 @@ jobs:
       CONTAINER_NAME: ${{ format('wirebuddy-test-{0}', matrix.arch) }}
 
     steps:
-      - name: Checkout repository
+      - name: Checkout release scripts
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+          ref: ${{ github.workflow_sha }}
+
+      - name: Checkout build source
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
           ref: ${{ needs.meta.outputs.source_sha }}
-          fetch-depth: 1
+          path: source
 
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
@@ -393,28 +462,28 @@ jobs:
         with:
           cache-binary: false
 
-      # Logged in only for the authenticated base-image pull during the build and
-      # again right before the push; the third-party Trivy action runs in
-      # between with no registry credentials on the runner.
-      - name: Log in to Docker Hub (build)
-        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+      # Same run and commit as the gate (ci.yml job `wheels`), so these are the wheels its tests used.
+      - name: Download the tested wheels
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      # PYTHON_BASE, WIREGUARD_TOOLS_REF and APT_CACHE_DATE are the rolling
+          name: wheels-${{ matrix.arch }}
+          path: ${{ runner.temp }}/wheel-artifact
+      # Hash list verified on the runner before anything uses the artifact; only its wheels
+      # subdirectory becomes the build context.
+      - name: Verify the wheel artifact
+        run: python3 source/tools/private_wheels.py --lock source/uv.lock verify "$RUNNER_TEMP/wheel-artifact" >/dev/null
+      # WIREGUARD_TOOLS_REF, LIBRESPEED_CLI_VERSION and APT_CACHE_DATE are the rolling
       # inputs the meta job resolved once; passing them here keeps the two
       # architectures' toolchains and layer caches identical. The parity gate
       # in create-manifest checks that it worked. The gha cache is scoped per
       # arch and written only by this tag-triggered job, so no lower-trust run
       # (PR, branch) feeds the release cache. The private gillbates-* packages
-      # are read through the BuildKit secret python_libraries_token, never a
-      # build arg.
+      # are the wheels the CI gate of this run built and tested (named context
+      # `wheels`); the build holds no token and builds no wheel.
       - name: Build image for smoke tests
         env:
-          PYTHON_BASE: ${{ needs.meta.outputs.python_base }}
           WIREGUARD_TOOLS_REF: ${{ needs.meta.outputs.wireguard_tools_ref }}
+          LIBRESPEED_CLI_VERSION: ${{ needs.meta.outputs.librespeed_cli_version }}
           APT_CACHE_DATE: ${{ needs.meta.outputs.apt_cache_date }}
           APP_VERSION: ${{ needs.meta.outputs.tag }}
           BUILD_DATE: ${{ needs.meta.outputs.build_date }}
@@ -422,10 +491,8 @@ jobs:
           BUILD_ID: ''
           BUILD_INTENT: ''
           BUILD_INPUTS: ''
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         run: |
           set -euo pipefail
-          : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret}"
           docker buildx build \
             --pull \
             --platform "$PLATFORM" \
@@ -433,9 +500,9 @@ jobs:
             --load \
             --cache-from "type=gha,scope=${ARCH}" \
             --cache-to "type=gha,mode=max,scope=${ARCH}" \
-            --secret id=python_libraries_token,env=RELEASE_TOKEN \
-            --build-arg "PYTHON_BASE=${PYTHON_BASE}" \
+            --build-context "wheels=${RUNNER_TEMP}/wheel-artifact/wheels" \
             --build-arg "WIREGUARD_TOOLS_REF=${WIREGUARD_TOOLS_REF}" \
+            --build-arg "LIBRESPEED_CLI_VERSION=${LIBRESPEED_CLI_VERSION}" \
             --build-arg "APT_CACHE_DATE=${APT_CACHE_DATE}" \
             --build-arg "APP_VERSION=${APP_VERSION}" \
             --build-arg "BUILD_DATE=${BUILD_DATE}" \
@@ -444,14 +511,19 @@ jobs:
             --build-arg "BUILD_INTENT=${BUILD_INTENT}" \
             --build-arg "BUILD_INPUTS=${BUILD_INPUTS}" \
             -t "$TEST_IMAGE" \
-            -f docker/Dockerfile \
-            .
+            -f source/docker/Dockerfile \
+            source
 
-      - name: Log out of Docker Hub
-        if: always()
-        run: docker logout
+      # Every later check and the push refer to this ID, not to the mutable tag.
+      - name: Record image ID
+        id: image
+        env:
+          IMAGE_REF: ${{ env.TEST_IMAGE }}
+        run: python3 .github/scripts/release_tags.py record-image-id
 
       - name: Smoke test (Master mode)
+        env:
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
         run: |
           set -euo pipefail
 
@@ -465,7 +537,7 @@ jobs:
             --platform "${PLATFORM}" \
             -e WIREBUDDY_SECRET_KEY="ci-smoke-test-key-not-for-production" \
             -e WIREBUDDY_SKIP_NETWORK_CHECK="1" \
-            "${TEST_IMAGE}"
+            "${IMAGE_ID}"
 
           echo "Waiting for in-container health endpoint..."
           for i in $(seq 1 45); do
@@ -492,12 +564,31 @@ jobs:
           docker ps -a -f name="${CONTAINER_NAME}"
           exit 1
 
+      # The verified checker of the artifact checks the recorded image ID before anything imports the
+      # private packages: read-only mounts, no network, the image's own Python.
+      - name: Verify private packages ship compiled code only
+        env:
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
+        run: |
+          set -euo pipefail
+          python3 source/tools/private_wheels.py --lock source/uv.lock expected > "$RUNNER_TEMP/expected-private.txt"
+          site=/usr/local/lib/python3.14/site-packages
+          docker run --rm --network none --platform "${PLATFORM}" --entrypoint python \
+            -v "$RUNNER_TEMP/wheel-artifact/checker:/check:ro" -v "$RUNNER_TEMP/expected-private.txt:/expected.txt:ro" \
+            "$IMAGE_ID" /check/check_private_packages.py tree "$site" \
+            --expected /expected.txt --local-wheel-prefix file:///tmp/libs-wheels/
+          docker run --rm --network none --platform "${PLATFORM}" --entrypoint python \
+            -v "$PWD/source/tools/private_wheels.py:/check/private_wheels.py:ro" \
+            "$IMAGE_ID" /check/private_wheels.py imports "$site" >/dev/null
+
       - name: Smoke test (Node mode)
+        env:
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
         run: |
           set -euo pipefail
 
           echo "Testing node daemon module import..."
-          docker run --rm --platform "${PLATFORM}" --entrypoint python "${TEST_IMAGE}" \
+          docker run --rm --platform "${PLATFORM}" --entrypoint python "${IMAGE_ID}" \
             -c "from app.node.daemon import run, main; print('✓ Node daemon module imports OK')"
 
           echo "Testing node mode startup (expecting graceful exit)..."
@@ -507,7 +598,7 @@ jobs:
             -e SERVER_MODE=node \
             -e LOG_LEVEL=DEBUG \
             -e WIREBUDDY_SECRET_KEY="ci-node-test-key" \
-            "${TEST_IMAGE}" 2>&1) || EXIT_CODE=$?
+            "${IMAGE_ID}" 2>&1) || EXIT_CODE=$?
 
           if [ "$EXIT_CODE" -eq 1 ] && echo "$LOGS" | grep -Eq "ENROLLMENT_TOKEN|enrollment token"; then
             echo "✓ Node mode: Startup path OK (expected exit: missing enrollment token)"
@@ -530,16 +621,19 @@ jobs:
       # no build arg can reveal. bash overrides the entrypoint because
       # entrypoint.sh would otherwise boot the whole application.
       - name: Record toolchain versions (${{ matrix.arch }})
+        env:
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
         run: |
           set -euo pipefail
           mkdir -p toolchain
 
           docker run --rm --platform "${PLATFORM}" \
-            --entrypoint bash "${TEST_IMAGE}" -c '
+            --entrypoint bash "${IMAGE_ID}" -c '
               set -euo pipefail
               printf "python=%s\n" "$(python -c "import platform; print(platform.python_version())")"
               printf "wireguard_tools=%s\n" "$(wg --version | awk "{print \$2}")"
               printf "unbound=%s\n" "$(unbound -V 2>&1 | awk "/^Version/ {print \$2}")"
+              printf "librespeed_cli=%s\n" "$(librespeed-cli --version | awk "{print \$2}")"
               printf "sqlite3=%s\n" "$(sqlite3 --version | awk "{print \$1}")"
               printf "iptables=%s\n" "$(iptables --version | awk "{print \$2}")"
               printf "openssl=%s\n" "$(openssl version | awk "{print \$2}")"
@@ -561,44 +655,46 @@ jobs:
           if-no-files-found: error
 
       - name: Tag image for push
-        run: docker tag "${TEST_IMAGE}" "${IMAGE_NAME}:${BUILD_REF}-${ARCH}"
+        env:
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
+        run: docker tag "${IMAGE_ID}" "${IMAGE_NAME}:${BUILD_REF}-${ARCH}"
 
       - name: Trivy vulnerability scan
         id: trivy
-        # Pinned to an immutable commit SHA, not a mutable ref. In March 2026
-        # (GHSA-69fq-xp46-6x23) an attacker force-pushed 76 of 77 trivy-action
-        # tags to a credential-stealing commit; this step runs between the two
-        # Docker Hub logins, so a compromised action sees no credentials.
+        # Pin the action (GHSA-69fq-xp46-6x23) and keep registry login after the scan.
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          # A 404 from the default Google mirror stops Trivy before it can fall back.
+          TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2,public.ecr.aws/aquasecurity/trivy-db:2
+          # Trivy loads ./.trivyignore by default; the report must stay complete.
+          TRIVY_IGNOREFILE: /dev/null
         with:
           cache: 'false'
-          image-ref: ${{ format('wirebuddy:test-{0}', matrix.arch) }}
-          # No `version: latest`: the scanner is the release the pinned action ships
+          image-ref: ${{ steps.image.outputs.image_id }}
+          # No `version` input: the scanner is the release the pinned action ships
           # with, so a gate result is reproducible.
           # Lists every package, so a clean report still proves the scan read the image.
           list-all-pkgs: true
           format: 'json'
           output: 'trivy-${{ matrix.arch }}.json'
-          exit-code: '1'
-          ignore-unfixed: true
           # Vulnerabilities only; the source secret scan is the source-scan job in ci.yml.
           scanners: 'vuln'
           vuln-type: 'os,library'
-          severity: 'CRITICAL,HIGH'
           timeout: '10m'
-          trivyignores: '.trivyignore'
 
-      # Scanner failure (no valid report, or no OS and Python package results)
-      # and findings are separate verdicts: an unreadable report fails here
-      # instead of passing as "0 findings". The scan step carries the blocking
-      # exit code for findings.
+      # The verdict derives from the complete report: fixable CRITICAL/HIGH block, unexpired
+      # .trivyignore entries apply, unfixed ones are counted only. An unreadable or incomplete
+      # report fails instead of passing as "0 findings".
       - name: Summarize Trivy report (${{ matrix.arch }})
         if: ${{ !cancelled() && steps.trivy.conclusion != 'skipped' }}
+        env:
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
         run: |
           set -euo pipefail
           python3 .github/scripts/trivy_report.py status "trivy-${ARCH}.json" \
             --expect-class os-pkgs --expect-class lang-pkgs \
-            --expect-ref "wirebuddy:test-${ARCH}" \
+            --expect-ref "$IMAGE_ID" \
+            --ignorefile source/.trivyignore --fail-on-findings \
             --summary-title "Trivy (${VERSION}, ${ARCH})" --list 20 >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Trivy findings (${{ matrix.arch }})
@@ -617,22 +713,18 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # The push output is kept: the digest Docker reports for this push is the
-      # image the index is assembled from, so no later tag lookup can swap it.
+      # Re-checks the tag against the scanned image ID, pushes and records the one
+      # digest the push reports; the index is assembled from that file only.
       - name: Push arch-specific image
-        run: |
-          set -euo pipefail
-          docker push "${IMAGE_NAME}:${BUILD_REF}-${ARCH}" 2>&1 | tee "${RUNNER_TEMP}/push-${ARCH}.log"
+        env:
+          IMAGE_TAG: ${{ format('{0}-{1}', env.BUILD_REF, matrix.arch) }}
+          EXPECTED_IMAGE_ID: ${{ steps.image.outputs.image_id }}
+          DIGEST_FILE: ${{ format('digests/{0}', matrix.arch) }}
+        run: python3 .github/scripts/release_tags.py push-image
 
       - name: Log out of Docker Hub (push)
         if: always()
         run: docker logout
-
-      - name: Record image digest
-        run: |
-          set -euo pipefail
-          PUSH_OUTPUT_FILE="${RUNNER_TEMP}/push-${ARCH}.log" DIGEST_FILE="digests/${ARCH}" \
-            python3 .github/scripts/release_tags.py record-pushed-digest
 
       - name: Upload image digest (${{ matrix.arch }})
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -669,7 +761,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          ref: ${{ needs.meta.outputs.source_sha }}
+          ref: ${{ github.workflow_sha }}
           sparse-checkout: .github/scripts
 
       - name: Set up Python
@@ -748,7 +840,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          ref: ${{ needs.meta.outputs.source_sha }}
+          ref: ${{ github.workflow_sha }}
           sparse-checkout: .github/scripts
 
       - name: Set up Python
@@ -811,7 +903,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          ref: ${{ needs.meta.outputs.source_sha }}
+          ref: ${{ github.workflow_sha }}
           sparse-checkout: .github/scripts
 
       - name: Set up Python
@@ -856,7 +948,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          ref: ${{ needs.meta.outputs.source_sha }}
+          ref: ${{ github.workflow_sha }}
           sparse-checkout: .github/scripts
 
       - name: Set up Python
@@ -875,13 +967,79 @@ jobs:
           OVERRIDE_IMAGE: ${{ needs.meta.outputs.override }}
         run: python3 .github/scripts/release_tags.py prune
 
+  # After promote and after the tag pruning: the prune deletes every tag outside
+  # the kept set, including the sha256-<digest> tag the attestation push writes.
+  # Skipped pruning (older re-run) leaves the tag alone, so the same condition holds.
+  attest:
+    name: Attest published index
+    needs: [meta, create-manifest, promote, cleanup-arch-tags, cleanup-dockerhub-tags]
+    if: >-
+      !cancelled() &&
+      needs.promote.result == 'success' &&
+      needs.cleanup-arch-tags.result == 'success' &&
+      (
+        needs.cleanup-dockerhub-tags.result == 'success' ||
+        (
+          needs.cleanup-dockerhub-tags.result == 'skipped' &&
+          needs.promote.outputs.is_newest == 'false' &&
+          needs.meta.outputs.override == 'false'
+        )
+      ) &&
+      needs.meta.outputs.mode == 'release'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    # Holds the registry credentials the attestation push needs.
+    environment: release
+    # Only this job gets the attestation scopes; no storage record (organization repositories only).
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      INDEX_DIGEST: ${{ needs.create-manifest.outputs.index_digest }}
+      IMAGE_NAME: ${{ format('{0}/wirebuddy', secrets.DOCKERHUB_USERNAME) }}
+
+    steps:
+      - name: Checkout job helper
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: .github/scripts
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.14'
+
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Attest index digest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          subject-digest: ${{ env.INDEX_DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Log out of Docker Hub
+        if: always()
+        run: docker logout
+
   create-release:
     name: Create GitHub Release
-    needs: [meta, create-manifest, promote, cleanup-dockerhub-tags]
+    needs: [meta, create-manifest, promote, attest, cleanup-arch-tags, cleanup-dockerhub-tags]
     # A promoted index is what a release documents. The pruning job is skipped
-    # for an older re-run (see is_newest), and a skipped result must not
-    # suppress the release for a version that really was republished - only an
-    # outright pruning failure should.
+    # for an older re-run (see is_newest). Both cleanup jobs must succeed unless
+    # Docker Hub pruning is not required for this version.
     #
     # !cancelled() is what makes that work: without a status function in this
     # expression GitHub adds an implicit success() over every entry in needs,
@@ -889,8 +1047,17 @@ jobs:
     # but it would additionally publish a release out of a cancelled run.
     if: >-
       !cancelled() &&
+      needs.attest.result == 'success' &&
       needs.promote.result == 'success' &&
-      needs.cleanup-dockerhub-tags.result != 'failure' &&
+      needs.cleanup-arch-tags.result == 'success' &&
+      (
+        needs.cleanup-dockerhub-tags.result == 'success' ||
+        (
+          needs.cleanup-dockerhub-tags.result == 'skipped' &&
+          needs.promote.outputs.is_newest == 'false' &&
+          needs.meta.outputs.override == 'false'
+        )
+      ) &&
       needs.meta.outputs.mode == 'release'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -906,12 +1073,21 @@ jobs:
       OVERRIDE_IMAGE: ${{ needs.meta.outputs.override }}
 
     steps:
-      - name: Checkout repository
+      - name: Checkout release scripts
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+          ref: ${{ github.workflow_sha }}
+
+      - name: Checkout selected changelog
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
           ref: ${{ needs.meta.outputs.source_sha }}
-          fetch-depth: 1
+          path: source
+          sparse-checkout: /CHANGELOG.md
+          sparse-checkout-cone-mode: false
 
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
@@ -938,15 +1114,18 @@ jobs:
         run: |
           set -euo pipefail
           repo_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          git -C source show HEAD:CHANGELOG.md > "${RUNNER_TEMP}/source-changelog.md"
+          git -C source show HEAD:.trivyignore > "${RUNNER_TEMP}/source-ignores.txt"
           reports=()
           for arch in $ARCHES; do
             reports+=(--trivy-report "${arch}=trivy-reports/trivy-findings-${arch}/trivy-${arch}.json")
           done
           python3 .github/scripts/release_notes.py \
             --version "$VERSION" \
-            --changelog CHANGELOG.md \
+            --changelog "${RUNNER_TEMP}/source-changelog.md" \
             --image "$IMAGE_NAME" \
             --index-digest "$INDEX_DIGEST" \
+            --ignorefile "${RUNNER_TEMP}/source-ignores.txt" \
             --latest-moved "$LATEST_MOVED" \
             --run-url "${repo_url}/actions/runs/${GITHUB_RUN_ID}" \
             --asset-base "${repo_url}/releases/download/v${VERSION}" \
@@ -1002,7 +1181,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          ref: ${{ needs.meta.outputs.source_sha }}
+          ref: ${{ github.workflow_sha }}
           sparse-checkout: .github/scripts
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0

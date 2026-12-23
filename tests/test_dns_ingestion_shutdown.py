@@ -2,6 +2,7 @@
 #
 # tests/test_dns_ingestion_shutdown.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """A crashed DNS writer must not leave the tailer thread hanging forever (P2.2).

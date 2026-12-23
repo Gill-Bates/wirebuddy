@@ -100,7 +100,7 @@ graph TB
 | **Web Framework** | FastAPI | REST API and web interface |
 | **ASGI Server** | Uvicorn | High-performance async server |
 | **Database** | SQLite3 | Configuration and user data |
-| **Time-Series DB** | Custom TSDB | Metrics storage |
+| **Time-Series DB** | SQLite-based metrics store | Metrics storage |
 | **Template Engine** | Jinja2 | HTML rendering |
 | **VPN** | WireGuard | VPN server |
 | **DNS** | Unbound | DNS resolver |
@@ -306,11 +306,9 @@ WireBuddy uses dual storage for DNS telemetry:
 
 Separate counters, not pre-computed ratios, let the UI aggregate over any time range.
 
-Both stores are written by appending lines, so ingestion never rewrites existing
-data. Trend charts read the minute aggregates (`query_bucketed` in
-`app/db/tsdb.py`), which streams the points of the requested window and reduces
-them per time bucket. The cost of a query therefore grows with the number of
-aggregate points in the window, not with the number of logged DNS queries.
+Trend charts read the minute aggregates and reduce them per time bucket. The
+cost of a query therefore grows with the number of aggregate points in the
+window, not with the number of logged DNS queries.
 
 ## Metrics Collection
 
@@ -324,11 +322,11 @@ visible but carry no byte counters. Sampling runs every 30 seconds.
 
 ### Time-Series Database
 
-`app/db/tsdb.py` implements the metrics store. It is **not** SQLite — it is a
-file-based, append-oriented series store under `<WIREBUDDY_DATA_DIR>/tsdb/`, with
-compaction into archives during periodic maintenance (every six hours). That
-layout keeps the hot ingestion path to appends and keeps long-range queries off
-the application database.
+`app/db/tsdb.py` implements the metrics store: separate SQLite files under
+`<WIREBUDDY_DATA_DIR>/metrics/` (built on the `gillbates-tsdb-sqlite` package),
+kept apart from the application database and maintained periodically (every six
+hours). Nodes buffer their metrics in a local SQLite queue (`metrics_queue.db`,
+at most 10,000 entries) until the master acknowledges them.
 
 Retention per series is configured in the UI under **Settings → Logs**; see
 [Monitoring Configuration](../configuration/monitoring.md#retention).
@@ -402,12 +400,16 @@ function per chart so re-rendering on filter changes does not leak canvases;
 
 ### Docker Container
 
-`docker/Dockerfile` is a multi-stage build with three stages:
+`docker/Dockerfile` is a multi-stage build. Its main stages are:
 
-- A wheel builder that reads the dependency list from `pyproject.toml`.
+- A builder that installs the locked dependencies, including the `gillbates-*`
+  wheels that `docker/Dockerfile.wheels` builds beforehand.
 - A stage that compiles `wireguard-tools` from upstream source. Debian's
   WireGuard packages are pinned out on purpose.
-- A runtime stage with Unbound, iptables, conntrack, and `librespeed-cli`.
+- A stage that downloads the upstream `librespeed-cli` release for the target
+  architecture and verifies it against the release's `checksums.txt`.
+- A runtime stage with Unbound, iptables, conntrack, and that `librespeed-cli`
+  binary in `/usr/local/bin`.
 
 The image starts through `ENTRYPOINT ["/entrypoint.sh"]`, which branches on
 `SERVER_MODE`:
@@ -419,7 +421,7 @@ The image starts through `ENTRYPOINT ["/entrypoint.sh"]`, which branches on
 
 The container runs as **root**. WireGuard interface management, iptables, and
 Unbound's privilege drop all need capabilities that an unprivileged UID cannot
-hold, so the isolation comes from `cap_drop: ALL` plus six explicit capabilities
+hold, so the isolation comes from `cap_drop: ALL` plus seven explicit capabilities
 rather than from a non-root user — see
 [Container Hardening](../configuration/security.md#container-hardening).
 
@@ -461,19 +463,19 @@ services:
 ### Caching
 
 - DNS query cache (Unbound)
-- Session and MFA caches (in-process)
+- MFA challenge cache (in-process)
 - GeoIP lookup cache (in-process, sized by `WIREBUDDY_GEOIP_CACHE_SIZE`)
 
 ### Async Operations
 
 - FastAPI async handlers
-- aiosqlite for the periodic SQLite maintenance jobs
+- Periodic SQLite maintenance jobs run the synchronous `sqlite3` calls through `asyncio.to_thread`
 - Scheduled jobs on the in-process scheduler (`app/tasks/`)
 
 ## Scalability
 
 The control plane is deliberately a **single process on a single host**. The job
-queue, rate limiter, and session/MFA caches live in process memory, so a second
+queue, rate limiter, and MFA challenge cache live in process memory, so a second
 Uvicorn worker would make that state diverge. An application lock on the data
 directory refuses a second control plane instead of coordinating one
 (`WIREBUDDY_SKIP_APPLICATION_LOCK` bypasses it). SQLite is local and not replicated.
@@ -488,8 +490,7 @@ is not.
 Logging is plain-text and human-oriented, not JSON: every record, uvicorn's
 included, is one line `<UTC time> | LEVEL | wirebuddy | message` with control
 characters escaped. Warnings and errors go to stderr, everything else to stdout;
-color is used only on a TTY (`NO_COLOR` and `FORCE_COLOR` apply), and noisy
-aiosqlite messages are rewritten into readable text. Standard levels apply
+color is used only on a TTY (`NO_COLOR` and `FORCE_COLOR` apply). Standard levels apply
 (`LOG_LEVEL`), and security-relevant events — logins, MFA and passkey changes,
 password changes, administrative mutations — are written to the same log.
 

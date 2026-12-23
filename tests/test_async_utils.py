@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 #
-# tests/test_async_utils.py
+# Source file tests/test_async_utils.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Regression tests for fire-and-forget task tracking."""

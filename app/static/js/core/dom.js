@@ -1,6 +1,7 @@
 //
 // app/static/js/core/dom.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Minimal DOM helpers: el() element builder, clearChildren() and fragment().

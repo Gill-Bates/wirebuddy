@@ -19,14 +19,14 @@ The backup module covers:
 
 ## What's Included
 
-Each backup (format v2) contains a signed `.tar.gz` with the following structure:
+Each backup contains a signed `.tar.gz` with the following structure:
 
 | Archive Path | Description |
 |---|---|
-| `backup.json` | Manifest with version, timestamp, HMAC, and options |
+| `backup.json` | Manifest with format version, timestamp, options, and metrics file checksums |
 | `data/schema.sql` | SQLite DDL (all tables, indexes, views, triggers) |
 | `data/data.sql` | INSERT statements for all configuration tables |
-| `data/tsdb/` | Time-series metrics — **only when a metrics range is selected** |
+| `data/metrics/` | Metrics history limited to the selected range — **only when a metrics range is selected** |
 
 **Configuration tables** captured in `data/data.sql`:
 `users`, `dashboard_layouts`, `passkeys`, `settings`, `interfaces`, `peers`, `nodes`, `node_interfaces`, `schema_version`
@@ -47,11 +47,11 @@ The **Backup content** selector (available in both the Download Backup and Sched
 | Option | Description |
 |---|---|
 | **Settings only** | Schema + configuration data only. Smallest archive, fastest. |
-| **+ Metrics: last 7 days** | Adds TSDB metrics from the past 7 days |
-| **+ Metrics: last 30 days** | Adds TSDB metrics from the past 30 days |
-| **+ Metrics: last 90 days** | Adds TSDB metrics from the past 90 days |
-| **+ Metrics: last 180 days** | Adds TSDB metrics from the past 180 days |
-| **+ Metrics: last 1 year** | Adds TSDB metrics from the past year |
+| **+ Metrics: last 7 days** | Adds metrics from the past 7 days |
+| **+ Metrics: last 30 days** | Adds metrics from the past 30 days |
+| **+ Metrics: last 90 days** | Adds metrics from the past 90 days |
+| **+ Metrics: last 180 days** | Adds metrics from the past 180 days |
+| **+ Metrics: last 1 year** | Adds metrics from the past year |
 
 !!! tip
     Selecting a range longer than your configured metrics retention yields only what is still on disk — the backup is never padded with empty data.
@@ -66,7 +66,7 @@ The **Backup content** selector (available in both the Download Backup and Sched
 2. The backup is generated and downloaded automatically
 3. Store the `.tar.gz` file in a secure location
 
-The backup filename includes a timestamp and HMAC: `wirebuddy_backup_20260323_145230_a1b2c3d4e5f6.tar.gz`
+The backup filename includes a timestamp and HMAC: `wirebuddy_backup_20260323_145230_0123456789abcdef0123456789abcdef.tar.gz`. The restore accepts only this name pattern, so do not rename the file.
 
 ### Backup Statistics
 
@@ -124,12 +124,16 @@ WireBuddy monitors available disk space and displays a warning when:
 
 Uploads are limited to 1 GiB; a reverse proxy in front of WireBuddy must accept request bodies of that size.
 
+!!! note "Backups from before 2.1.0"
+    Metrics history in backups created before version 2.1.0 is not restored. The restore still succeeds and reports this; settings, users, peers and the other configuration are restored as usual.
+
 ### Restore Verification
 
 WireBuddy performs several safety checks during restore:
 
 - **HMAC Verification** - Checks that the backup was signed with a key derived from the configured `WIREBUDDY_SECRET_KEY`
-- **Format Check** - Only format v2 archives with a `backup.json` manifest are accepted
+- **Format Check** - Only archives with a `backup.json` manifest from WireBuddy 2.0 or newer are accepted
+- **Metrics Check** - Metrics in a backup are verified (checksum and integrity) before anything is replaced; a damaged, empty or incomplete metrics part rejects the restore without changes
 - **Consistency Check** - Archives whose data violates foreign keys are rejected
 - **Archive Integrity** - Validates the tar.gz structure
 - **Path Traversal Protection** - Prevents malicious file extraction outside data directory
@@ -206,7 +210,7 @@ Content-Type: multipart/form-data
 file: <backup.tar.gz>
 ```
 
-Validates the HMAC signature without restoring. Use this to verify backup integrity before prompting for password.
+Checks the file name and HMAC signature without restoring. It does not check the archive content.
 
 ### Restore Backup
 

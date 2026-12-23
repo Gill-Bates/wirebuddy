@@ -3,22 +3,27 @@ hide:
   - navigation
 ---
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/Gill-Bates/wirebuddy/main/.github/img/wirebuddy_black.svg#only-light" width="400" alt="WireBuddy Logo">
-  <img src="https://raw.githubusercontent.com/Gill-Bates/wirebuddy/main/.github/img/wirebuddy_white.svg#only-dark" width="400" alt="WireBuddy Logo">
+# WireBuddy { .hero-title }
+
+<div class="hero" markdown>
+
+<img class="hero__logo" src="https://raw.githubusercontent.com/Gill-Bates/wirebuddy/main/.github/img/wirebuddy_black.svg#only-light" width="400" alt="WireBuddy Logo">
+<img class="hero__logo" src="https://raw.githubusercontent.com/Gill-Bates/wirebuddy/main/.github/img/wirebuddy_white.svg#only-dark" width="400" alt="WireBuddy Logo">
+
+<p class="hero__tagline">
+  Modern WireGuard VPN Management with Integrated DNS Ad-Blocking
 </p>
 
-<p align="center">
-  <strong>Modern WireGuard VPN Management with Integrated DNS Ad-Blocking</strong>
-</p>
-
-<p align="center">
+<p>
   <a href="https://github.com/Gill-Bates/wirebuddy/releases"><img src="https://img.shields.io/github/v/release/Gill-Bates/wirebuddy?logo=github&logoColor=white" alt="GitHub Release"></a>
   <a href="https://hub.docker.com/r/giiibates/wirebuddy"><img src="https://img.shields.io/docker/pulls/giiibates/wirebuddy?logo=docker&logoColor=white" alt="Docker Pulls"></a>
-  <a href="https://github.com/Gill-Bates/wirebuddy"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License"></a>
+  <a href="https://github.com/Gill-Bates/wirebuddy"><img src="https://img.shields.io/badge/License-MPL%202.0-green.svg" alt="License"></a>
 </p>
 
----
+[Get started](getting-started/quick-start.md){ .md-button .md-button--primary }
+[View on GitHub](https://github.com/Gill-Bates/wirebuddy){ .md-button }
+
+</div>
 
 ## What is WireBuddy?
 
@@ -56,7 +61,7 @@ WireBuddy is a web interface for managing WireGuard VPN servers with built-in DN
 
     ---
 
-    Built-in time-series database with per-peer traffic charts, GeoIP mapping, and traffic analysis by country & ASN.
+    Per-peer traffic charts, GeoIP mapping, traffic analysis by country and ASN, and [speed tests](features/speedtest.md).
 
     [:octicons-arrow-right-24: Monitoring](features/monitoring.md)
 
@@ -72,7 +77,7 @@ WireBuddy is a web interface for managing WireGuard VPN servers with built-in DN
 
     ---
 
-    Built-in ACME client with HTTP-01 challenge for automatic SSL certificate management.
+    Request SSL certificates with the built-in ACME client (HTTP-01). Renewal is manual.
 
     [:octicons-arrow-right-24: ACME](features/acme.md)
 
@@ -80,7 +85,7 @@ WireBuddy is a web interface for managing WireGuard VPN servers with built-in DN
 
     ---
 
-    Responsive Bootstrap 5 interface with dark/light/auto theme and Material Design icons.
+    Responsive interface with a customizable dashboard and Auto, Light and Dark themes.
 
     [:octicons-arrow-right-24: Getting Started](getting-started/quick-start.md)
 
@@ -139,7 +144,9 @@ hardening are described in the [Security Overview](security/overview.md).
 
 ## License
 
-WireBuddy is licensed under the [MIT License](license.md).
+WireBuddy is licensed under the [Mozilla Public License 2.0](license.md). The Docker image also contains
+proprietary `gillbates-*` libraries as compiled modules: personal, non-commercial use as part of the
+image is allowed, any commercial use needs prior written permission from the copyright holder.
 
 ---
 

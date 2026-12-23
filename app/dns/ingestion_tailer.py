@@ -2,6 +2,7 @@
 #
 # app/dns/ingestion_tailer.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Log tailer for Unbound queries.log with crash recovery."""

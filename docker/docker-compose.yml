@@ -27,8 +27,14 @@ services:
       WIREBUDDY_TRUSTED_PROXIES: "${WIREBUDDY_TRUSTED_PROXIES:-127.0.0.1,::1}"
       WIREBUDDY_MTLS_PROXIES: "${WIREBUDDY_MTLS_PROXIES:-}"
       WIREBUDDY_HOST: "${WIREBUDDY_HOST:-}"
-      WIREBUDDY_PORT: "${WIREBUDDY_PORT:-8000}"
+      WIREBUDDY_PORT: "${WIREBUDDY_PORT:-}"
       WIREBUDDY_PUBLIC_ORIGIN: "${WIREBUDDY_PUBLIC_ORIGIN:-}"
+      # No value: passed into the container only when .env or the shell sets it.
+      WIREBUDDY_ALLOWED_HOSTS:
+      WIREBUDDY_CSRF_ALLOWED_ORIGINS:
+      WIREBUDDY_FORCE_HSTS:
+      WIREBUDDY_REQUIRE_HTTPS_AUTH:
+      PASSKEY_RP_ID:
 
     logging:
       driver: json-file

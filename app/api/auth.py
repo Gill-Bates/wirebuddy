@@ -2,6 +2,7 @@
 #
 # app/api/auth.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Authentication API routes and dependencies.
@@ -15,12 +16,10 @@ cause intermittent authentication failures.
 
 from __future__ import annotations
 
-import base64
 import hmac
 import io
 import ipaddress
 import logging
-import os
 import re
 import sqlite3
 import threading
@@ -29,8 +28,7 @@ import unicodedata
 import zipfile
 from datetime import UTC, datetime
 
-import pyotp
-import qrcode
+import gillbates_auth_toolkit as auth_toolkit
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -50,7 +48,9 @@ from ..db.sqlite_users import (
 	confirm_user_otp,
 	consume_otp_step,
 	decrypt_otp_secret,
+	get_user_by_id,
 	get_user_by_username,
+	is_account_unchanged,
 	update_last_login,
 	update_user_recovery_codes_if_current,
 )
@@ -61,18 +61,13 @@ from ..models.users import (
 	RecoveryDownloadRequest,
 )
 from ..utils.coerce import coerce_db_bool
+from ..utils.config import get_config
 from ..utils.crypto import DUMMY_PASSWORD_HASH, generate_token_expiry, new_token, verify_password
-from ..utils.deps import get_conn
-from ..utils.network import parse_ip_str, resolve_client_ip
-from ..utils.otp import (
-	build_provisioning_uri,
-	generate_recovery_codes,
-	serialize_recovery_codes,
-	use_recovery_code,
-	verify_otp,
-	verify_otp_step,
-)
+from ..utils.deps import get_conn, request_connection
+from ..utils.network import resolve_client_ip
 from ..utils.rate_limit import RATE_LIMIT_AUTH, rate_limit
+from ..utils.recovery_codes import issue_recovery_codes, use_recovery_code
+from ..utils.socket_peer import socket_peer_ip
 from .response import ok_response
 
 _log = logging.getLogger(__name__)
@@ -80,9 +75,7 @@ _security = HTTPBearer(auto_error=False)
 
 router = APIRouter(tags=["auth"])
 
-# Random ephemeral dummy OTP secret (prevents timing side-channels from being
-# identical across deployments; never actually used for authentication after fix)
-_DUMMY_OTP_SECRET = pyotp.random_base32()
+_OTP_ISSUER = "WireBuddy"
 _MFA_CHALLENGE_TTL_SECONDS = 180
 _MAX_MFA_CHALLENGES = 10_000
 _MAX_RECOVERY_DOWNLOADS = 1_000
@@ -90,7 +83,8 @@ _MAX_MFA_CHALLENGES_PER_USER = 3
 _RECOVERY_DOWNLOAD_TTL_SECONDS = 300
 _AUTH_COOKIE = "auth_token"
 _CSRF_COOKIE = "csrf_token"
-_mfa_challenge_cache: dict[str, tuple[int, str, str, float]] = {}
+_ACCOUNT_CHANGED = "Account changed during sign-in; please sign in again"
+_mfa_challenge_cache: dict[str, tuple[int, str, str, str, float]] = {}
 _mfa_challenge_cache_lock = threading.Lock()
 _recovery_download_cache: dict[str, tuple[int, str, list[str], float]] = {}
 _recovery_download_cache_lock = threading.Lock()
@@ -126,7 +120,7 @@ def _is_trusted_proxy_ip(ip_text: str) -> bool:
 	return get_config().is_trusted_proxy_ip(ip_text)
 
 
-def _store_mfa_challenge(user_id: int, username: str, client_ip: str) -> str:
+def _store_mfa_challenge(user_id: int, username: str, client_ip: str, password_hash: str) -> str:
 	"""Store one-time MFA challenge and return challenge token.
 
 	Raises HTTPException(503) if cache is full or user has too many pending challenges.
@@ -136,7 +130,7 @@ def _store_mfa_challenge(user_id: int, username: str, client_ip: str) -> str:
 	with _mfa_challenge_cache_lock:
 		now = time.monotonic()
 		# Cleanup expired entries
-		expired = [key for key, value in _mfa_challenge_cache.items() if value[3] <= now]
+		expired = [key for key, value in _mfa_challenge_cache.items() if value[4] <= now]
 		for key in expired:
 			_mfa_challenge_cache.pop(key, None)
 
@@ -149,25 +143,25 @@ def _store_mfa_challenge(user_id: int, username: str, client_ip: str) -> str:
 		if user_challenges >= _MAX_MFA_CHALLENGES_PER_USER:
 			raise HTTPException(status_code=429, detail="Too many pending MFA challenges, complete or wait for expiration")
 
-		_mfa_challenge_cache[token] = (user_id, username, client_ip, expires_at)
+		_mfa_challenge_cache[token] = (user_id, username, client_ip, password_hash, expires_at)
 	return token
 
 
-def _consume_mfa_challenge(token: str, username: str, client_ip: str) -> int | None:
-	"""Consume one-time MFA challenge token and return bound user_id when valid."""
+def _consume_mfa_challenge(token: str, username: str, client_ip: str) -> tuple[int, str] | None:
+	"""Consume one-time MFA challenge token and return (user_id, verified password hash) when valid."""
 	with _mfa_challenge_cache_lock:
 		entry = _mfa_challenge_cache.pop(token, None)
 	if not entry:
 		return None
-	user_id, expected_username, expected_ip, expires_at = entry
+	user_id, expected_username, expected_ip, password_hash, expires_at = entry
 	if expires_at <= time.monotonic():
 		return None
 	# Use constant-time comparison to prevent timing oracle on username/IP
-	if not hmac.compare_digest(expected_username, username):
+	if not hmac.compare_digest(expected_username.encode(), username.encode()):
 		return None
-	if not hmac.compare_digest(expected_ip, client_ip):
+	if not hmac.compare_digest(expected_ip.encode(), client_ip.encode()):
 		return None
-	return user_id
+	return user_id, password_hash
 
 
 def store_recovery_download(user_id: int, username: str, codes: list[str]) -> str:
@@ -233,26 +227,18 @@ def _is_https(request: Request) -> bool:
 	Raises HTTPException if client IP cannot be determined (prevents silent
 	cookie security degradation).
 
-	Secure cookies are forced on automatically when
-	WIREBUDDY_PUBLIC_ORIGIN uses https://. Can still be overridden explicitly
-	with FORCE_HTTPS_COOKIES=true for edge cases (e.g. TLS-terminating LB
-	without a configured public origin).
+	Secure cookies are forced on when WIREBUDDY_PUBLIC_ORIGIN uses https://.
 	"""
 	from ..utils.config import get_config
 
-	# Override for production deployments (use with caution)
-	force_https = os.environ.get("FORCE_HTTPS_COOKIES", "").strip().lower() in ("true", "1", "yes")
-	if force_https or get_config().force_https:
+	if get_config().force_https:
 		return True
 
 	if request.url.scheme == "https":
 		return True
 
-	scope_client = request.scope.get("client")
-	if not scope_client or not scope_client[0]:
-		raise HTTPException(status_code=400, detail="Unable to determine client IP for secure cookie")
-
-	socket_ip = parse_ip_str(scope_client[0])
+	# scope["client"] is rewritten from X-Forwarded-For; the captured TCP peer is not.
+	socket_ip = socket_peer_ip(request.scope)
 	if not socket_ip:
 		raise HTTPException(status_code=400, detail="Unable to determine client IP for secure cookie")
 
@@ -265,14 +251,11 @@ def _is_https(request: Request) -> bool:
 def _is_loopback_peer(request: Request) -> bool:
 	"""Return True when the socket peer is a loopback address (127.0.0.0/8, ::1).
 
-	Uses the socket peer from ``request.scope`` only, never a forwarded header,
+	Uses the captured TCP peer (``socket_peer_ip``), never a forwarded header,
 	so it cannot be spoofed by a client. Used as the single implicit exception
 	to the HTTPS-auth requirement for local development.
 	"""
-	scope_client = request.scope.get("client")
-	if not scope_client or not scope_client[0]:
-		return False
-	socket_ip = parse_ip_str(scope_client[0])
+	socket_ip = socket_peer_ip(request.scope)
 	if not socket_ip:
 		return False
 	try:
@@ -425,11 +408,33 @@ def get_current_user(
 	raise HTTPException(status_code=401, detail="Not authenticated")
 
 
+def get_session_token(
+	request: Request,
+	credentials: HTTPAuthorizationCredentials | None = Depends(_security),
+) -> str:
+	"""FastAPI dependency returning the token the request authenticates with, or an empty string."""
+	if credentials and credentials.credentials:
+		return credentials.credentials
+	return request.cookies.get(_AUTH_COOKIE, "")
+
+
 def require_admin(user_row: sqlite3.Row = Depends(get_current_user)) -> sqlite3.Row:
 	"""FastAPI dependency that enforces admin privileges."""
 	if not coerce_db_bool(user_row["is_admin"]):
 		raise HTTPException(status_code=403, detail="Admin privileges required")
 	return user_row
+
+
+def require_admin_without_connection(
+	request: Request,
+	credentials: HTTPAuthorizationCredentials | None = Depends(_security),
+) -> sqlite3.Row:
+	"""Admin check that keeps no connection and no shared restore guard after it returns.
+
+	For the restore endpoint, which must take the exclusive restore guard itself.
+	"""
+	with request_connection(request) as conn:
+		return require_admin(get_current_user(request, credentials, conn))
 
 
 # ---------------------------------------------------------------------------
@@ -547,10 +552,12 @@ def _issue_session(
 	conn: sqlite3.Connection,
 	request: Request,
 	response: Response,
-	user_id: int,
+	user: sqlite3.Row,
 	client_ip: str,
 ) -> tuple[str, datetime]:
 	"""Create auth token, set session cookie, update last_login.
+
+	*user* is the row the credentials were checked against; 401 if the account changed since.
 
 	Returns (token, expires_at).
 	"""
@@ -558,8 +565,11 @@ def _issue_session(
 	now = datetime.now(UTC)
 	token = new_token()
 	expires_at, max_expires_at = generate_token_expiry(now=now)
-	create_auth_token(conn, user_id, token, expires_at, max_expires_at)
-	update_last_login(conn, user_id, client_ip)
+	with transaction(conn, immediate=not conn.in_transaction):
+		if not is_account_unchanged(conn, user):
+			raise HTTPException(status_code=401, detail=_ACCOUNT_CHANGED)
+		create_auth_token(conn, user["id"], token, expires_at, max_expires_at)
+		update_last_login(conn, user["id"], client_ip)
 	# Cookie max_age uses max_expires_at (24h) since the DB is the authority for
 	# sliding-window expiry. This prevents the browser from deleting the cookie
 	# before the session could be extended by user activity.
@@ -615,7 +625,7 @@ def login(
 
 	# Check if OTP is fully enabled -> require MFA
 	if coerce_db_bool(user["otp_enabled"]):
-		mfa_token = _store_mfa_challenge(user["id"], user["username"], client_ip)
+		mfa_token = _store_mfa_challenge(user["id"], user["username"], client_ip, password_hash)
 		_log.info("LOGIN_MFA_REQUIRED ip=%s username=%s", client_ip, log_username)
 		return ok_response(
 			data={
@@ -624,7 +634,12 @@ def login(
 			}
 		)
 
-	token, expires_at = _issue_session(conn, request, response, user["id"], client_ip)
+	with transaction(conn, immediate=True):
+		# 2FA may have been enabled while the password was being hashed.
+		current = get_user_by_id(conn, user["id"])
+		if current is None or coerce_db_bool(current["otp_enabled"]):
+			raise HTTPException(status_code=401, detail=_ACCOUNT_CHANGED)
+		token, expires_at = _issue_session(conn, request, response, user, client_ip)
 	clear_login_attempts(conn, client_ip, payload.username)
 
 	_log.info("LOGIN_SUCCESS ip=%s username=%s", client_ip, log_username)
@@ -646,8 +661,8 @@ def verify_mfa(
 
 	_enforce_ip_lockout(conn, client_ip, payload.username)
 
-	challenge_user_id = _consume_mfa_challenge(payload.mfa_token, payload.username, client_ip)
-	if challenge_user_id is None:
+	challenge = _consume_mfa_challenge(payload.mfa_token, payload.username, client_ip)
+	if challenge is None:
 		record_failed_login(conn, client_ip, payload.username)
 		_log.warning("LOGIN_MFA_CHALLENGE_INVALID ip=%s username=%s", client_ip, log_username)
 		is_now_locked, lockout_secs = is_ip_locked(conn, client_ip, payload.username)
@@ -659,6 +674,7 @@ def verify_mfa(
 			)
 		raise HTTPException(status_code=401, detail="Invalid or expired MFA challenge")
 
+	challenge_user_id, verified_hash = challenge
 	user = get_user_by_username(conn, payload.username)
 	if not user or int(user["id"]) != int(challenge_user_id):
 		record_failed_login(conn, client_ip, payload.username)
@@ -676,6 +692,11 @@ def verify_mfa(
 		_log.info("LOGIN_INACTIVE ip=%s username=%s", client_ip, log_username)
 		raise HTTPException(status_code=403, detail="Account disabled")
 
+	# Checked before any second factor is consumed; a reset also turns OTP off.
+	if not hmac.compare_digest(verified_hash.encode(), user["password_hash"].encode()):
+		_log.warning("LOGIN_MFA_PASSWORD_CHANGED ip=%s username=%s", client_ip, log_username)
+		raise HTTPException(status_code=401, detail=_ACCOUNT_CHANGED)
+
 	if not coerce_db_bool(user["otp_enabled"]):
 		_log.error("MFA_MISCONFIG otp_enabled=False for challenged user_id=%s username=%s", user["id"], log_username)
 		raise HTTPException(status_code=500, detail="MFA configuration error")
@@ -687,13 +708,13 @@ def verify_mfa(
 	# Decrypt OTP secret for verification (stored encrypted at rest)
 	raw_secret = decrypt_otp_secret(user["otp_secret"])
 	if raw_secret:
-		otp_step = verify_otp_step(raw_secret, payload.code)
+		otp_step = auth_toolkit.verify(raw_secret, payload.code)
 		# A code is single-use: only a step newer than the last accepted one passes.
 		otp_valid = otp_step is not None and consume_otp_step(conn, user["id"], otp_step)
 	else:
-		# Constant-time work to prevent timing oracle; always reject.
-		# Decryption failure indicates key rotation, corruption, or migration error.
-		verify_otp(_DUMMY_OTP_SECRET, payload.code)
+		# Decryption failure indicates key rotation, corruption, or migration error;
+		# verify() does the same work for an unusable secret, so timing stays flat.
+		auth_toolkit.verify("", payload.code)
 		otp_valid = False
 		_log.error("OTP_DECRYPT_FAILED user_id=%s", user["id"])
 
@@ -701,7 +722,11 @@ def verify_mfa(
 
 	if not otp_valid:
 		previous_recovery_json = user["otp_recovery_codes"]
-		recovery_ok, updated_recovery_json = use_recovery_code(payload.code, previous_recovery_json)
+		recovery_ok, updated_recovery_json = use_recovery_code(
+			payload.code,
+			previous_recovery_json,
+			get_config().secret_key,
+		)
 		if recovery_ok:
 			if not update_user_recovery_codes_if_current(
 				conn,
@@ -721,7 +746,7 @@ def verify_mfa(
 
 	clear_login_attempts(conn, client_ip, payload.username)
 
-	token, expires_at = _issue_session(conn, request, response, user["id"], client_ip)
+	token, expires_at = _issue_session(conn, request, response, user, client_ip)
 
 	if used_recovery:
 		_log.info("LOGIN_SUCCESS ip=%s username=%s mfa=recovery", client_ip, log_username)
@@ -784,23 +809,22 @@ def get_current_user_info(user: sqlite3.Row = Depends(get_current_user)):
 def get_otp_setup_info(user: sqlite3.Row = Depends(get_current_user)):
 	"""Get OTP provisioning info for the current user (only if setup is pending).
 
-	NOTE: sync – FastAPI threadpools this handler. qrcode.make() + PIL PNG
+	NOTE: sync – FastAPI threadpools this handler. QR rendering + PIL PNG
 	encoding are CPU-intensive (image generation). Intentionally sync so the
 	threadpool absorbs the CPU cost without blocking the event loop.
 	"""
 	plaintext_secret = _require_otp_setup_pending(user)
 
-	provisioning_uri = build_provisioning_uri(
-		secret=plaintext_secret,
-		username=user["username"],
-	)
+	try:
+		provisioning_uri = auth_toolkit.provisioning_uri(plaintext_secret, user["username"], issuer=_OTP_ISSUER)
+	except ValueError:
+		# A stored secret that is not Base32 cannot be provisioned; the user needs a new setup.
+		_log.error("OTP secret of user id %s is not valid Base32; setup URI refused", user["id"])
+		raise HTTPException(status_code=409, detail="OTP secret is invalid; reset OTP for this user and set it up again") from None
 
 	# SECURITY: provisioning_uri contains the OTP secret and must be treated as
 	# secret. It is returned only to the authenticated user during pending setup.
-	img = qrcode.make(provisioning_uri)
-	buffer = io.BytesIO()
-	img.save(buffer, format="PNG")
-	qr_code_data_url = f"data:image/png;base64,{base64.b64encode(buffer.getvalue()).decode('ascii')}"
+	qr_code_data_url = auth_toolkit.qr_data_url(provisioning_uri)
 
 	return ok_response(
 		data={
@@ -821,8 +845,7 @@ def complete_otp_confirmation(
 	Shared by both self-service confirm endpoints. Raises 409 when a parallel
 	confirm already enabled OTP.
 	"""
-	recovery_codes = generate_recovery_codes()
-	serialized_codes = serialize_recovery_codes(recovery_codes)
+	recovery_codes, serialized_codes = issue_recovery_codes(get_config().secret_key)
 	client_ip = _get_client_ip(request)
 	# Gaining a second factor must invalidate every session that predates it, or
 	# a token stolen before MFA was enabled would keep bypassing it. The caller
@@ -833,7 +856,7 @@ def complete_otp_confirmation(
 			# Lost the race against a parallel confirm: keep sessions and recovery codes
 			raise HTTPException(status_code=409, detail="OTP is already enabled")
 		delete_user_tokens(conn, user["id"])
-		_issue_session(conn, request, response, int(user["id"]), client_ip)
+		_issue_session(conn, request, response, user, client_ip)
 
 	_log.info("USER_OTP_SELF_CONFIRMED user_id=%d username=%s sessions_revoked=1", user["id"], user["username"])
 	return store_recovery_download(user["id"], user["username"], recovery_codes)
@@ -850,7 +873,7 @@ def confirm_my_otp_setup(
 	"""Confirm OTP setup for the current user."""
 	plaintext_secret = _require_otp_setup_pending(user)
 
-	otp_step = verify_otp_step(plaintext_secret, payload.code)
+	otp_step = auth_toolkit.verify(plaintext_secret, payload.code)
 	if otp_step is None or not consume_otp_step(conn, user["id"], otp_step):
 		raise HTTPException(status_code=401, detail="Invalid OTP code")
 

@@ -17,7 +17,7 @@ Onboarding path for new operators: choosing an installation method, a fast Docke
 ## For AI Agents
 
 ### Working In This Directory
-- Commands must match `docker/docker-compose.yml`; remote-node setup is linked to `../features/multi-node.md`, not repeated here. `docker/README_Docker.md` links to `docker.md` for Compose, `docker run` and environment; it only repeats `docker pull` and `docker logs`.
+- Commands must match `docker/docker-compose.yml`; remote-node setup is linked to `../features/multi-node.md`, not repeated here. `docker/README_DOCKER.md` links to `docker.md` for Compose, `docker run` and environment; it only repeats `docker pull` and `docker logs`.
 - Use generated placeholder secrets only; never paste real keys.
 - Pages use `title:` front matter.
 

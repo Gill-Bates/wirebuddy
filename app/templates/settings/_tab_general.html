@@ -11,9 +11,8 @@
     </div>
     {%- endmacro %}
     <div class="tab-pane fade show active" id="general-pane" role="tabpanel" aria-labelledby="general-tab">
-        <div class="row g-3 settings-general-equal-row">
-            <div class="col-lg-6 settings-general-col settings-general-col-left">
-                <div class="card mb-3">
+        <div class="settings-general-grid">
+        <div class="card settings-card-status">
                     <div class="card-header">
                         <h2 class="h5 mb-0">Public Status Page</h2>
                     </div>
@@ -27,7 +26,7 @@
                     </div>
                 </div>
 
-                <div class="card mb-3">
+        <div class="card settings-card-api">
                     <div class="card-header">
                         <h2 class="h5 mb-0">API Documentation</h2>
                     </div>
@@ -40,10 +39,8 @@
                         {{ copyable_url('swagger-url', settings.swagger_url, 'Swagger URL') }}
                     </div>
                 </div>
-            </div>
-            
-            <div class="col-lg-6 settings-general-col settings-general-col-right">
-                <div class="card mb-3">
+
+        <div class="card settings-card-server">
                     <div class="card-header">
                         <h2 class="h5 mb-0">Server Settings</h2>
                     </div>
@@ -97,15 +94,53 @@
                                 {%- endif %}
                             </small>
                         </div>
+                        {%- if is_admin %}
+                        <hr class="my-3">
+                        <div id="access-settings">
+                            <div id="access-restart-notice" class="alert alert-warning small py-2 d-none" role="status">
+                                Restart WireBuddy to apply the changed access settings.
+                            </div>
+                            <div class="mb-3">
+                                <label for="public-origin" class="form-label">Public URL</label>
+                                <div class="input-group">
+                                    <input type="url" class="form-control" id="public-origin" placeholder="https://vpn.example.com" maxlength="300"
+                                        autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="public-origin-help" disabled>
+                                    <button class="btn btn-outline-secondary" type="button" id="btn-public-origin-save" aria-label="Save public URL" disabled>Save</button>
+                                </div>
+                                <button type="button" class="btn btn-sm btn-outline-secondary mt-2 text-break text-start d-none" id="btn-public-origin-current"></button>
+                                <div id="public-origin-locked" class="small text-muted mt-1 d-none">
+                                    Set by the <code>WIREBUDDY_PUBLIC_ORIGIN</code> environment variable; change it there.
+                                </div>
+                                <div id="public-origin-invalid" class="small text-warning-emphasis mt-1 d-none" role="alert">
+                                    The stored URL is invalid and is ignored. Correct or clear it.
+                                </div>
+                                <div class="small text-muted mt-1" id="public-origin-help">
+                                    Must equal the address in your browser. To use another address, open WireBuddy there first. To change an active URL: clear it, restart, open the new address and save.
+                                    A new host name invalidates passkeys. Locked out? Run <code>python -m app.cli reset-access</code> and restart.
+                                </div>
+                            </div>
+                            <div>
+                                <div class="form-check form-switch">
+                                    <input class="form-check-input" type="checkbox" id="require-https-auth" aria-describedby="require-https-auth-help" disabled>
+                                    <label class="form-check-label" for="require-https-auth">Require HTTPS for authentication</label>
+                                </div>
+                                <small class="text-muted d-block" id="require-https-auth-help">Refuses sign-in over plain HTTP (requires restart).</small>
+                                <div id="require-https-auth-locked" class="small text-muted d-none">
+                                    Set by the <code>WIREBUDDY_REQUIRE_HTTPS_AUTH</code> environment variable; change it there.
+                                </div>
+                                <div id="require-https-auth-unavailable" class="small text-muted d-none">
+                                    Open WireBuddy over HTTPS to enable this.
+                                </div>
+                                <div id="require-https-auth-proxy-warning" class="small text-warning-emphasis d-none">
+                                    Behind a reverse proxy that does not send <code>X-Forwarded-Proto</code>, clearing the Public URL can lock all users out.
+                                </div>
+                            </div>
+                        </div>
+                        {%- endif %}
                     </div>
                 </div>
-            </div>
-        </div>
 
-        <!-- Speedtest / Bandwidth Measurement -->
-        <div class="row g-3 mt-0">
-            <div class="col-12">
-                <div class="card">
+        <div class="card settings-card-speed">
                     <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
                         <h2 class="h5 mb-0">
                             Speedtest
@@ -118,37 +153,42 @@
                         </div>
                     </div>
                     <div class="card-body">
-                        <div class="form-check form-switch">
-                            <input class="form-check-input" type="checkbox" id="speedtest-enabled" aria-describedby="speedtest-enabled-help"{% if settings.speedtest_enabled %} checked{% endif %} {{ disabled_attr }}>
-                            <label class="form-check-label" for="speedtest-enabled">Scheduled</label>
+                        <div class="d-flex justify-content-between align-items-center gap-2">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" id="speedtest-enabled" aria-describedby="speedtest-enabled-help"{% if settings.speedtest_enabled %} checked{% endif %} {{ disabled_attr }}>
+                                <label class="form-check-label" for="speedtest-enabled">Scheduled</label>
+                            </div>
+                            {# Compact measured time next to the switch on mobile; the grid shows it from md up. #}
+                            <span class="text-muted small text-nowrap d-md-none" id="speedtest-result-date-inline"></span>
                         </div>
                         <small class="text-muted d-block mb-3" id="speedtest-enabled-help">Server is automatically selected by lowest latency (<a href="https://github.com/librespeed/speedtest" target="_blank" rel="noopener noreferrer" class="wb-inline-touch-target">LibreSpeed</a>)</small>
                         <div id="speedtest-result" class="mt-3 d-none">
                             <hr class="my-3">
-                            <div class="row g-3">
-                                <div class="col-6 col-lg-auto">
+                            <div class="row gy-3 gx-3 speedtest-result-grid">
+                                <div class="col-12 col-md-auto">
                                     <div class="text-muted small">Download</div>
                                     <div class="fw-semibold" id="speedtest-result-dl">&ndash;</div>
                                 </div>
-                                <div class="col-6 col-lg-auto">
+                                <div class="col-12 col-md-auto">
                                     <div class="text-muted small">Upload</div>
                                     <div class="fw-semibold" id="speedtest-result-ul">&ndash;</div>
                                 </div>
-                                <div class="col-6 col-lg-auto">
+                                <div class="col-12 col-md-auto">
                                     <div class="text-muted small">RTT</div>
                                     <div class="fw-semibold" id="speedtest-result-rtt">&ndash;</div>
                                 </div>
-                                <div class="col-6 col-lg">
+                                <div class="col-12 col-md-auto speedtest-result-server-col">
                                     <div class="text-muted small">Server</div>
                                     <div class="fw-semibold speedtest-result-server" id="speedtest-result-server" title="">&ndash;</div>
+                                    <div class="text-muted small text-truncate d-none" id="speedtest-result-server-net"></div>
                                 </div>
-                                <div class="col-12 col-lg-auto">
-                                    <div class="text-muted small d-flex align-items-center gap-1 flex-wrap">
-                                        {# Show the measured timestamp inline on mobile and as a block on desktop. #}
-                                        <span>Measured</span>
-                                        <span class="d-inline d-lg-none" id="speedtest-result-date-inline"></span>
-                                    </div>
-                                    <div class="fw-semibold d-none d-lg-block" id="speedtest-result-date">&ndash;</div>
+                                <div class="col-12 col-md-auto">
+                                    <div class="text-muted small">TLS</div>
+                                    <div class="fw-semibold" id="speedtest-result-tls">&ndash;</div>
+                                </div>
+                                <div class="col-12 col-md-auto d-none d-md-block">
+                                    <div class="text-muted small">Measured</div>
+                                    <div class="fw-semibold" id="speedtest-result-date">&ndash;</div>
                                 </div>
                             </div>
                         </div>
@@ -160,10 +200,10 @@
                                 </div>
                                 <span id="speedtest-status" class="text-muted" aria-live="polite" aria-atomic="true">Initializing&hellip;</span>
                                 <span id="speedtest-progress" class="ms-2 badge bg-primary" aria-live="polite" aria-atomic="true">0%</span>
+                                <span id="speedtest-live-rate" class="badge text-bg-secondary d-none"></span>
                             </div>
                         </div>
                     </div>
                 </div>
-            </div>
         </div>
     </div>

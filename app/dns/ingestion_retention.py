@@ -2,6 +2,7 @@
 #
 # app/dns/ingestion_retention.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """DNS log retention management."""
@@ -64,8 +65,8 @@ def _extract_day(name: str) -> date | None:
 def enforce_dns_log_retention(dns_dir: Path, retention_days: int) -> dict[str, int]:
 	"""Apply DNS query retention by deleting stale day files from DNS logs.
 
-	Note: TSDB retention is handled automatically via tsdb.append_point() during writes.
-	This function only manages JSONL raw log files.
+	The per-minute TSDB counts follow the retention plan (tsdb.maintain); this
+	function only manages the raw query log day files.
 	"""
 	queries_dir = dns_dir / "queries"
 	retention_days = normalize_dns_log_retention_days(retention_days)

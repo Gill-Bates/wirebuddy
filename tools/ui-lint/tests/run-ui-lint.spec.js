@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/tests/run-ui-lint.spec.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 import fs from 'node:fs';

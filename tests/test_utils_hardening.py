@@ -2,68 +2,22 @@
 #
 # tests/test_utils_hardening.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Regression tests for assorted utility-layer correctness fixes."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import UTC, datetime
+import json
 from typing import Any
 
 import pytest
+from gillbates_github_release_checker import ReleaseHttpStatusError
 
 from app.utils import version as version_mod
 from app.utils.scheduler import Scheduler
-from app.utils.tsdb_helpers import build_latest_by_node
 from app.utils.vault import decrypt, encrypt, is_encrypted
-
-
-@dataclass
-class _Point:
-	"""Stand-in for a tsdb MetricPoint."""
-
-	ts: datetime
-	value: Any
-
-
-# ─── build_latest_by_node ────────────────────────────────────────────────────
-
-
-def test_point_timestamp_wins_over_node_reported_ts():
-	"""Nodes report their own 'ts' in the value; their clock is not authoritative."""
-	recorded = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
-	points = [_Point(ts=recorded, value={"node_id": "n1", "ts": "1999-01-01T00:00:00+00:00"})]
-
-	assert build_latest_by_node(points)["n1"]["ts"] == recorded.isoformat()
-
-
-def test_latest_point_per_node_wins():
-	older = datetime(2026, 6, 15, 10, 0, tzinfo=UTC)
-	newer = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
-	points = [
-		_Point(ts=older, value={"node_id": "n1", "download_mbit": 10}),
-		_Point(ts=newer, value={"node_id": "n1", "download_mbit": 90}),
-	]
-
-	latest = build_latest_by_node(points)
-	assert latest["n1"]["download_mbit"] == 90
-	assert latest["n1"]["ts"] == newer.isoformat()
-
-
-def test_master_points_key_on_none_and_junk_is_skipped():
-	ts = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
-	points = [
-		_Point(ts=ts, value={"download_mbit": 50}),
-		_Point(ts=ts, value="not-a-dict"),
-		_Point(ts=None, value={"node_id": "n2"}),
-	]
-
-	latest = build_latest_by_node(points)
-	assert set(latest) == {None}
-	assert latest[None]["download_mbit"] == 50
-
 
 # ─── vault payload parsing ───────────────────────────────────────────────────
 
@@ -92,23 +46,123 @@ def test_wrong_pepper_is_rejected():
 # ─── version comparison and update cache ─────────────────────────────────────
 
 
-@pytest.mark.parametrize(
-	"current,latest,expected",
-	[
-		("1.6.0", "1.7.0", True),
-		("1.6.0", "1.6.0", False),
-		("1.7.0", "1.6.0", False),
-		("1.2", "1.2.0", False),  # same release, differently written
-		("1.2.0", "1.2", False),
-		("dev", "9.9.9", False),
-		("1.8.0-rc.1", "1.8.0", True),  # the final release supersedes its prerelease
-		("1.8.0", "1.8.0-rc.1", False),
-		("1.6.0", "", False),  # unparseable release tag is never an update
-		("1.6.0", "garbage", False),
-	],
-)
-def test_version_comparison(current, latest, expected):
-	assert version_mod._is_newer_version(current, latest) is expected
+def _reset_update_cache(monkeypatch, current: str) -> None:
+	monkeypatch.setattr(version_mod, "_UPDATE_CHECK_CACHE", None)
+	monkeypatch.setattr(version_mod, "_UPDATE_CHECK_TIME", 0.0)
+	monkeypatch.setattr(version_mod, "_BLOCKED_UNTIL", 0.0)
+	monkeypatch.setattr(version_mod, "get_version", lambda: current)
+
+
+def _release_transport(payload: dict):
+	body = json.dumps(payload).encode()
+	return lambda url, user_agent: body
+
+
+_REAL_FETCH = version_mod.fetch_latest_release
+
+
+def _check_with(monkeypatch, transport):
+	monkeypatch.setattr(
+		version_mod,
+		"fetch_latest_release",
+		lambda *a, **kw: _REAL_FETCH(*a, **{**kw, "transport": transport}),
+	)
+	return version_mod.check_for_updates(force=True)
+
+
+def test_update_check_reports_newer_release(monkeypatch):
+	_reset_update_cache(monkeypatch, "1.6.0")
+	url = "https://github.com/Gill-Bates/wirebuddy/releases/tag/v1.7.0"
+	result = _check_with(
+		monkeypatch,
+		_release_transport({"tag_name": "v1.7.0", "html_url": url, "body": "notes"}),
+	)
+	assert result["update_available"] is True
+	assert result["latest_version"] == "1.7.0"
+	assert result["release_url"] == url
+	assert result["release_notes"] == "notes"
+	assert result["error"] is None
+
+
+def test_update_check_prerelease_is_superseded_by_final_release(monkeypatch):
+	_reset_update_cache(monkeypatch, "1.8.0-rc.1")
+	result = _check_with(monkeypatch, _release_transport({"tag_name": "v1.8.0"}))
+	assert result["update_available"] is True
+
+
+@pytest.mark.parametrize("tag", ["1.6.0", "1.6", "v1.5.0"])
+def test_update_check_reports_no_update_for_same_or_older_release(monkeypatch, tag):
+	_reset_update_cache(monkeypatch, "1.6.0")
+	result = _check_with(monkeypatch, _release_transport({"tag_name": tag}))
+	assert result["update_available"] is False
+	assert result["error"] is None
+
+
+def test_update_check_maps_failures_to_error_text(monkeypatch):
+	_reset_update_cache(monkeypatch, "1.6.0")
+
+	def status_error(url, user_agent):
+		raise ReleaseHttpStatusError(503)
+
+	def timeout(url, user_agent):
+		raise TimeoutError
+
+	def fresh(transport):
+		_reset_update_cache(monkeypatch, "1.6.0")
+		return _check_with(monkeypatch, transport)["error"]
+
+	assert fresh(status_error) == "GitHub API error: 503"
+	assert fresh(timeout) == "Connection timeout"
+	assert fresh(_release_transport({"tag_name": "garbage"})).startswith("Invalid response:")
+
+
+def _clocked_transport(monkeypatch, current: str = "1.6.0"):
+	"""Controllable clock and transport; `outcome[0]` is a payload or the exception to raise."""
+	_reset_update_cache(monkeypatch, current)
+	clock = [10_000.0]
+	calls: list[float] = []
+	outcome: list[Any] = [{"tag_name": "v1.7.0"}]
+
+	def transport(url, user_agent):
+		calls.append(clock[0])
+		if isinstance(outcome[0], Exception):
+			raise outcome[0]
+		return json.dumps(outcome[0]).encode()
+
+	monkeypatch.setattr(version_mod.time, "monotonic", lambda: clock[0])
+	monkeypatch.setattr(version_mod, "fetch_latest_release", lambda *a, **kw: _REAL_FETCH(*a, **{**kw, "transport": transport}))
+	return clock, calls, outcome
+
+
+@pytest.mark.parametrize(("status", "retry_after", "wait"), [(403, 1800.0, 1800.0), (429, None, 900.0)])
+def test_rate_limited_update_check_sends_nothing_until_the_retry_time(monkeypatch, status, retry_after, wait):
+	clock, calls, outcome = _clocked_transport(monkeypatch)
+	outcome[0] = ReleaseHttpStatusError(status, retry_after=retry_after)
+	version_mod.check_for_updates(force=True)
+
+	clock[0] += wait - 1
+	assert version_mod.check_for_updates(force=True)["error"] == f"GitHub API error: {status}"
+	version_mod.check_for_updates()
+	assert len(calls) == 1
+
+	clock[0] += 3600
+	version_mod.check_for_updates(force=True)
+	assert len(calls) == 2
+
+
+def test_forced_update_check_is_limited_and_failures_keep_the_last_success(monkeypatch):
+	clock, calls, outcome = _clocked_transport(monkeypatch)
+	version_mod.check_for_updates()
+	clock[0] += 59
+	version_mod.check_for_updates(force=True)
+	assert len(calls) == 1
+
+	outcome[0] = ReleaseHttpStatusError(503)
+	clock[0] += 3600
+	failed = version_mod.check_for_updates()
+	assert (failed["latest_version"], failed["error"]) == ("1.7.0", None)
+	version_mod.check_for_updates()
+	assert len(calls) == 2
 
 
 def test_update_check_cache_is_not_mutable_by_callers(monkeypatch):
@@ -376,10 +430,12 @@ def test_psk_temp_file_removed_when_caller_cancelled_during_write(tmp_path, monk
 def test_banner_text_links_to_the_release_repository(monkeypatch):
 	from app.utils import banner, version
 
-	captured: list[tuple[str, list[str]]] = []
-	monkeypatch.setattr(banner, "print_banner_drawing", lambda art, title, lines: captured.append((title, list(lines))))
+	captured: list[dict] = []
+	monkeypatch.setattr(banner, "VERSION", "2.1.0")
+	monkeypatch.setattr(banner, "print_app_banner", lambda *args, **kwargs: captured.append(kwargs))
 	banner.print_banner()
-	assert captured[0][1] == [f"(C) 2026 by Gill-Bates (https://github.com/{version.GITHUB_REPO})"]
+	assert captured[0]["notes"] == [f"(C) 2026 by Gill-Bates (https://github.com/{version.GITHUB_REPO})"]
+	assert captured[0]["release_repo"] == version.GITHUB_REPO
 
 
 def test_next_delay_replaces_the_fixed_interval_and_keeps_failure_backoff(monkeypatch):
@@ -421,19 +477,32 @@ def test_failed_scheduled_task_is_recorded_as_failure(task_name, monkeypatch, tm
 	from app.api import backup as backup_api
 	from app.dns import ingestion as dns_ingestion
 	from app.dns import unbound as unbound_mod
+	from app.dns.unbound_blocklist import BlocklistUpdateResult
 	from app.tasks import scheduled
 
 	def boom(*_args: Any, **_kwargs: Any) -> Any:
 		raise RuntimeError("boom")
 
-	async def failed_blocklist_update(*_args: Any, **_kwargs: Any) -> tuple[bool, str]:
-		return False, "download failed"
+	async def failed_blocklist_update(*_args: Any, **_kwargs: Any) -> BlocklistUpdateResult:
+		return BlocklistUpdateResult(False, 0, "download failed")
 
-	ctx = SimpleNamespace(cfg=SimpleNamespace(db_path=str(tmp_path / "x.db"), tsdb_dir=tmp_path, dns_dir=tmp_path, data_dir=tmp_path, secret_key="k"))
+	ctx = SimpleNamespace(
+		cfg=SimpleNamespace(
+			db_path=str(tmp_path / "x.db"),
+			tsdb_dir=tmp_path,
+			dns_dir=tmp_path,
+			data_dir=tmp_path,
+			secret_key="k",
+		)
+	)
 	monkeypatch.setattr(unbound_mod, "is_unbound_installed", lambda **_: True)
 	monkeypatch.setattr(unbound_mod, "update_blocklists", failed_blocklist_update)
 	monkeypatch.setattr(scheduled, "read_blocklist_enabled_sync", lambda _db: True)
-	monkeypatch.setattr(scheduled, "load_blocklist_update_inputs_sync", lambda _db: (["https://example.invalid/l"], ""))
+	monkeypatch.setattr(
+		scheduled,
+		"load_blocklist_update_inputs_sync",
+		lambda _db: (["https://example.invalid/l"], ""),
+	)
 	monkeypatch.setattr(scheduled, "read_tsdb_retention_plan_sync", boom)
 	monkeypatch.setattr(dns_ingestion, "enforce_dns_log_retention", boom)
 	monkeypatch.setattr(backup_api, "is_scheduled_backup_enabled", lambda _db: True)
@@ -495,3 +564,94 @@ def test_node_host_check_matches_shared_ssrf_guard(text):
 	assert _is_private_ip(addr)
 	with pytest.raises(ValueError, match="not allowed"):
 		_format_host_for_url(f"[{text}]" if ":" in text else text)
+
+
+@pytest.mark.parametrize(
+	("result_args", "expect_failure"),
+	[
+		((False, 120, "update incomplete; existing list retained"), True),
+		((True, 0, "custom-only, runtime rules"), False),
+	],
+)
+def test_scheduled_blocklist_update_follows_the_explicit_result(result_args, expect_failure, monkeypatch, tmp_path):
+	"""A partial failure with a non-empty list fails the task; a valid empty update does not."""
+	import asyncio
+	from types import SimpleNamespace
+
+	from app.dns import unbound as unbound_mod
+	from app.dns.unbound_blocklist import BlocklistUpdateResult
+	from app.tasks import scheduled
+
+	async def update(*_args: Any, **_kwargs: Any) -> BlocklistUpdateResult:
+		return BlocklistUpdateResult(*result_args)
+
+	restarts: list[bool] = []
+
+	async def restart() -> tuple[bool, str]:
+		restarts.append(True)
+		return True, "ok"
+
+	ctx = SimpleNamespace(cfg=SimpleNamespace(db_path=tmp_path / "x.db"))
+	monkeypatch.setattr(unbound_mod, "is_unbound_installed", lambda **_: True)
+	monkeypatch.setattr(unbound_mod, "update_blocklists", update)
+	monkeypatch.setattr(unbound_mod, "restart", restart)
+	monkeypatch.setattr(scheduled, "read_blocklist_enabled_sync", lambda _db: True)
+	monkeypatch.setattr(scheduled, "load_blocklist_update_inputs_sync", lambda _db: ([], ""))
+	monkeypatch.setattr(scheduled, "should_unbound_run_sync", lambda _db: False)
+	if expect_failure:
+		with pytest.raises(RuntimeError, match="update incomplete"):
+			asyncio.run(scheduled.update_blocklists(ctx))
+	else:
+		# A disabled DNS service must not be started by the job.
+		asyncio.run(scheduled.update_blocklists(ctx))
+		assert not restarts
+
+
+def test_dns_rebuild_leaves_disabled_service_stopped(monkeypatch, tmp_path):
+	import asyncio
+	from types import SimpleNamespace
+
+	from app.api import dns as dns_api
+
+	restarts = []
+
+	async def update(*_args, **_kwargs):
+		return SimpleNamespace(ok=True, count=0, message="ok")
+
+	async def restart() -> tuple[bool, str]:
+		restarts.append(True)
+		return True, "ok"
+
+	monkeypatch.setattr(dns_api.unbound, "update_blocklists", update)
+	monkeypatch.setattr(dns_api.unbound, "restart", restart)
+	monkeypatch.setattr(dns_api, "get_config", lambda: SimpleNamespace(db_path=tmp_path / "x.db"))
+	monkeypatch.setattr(dns_api, "should_unbound_run_sync", lambda _db: False)
+	asyncio.run(dns_api._rebuild_dns_background([], ""))
+	assert not restarts
+
+
+@pytest.mark.parametrize("stop_ok, enabled_after", [(True, False), (False, True)])
+def test_dns_stop_is_persisted_before_unbound_stops(monkeypatch, threadsafe_conn, stop_ok, enabled_after):
+	import asyncio
+
+	from fastapi import HTTPException
+
+	from app.api import dns
+	from app.db.sqlite_settings import get_dns_service_enabled
+
+	async def _installed():
+		return None
+
+	async def _stop():
+		# The watchdog reads the setting while the stop is still running.
+		assert get_dns_service_enabled(threadsafe_conn) is False
+		return stop_ok, "done"
+
+	monkeypatch.setattr(dns, "_require_unbound_installed", _installed)
+	call = dns._control_dns_service(threadsafe_conn, _stop, set_enabled=False)
+	if stop_ok:
+		asyncio.run(call)
+	else:
+		with pytest.raises(HTTPException):
+			asyncio.run(call)
+	assert get_dns_service_enabled(threadsafe_conn) is enabled_after

@@ -2,25 +2,30 @@
 #
 # app/utils/version.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Version and build information for WireBuddy."""
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
 import time
-import tomllib
-from importlib import metadata
 from pathlib import Path
 from typing import TypedDict
 
-from gillbates_logging import parse_version
+from gillbates_github_release_checker import (
+	ReleaseCheckError,
+	ReleaseHttpStatusError,
+	ReleaseNetworkError,
+	fetch_latest_release,
+	is_newer,
+	project_version,
+)
 
 _log = logging.getLogger(__name__)
-_TIMEOUT = 10.0  # Hard ceiling for DNS + connect + read
+_TIMEOUT = 10.0  # Socket timeout per operation, not a total deadline
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 _DIST_NAME = "wirebuddy"  # pyproject distribution name, for the installed fallback
@@ -28,13 +33,15 @@ _DIST_NAME = "wirebuddy"  # pyproject distribution name, for the installed fallb
 _VERSION_CACHE: str | None = None
 _BUILD_INFO_CACHE: str | None = None
 GITHUB_REPO = "Gill-Bates/wirebuddy"
-GITHUB_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 
-# Cache update check result for 1 hour. Timed on the monotonic clock so an
-# NTP step cannot extend or expire the TTL.
+# Last successful result (else the last failure) and the time of the last attempt, on the
+# monotonic clock so an NTP step cannot extend or expire the intervals.
 _UPDATE_CHECK_CACHE: UpdateInfo | None = None
 _UPDATE_CHECK_TIME: float = 0.0
 _UPDATE_CHECK_TTL = 3600  # 1 hour
+_FORCED_CHECK_INTERVAL = 60
+_DEFAULT_RETRY_AFTER = 900.0
+_BLOCKED_UNTIL: float = 0.0
 _UPDATE_CHECK_LOCK = threading.Lock()
 _MAX_RELEASE_NOTES = 20_000
 
@@ -46,8 +53,6 @@ def get_build_info() -> str:
 		return _BUILD_INFO_CACHE
 	try:
 		build_file = _PROJECT_ROOT / "BUILD_INFO"
-		if not build_file.exists():
-			build_file = Path("/app/BUILD_INFO")
 		if build_file.exists():
 			content = build_file.read_text(encoding="utf-8")
 			# Parse key=value format to extract GIT_SHA
@@ -55,7 +60,7 @@ def get_build_info() -> str:
 				if line.startswith("GIT_SHA="):
 					_BUILD_INFO_CACHE = line.split("=", 1)[1].strip()
 					return _BUILD_INFO_CACHE
-			# Fallback: use entire content if no GIT_SHA key found (legacy format)
+			# Fallback: use entire content if no GIT_SHA key found (the format the Dockerfile writes)
 			_BUILD_INFO_CACHE = content.strip()
 		else:
 			_BUILD_INFO_CACHE = "dev"
@@ -64,47 +69,11 @@ def get_build_info() -> str:
 	return _BUILD_INFO_CACHE
 
 
-def _version_from_pyproject() -> str | None:
-	"""Return ``[project] version`` from pyproject.toml, or None.
-
-	pyproject.toml is the single source of truth: the release workflow checks
-	the git tag against it, and the image bundles it.
-	"""
-	for root in (_PROJECT_ROOT, Path("/app")):
-		path = root / "pyproject.toml"
-		try:
-			with path.open("rb") as handle:
-				data = tomllib.load(handle)
-		except OSError as exc:
-			_log.debug("Unable to read %s: %s", path, exc)
-			continue
-		except tomllib.TOMLDecodeError as exc:
-			_log.warning("pyproject.toml is not valid TOML (%s); version falls back", exc)
-			continue
-
-		version = data.get("project", {}).get("version")
-		if isinstance(version, str) and version.strip():
-			return version.strip()
-		_log.warning("pyproject.toml has no [project] version entry")
-	return None
-
-
 def get_version() -> str:
-	"""Return the application version, resolved from pyproject.toml, then installed distribution metadata, then 'dev'."""
+	"""Return the application version: pyproject.toml, then installed distribution metadata, then 'dev'."""
 	global _VERSION_CACHE
-	if _VERSION_CACHE is not None:
-		return _VERSION_CACHE
-
-	version = _version_from_pyproject()
-	if version:
-		_VERSION_CACHE = version
-		return _VERSION_CACHE
-
-	try:
-		_VERSION_CACHE = metadata.version(_DIST_NAME)
-	except metadata.PackageNotFoundError:
-		_log.debug("%s is not installed as a distribution; version is 'dev'", _DIST_NAME)
-		_VERSION_CACHE = "dev"
+	if _VERSION_CACHE is None:
+		_VERSION_CACHE = project_version(_PROJECT_ROOT / "pyproject.toml", distribution=_DIST_NAME) or "dev"
 	return _VERSION_CACHE
 
 
@@ -124,33 +93,28 @@ class UpdateInfo(TypedDict):
 	error: str | None
 
 
-def _is_newer_version(current: str, latest: str) -> bool:
-	"""Check if latest version is newer than current; an unparseable side never is."""
-	current_key = parse_version(current)
-	latest_key = parse_version(latest)
-	return current_key is not None and latest_key is not None and latest_key > current_key
-
-
 def check_for_updates(force: bool = False) -> UpdateInfo:
-	"""Check GitHub for newer releases.
+	"""Check GitHub for a newer release and return a copy of the cached result.
+
+	A failed check keeps the last successful result. After HTTP 403 or 429 no request is sent until
+	GitHub's retry time (15 minutes if unknown) has passed.
 
 	Args:
-		force: Bypass cache and fetch fresh data
-
-	Returns:
-		UpdateInfo dict with update availability and details
+		force: Ignore the one-hour cache; GitHub is still asked at most once per minute.
 	"""
-	global _UPDATE_CHECK_CACHE, _UPDATE_CHECK_TIME
+	# Held across the request so concurrent callers cannot multiply it.
+	with _UPDATE_CHECK_LOCK:
+		return _check_locked(force).copy()
 
+
+def _check_locked(force: bool) -> UpdateInfo:
+	global _UPDATE_CHECK_CACHE, _UPDATE_CHECK_TIME, _BLOCKED_UNTIL
 	current_version = get_version()
 	now = time.monotonic()
-
-	# Return cached result if still valid (unless forced). Callers get a copy:
-	# handing out the cached dict lets one caller's edit poison every later
-	# cache hit.
-	with _UPDATE_CHECK_LOCK:
-		if not force and _UPDATE_CHECK_CACHE is not None and now - _UPDATE_CHECK_TIME < _UPDATE_CHECK_TTL:
-			return _UPDATE_CHECK_CACHE.copy()
+	if _UPDATE_CHECK_CACHE is not None:
+		max_age = _FORCED_CHECK_INTERVAL if force else _UPDATE_CHECK_TTL
+		if now < _BLOCKED_UNTIL or now - _UPDATE_CHECK_TIME < max_age:
+			return _UPDATE_CHECK_CACHE
 
 	result: UpdateInfo = {
 		"update_available": False,
@@ -162,59 +126,43 @@ def check_for_updates(force: bool = False) -> UpdateInfo:
 		"error": None,
 	}
 
-	# Don't check for dev versions
 	if current_version == "dev":
 		result["error"] = "Development version - update check disabled"
-		with _UPDATE_CHECK_LOCK:
-			_UPDATE_CHECK_CACHE = result.copy()
-			_UPDATE_CHECK_TIME = time.monotonic()
-		return result
-
-	import httpx
-
-	try:
-		with httpx.Client(timeout=httpx.Timeout(_TIMEOUT)) as client:
-			response = client.get(
-				GITHUB_API_URL,
-				headers={
-					"Accept": "application/vnd.github.v3+json",
-					"User-Agent": f"WireBuddy/{current_version}",
-				},
-				follow_redirects=True,
+	else:
+		try:
+			release = fetch_latest_release(
+				GITHUB_REPO,
+				user_agent=f"WireBuddy/{current_version}",
+				timeout=_TIMEOUT,
+				max_notes=_MAX_RELEASE_NOTES,
 			)
-			response.raise_for_status()
-			data = response.json()
+			result["latest_version"] = release.version
+			result["release_url"] = release.html_url
+			result["release_notes"] = release.body
+			result["published_at"] = release.published_at
+			if is_newer(current_version, release.version):
+				result["update_available"] = True
+				_log.info("Update available: %s -> %s", current_version, release.version)
+			else:
+				_log.debug("No update available (current: %s, latest: %s)", current_version, release.version)
+		except ReleaseHttpStatusError as e:
+			if e.status in (403, 429):
+				wait = _DEFAULT_RETRY_AFTER if e.retry_after is None else e.retry_after
+				_BLOCKED_UNTIL = time.monotonic() + wait
+			result["error"] = f"GitHub API error: {e.status}"
+			_log.warning("Update check failed: %s", e)
+		except ReleaseNetworkError as e:
+			if isinstance(e.__cause__, TimeoutError):
+				result["error"] = "Connection timeout"
+				_log.debug("Update check timed out after %.1fs", _TIMEOUT)
+			else:
+				result["error"] = f"Network error: {e}"
+				_log.debug("Update check failed (network error): %s", e)
+		except ReleaseCheckError as e:
+			result["error"] = f"Invalid response: {e}"
+			_log.warning("Update check failed: %s", e)
 
-		latest_tag = data.get("tag_name", "").lstrip("v")
-		result["latest_version"] = latest_tag
-		result["release_url"] = data.get("html_url")
-		body = data.get("body")
-		result["release_notes"] = str(body)[:_MAX_RELEASE_NOTES] if body is not None else None
-		result["published_at"] = data.get("published_at")
-
-		if _is_newer_version(current_version, latest_tag):
-			result["update_available"] = True
-			_log.info("Update available: %s -> %s", current_version, latest_tag)
-		else:
-			_log.debug("No update available (current: %s, latest: %s)", current_version, latest_tag)
-
-	except httpx.HTTPStatusError as e:
-		result["error"] = f"GitHub API error: {e.response.status_code}"
-		_log.warning("Update check failed: %s", e)
-	except httpx.TimeoutException:
-		result["error"] = "Connection timeout"
-		_log.debug("Update check timed out after %.1fs", _TIMEOUT)
-	except httpx.RequestError as e:
-		result["error"] = f"Network error: {e}"
-		_log.debug("Update check failed (network error): %s", e)
-	except json.JSONDecodeError as e:
-		result["error"] = f"Invalid response: {e}"
-		_log.warning("Update check failed: %s", e)
-	except Exception as e:
-		result["error"] = str(e)
-		_log.debug("Update check failed: %s", e)
-
-	with _UPDATE_CHECK_LOCK:
-		_UPDATE_CHECK_CACHE = result.copy()
-		_UPDATE_CHECK_TIME = time.monotonic()
-	return result
+	if result["error"] is None or _UPDATE_CHECK_CACHE is None or _UPDATE_CHECK_CACHE["error"] is not None:
+		_UPDATE_CHECK_CACHE = result
+	_UPDATE_CHECK_TIME = time.monotonic()
+	return _UPDATE_CHECK_CACHE

@@ -225,7 +225,7 @@ small {
     min-height: 38px;
 }
 
-/* Fix: input-group buttons must match form-control height exactly
+/* Input-group buttons must match form-control height exactly
    form-control: content = 0.85rem × 1.5 = 1.275rem, padding = 0.75rem, border = 2px
    button icon:  content = 1.125rem (18px), needs extra 0.075rem padding per side
    → button padding = 0.375rem + 0.075rem = 0.45rem */

@@ -18,6 +18,8 @@ services:
       WIREBUDDY_ENROLLMENT_TOKEN: "${WIREBUDDY_ENROLLMENT_TOKEN:?Set WIREBUDDY_ENROLLMENT_TOKEN in .env}"
       WIREBUDDY_ENROLLMENT_VERIFY_KEY: "${WIREBUDDY_ENROLLMENT_VERIFY_KEY:-}"
       WIREBUDDY_DATA_DIR: /app/data
+      # No value: passed into the container only when .env or the shell sets it.
+      WIREBUDDY_MASTER_CA_FILE:
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
 
     logging:

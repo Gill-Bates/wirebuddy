@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/performance/memory.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 import { supportsMemoryAPI } from '../browsers/capabilities.mjs';

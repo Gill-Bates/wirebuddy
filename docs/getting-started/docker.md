@@ -102,7 +102,7 @@ The Compose file mounts `docker/data/` at `/app/data` in the container.
 | `wirebuddy.db` | Users, interfaces, peers, settings, and node state |
 | `certs/` | ACME certificates and account material |
 | `dns/` | Generated Unbound configuration and DNS query data |
-| `tsdb/` | Traffic, DNS trend, network, and speed-test metrics |
+| `metrics/` | Traffic, DNS trend, network, and speed-test metrics |
 | `geolite2/` | Downloaded GeoLite2 City and ASN databases |
 
 Back up both `docker/data/` and the secret key. The application also provides
@@ -113,9 +113,8 @@ backup and restore controls under **Settings → Backup**.
 The GUI port and localhost-only setting are normally managed under
 **Settings → General → Server Settings** and take effect after restart.
 
-Docker deployments can override them in `.env`. `WIREBUDDY_PORT` always takes
-precedence, and the supplied Compose file always sets it (default `8000`), so
-under Compose change the port here rather than in the Settings:
+Docker deployments can override them in `.env`. A value set there takes
+precedence over the Settings; without it, the port from the Settings applies:
 
 ```bash
 WIREBUDDY_HOST=0.0.0.0
@@ -191,7 +190,10 @@ production installation.
 
 Two unauthenticated probes are available:
 
-- `/health`: liveness check
+- `/health`: liveness check; `status` is `degraded` when a metric store could not
+  be opened at startup. A corrupt store is renamed into `data/metrics-quarantine`
+  and recreated empty; see
+  [Corrupt Metric Files](../features/monitoring.md#corrupt-metric-files).
 - `/ready`: readiness including database, scheduler, and expected DNS
   ingestion state
 
@@ -202,7 +204,11 @@ process answers.
 
 ## Updating
 
+Read the [changelog](../changelog.md) first. A new release can change the Compose
+file, so update the repository too.
+
 ```bash
+git pull
 docker compose --env-file .env -f docker/docker-compose.yml pull
 docker compose --env-file .env -f docker/docker-compose.yml up -d
 ```

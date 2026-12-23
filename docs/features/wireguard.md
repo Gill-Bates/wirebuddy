@@ -101,6 +101,11 @@ configurations, so redistribute updated configurations immediately. If the
 stored key cannot be decrypted, creating a peer fails instead of creating it
 without a preshared key.
 
+## Other global settings
+
+**Settings → WireGuard → Global Settings** also holds **Persistent Keepalive
+(seconds)** and the **Peer stale threshold (months)**.
+
 ## Limits and host responsibilities
 
 - WireBuddy implements routed VPN interfaces; there is no bridge-mode control.

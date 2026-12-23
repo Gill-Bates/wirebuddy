@@ -2,6 +2,7 @@
 #
 # tests/test_frontend_cleanup.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Regression coverage for the retained Settings frontend helpers."""

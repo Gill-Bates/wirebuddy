@@ -1,5 +1,5 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-21 | Updated: 2026-11-22 -->
+<!-- Generated: 2026-09-21 | Updated: 2026-12-22 -->
 # js
 
 ## Purpose
@@ -21,7 +21,7 @@ First-party browser JavaScript, written as classic scripts. Most files are IIFEs
 | `dashboard_grid.js` | GridStack layout layer for the dashboard: position/size/visibility and per-user layout persistence via `/api/dashboard/layout`. Owns no data (that stays in `dashboard.js`); loaded last on the dashboard |
 | `dns-page.js` | DNS page controller, loaded by `dns.html` |
 | `settings.js` | Monolithic Settings controller (`window.WBSettings`), loaded by `settings.html` together with `settings/components.js` and `settings/speedtest.js` |
-| `login.js`, `mfa.js`, `passkeys.js`, `otp-setup.js`, `passkey-setup.js`, `change-password.js` | Auth flows: login, TOTP/MFA, WebAuthn passkeys, forced setup pages |
+| `login.js`, `mfa.js`, `passkeys.js`, `otp-setup.js`, `passkey-setup.js`, `change-password.js` | Auth flows: login, TOTP/MFA, WebAuthn passkeys, forced setup pages; `login.js` exposes the shared error/busy helpers as `window.WBLoginUI` |
 
 ## Subdirectories
 | Directory | Purpose |
@@ -37,7 +37,7 @@ First-party browser JavaScript, written as classic scripts. Most files are IIFEs
 - Toggle visibility with classes (`is-hidden`/`d-none`), not inline styles.
 
 ### Testing Requirements
-See `../AGENTS.md`, which lists the pytest and ui-lint specs that load files from here; exercise the changed page in the browser.
+See `../AGENTS.md`, which lists the pytest, Node (`tests/js`) and ui-lint tests that load files from here; exercise the changed page in the browser.
 
 ### Common Patterns
 - New files: IIFE wrapper with `'use strict'`, API attached to `window`.

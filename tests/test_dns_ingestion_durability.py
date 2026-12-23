@@ -2,19 +2,17 @@
 #
 # tests/test_dns_ingestion_durability.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """DNS ingestion stays consistent across partial write failures.
 
 Covers two durability fixes:
-
-  P2.1 — TSDB minute-bucket aggregates must not be left permanently skewed
-         when one of the two per-bucket counters fails to persist. The trend
-         query SUMS all points in a bucket, so a retry must re-add nothing for
-         a counter already written; a bucket is retained (not dropped) until
-         both counters are durable.
-
-  Offset writer — a forced offset save that fails is surfaced to the caller
+  P2.1 - The per-minute TSDB counts hold one point per minute and series (the
+         last write wins), so every flush rewrites the full count of a bucket.
+         A failed write keeps the bucket for a retry that adds nothing twice,
+         and a bucket first seen after a restart builds on the stored value.
+  Offset writer - a forced offset save that fails is surfaced to the caller
          instead of being swallowed, so the writer retries instead of advancing
          past data whose durable offset was never written.
 """
@@ -22,21 +20,24 @@ Covers two durability fixes:
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
+
+import pytest
 
 from app.db import tsdb
 from app.dns import ingestion_writer
 from app.dns.ingestion_tailer import OffsetTracker
-from app.dns.ingestion_writer import (
-	DNS_METRIC_BLOCKED,
-	DNS_METRIC_TOTAL,
-	DNS_STATS_PEER_KEY,
-	DnsTsdbWriter,
-)
+from app.dns.ingestion_writer import DNS_SERIES_BLOCKED, DNS_SERIES_TOTAL, DnsTsdbWriter
+
+_MINUTE = datetime.now(UTC).replace(second=0, microsecond=0)
+_BUCKET = _MINUTE.strftime("%Y-%m-%dT%H:%M")
+_OLD_BUCKET = (_MINUTE - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M")
 
 
 def _make_writer(tmp_path) -> DnsTsdbWriter:
-	tsdb_dir = tmp_path / "tsdb"
-	tsdb.init_tsdb(tsdb_dir)
+	tsdb_dir = tmp_path / "metrics"
+	tsdb_dir.mkdir(mode=0o700)
+	tsdb.open_all(tsdb_dir)
 	tracker = OffsetTracker(tmp_path / "offset.json")
 	return DnsTsdbWriter(
 		dns_dir=tmp_path / "dns",
@@ -48,57 +49,91 @@ def _make_writer(tmp_path) -> DnsTsdbWriter:
 	)
 
 
-def _sum_metric(tsdb_dir, metric: str) -> int:
-	points = tsdb.query(tsdb_dir, peer_key=DNS_STATS_PEER_KEY, metric=metric, limit=10_000)
-	return sum(int(p.value) for p in points)
+@pytest.fixture(autouse=True)
+def _close_stores():
+	yield
+	tsdb.close_all()
 
 
-def test_aggregate_flush_writes_both_counters(tmp_path):
+def _stored(tsdb_dir, name: str) -> list[float]:
+	points = tsdb.read_points(tsdb_dir, tsdb.Store.DNS, name, _MINUTE - timedelta(hours=1), _MINUTE + timedelta(hours=1))
+	return [p.value for p in points]
+
+
+def _bucket(total: int, blocked: int) -> dict:
+	return {"total": total, "blocked": blocked, "seeded": False, "dirty": True}
+
+
+def test_aggregate_flush_writes_both_series(tmp_path):
 	writer = _make_writer(tmp_path)
-	writer._minute_buckets = {"2026-04-01T12:05": {"total": 5, "blocked": 2}}
-
+	writer._minute_buckets = {_BUCKET: _bucket(5, 2)}
 	writer._flush_tsdb_aggregates()
+	assert _stored(writer._tsdb_dir, DNS_SERIES_TOTAL) == [5.0]
+	assert _stored(writer._tsdb_dir, DNS_SERIES_BLOCKED) == [2.0]
+	assert writer._minute_buckets[_BUCKET]["dirty"] is False
 
-	assert writer._minute_buckets == {}
-	assert _sum_metric(writer._tsdb_dir, DNS_METRIC_TOTAL) == 5
-	assert _sum_metric(writer._tsdb_dir, DNS_METRIC_BLOCKED) == 2
 
-
-def test_partial_failure_retains_bucket_without_double_counting(tmp_path, monkeypatch):
+def test_repeated_flushes_of_one_minute_keep_the_full_count(tmp_path):
 	writer = _make_writer(tmp_path)
-	writer._minute_buckets = {"2026-04-01T12:05": {"total": 5, "blocked": 2}}
-
-	real_append = tsdb.append_point
-
-	def _fail_on_blocked(*args, **kwargs):
-		if kwargs.get("metric") == DNS_METRIC_BLOCKED:
-			raise OSError("simulated TSDB write failure")
-		return real_append(*args, **kwargs)
-
-	monkeypatch.setattr(ingestion_writer.tsdb, "append_point", _fail_on_blocked)
+	writer._minute_buckets = {_BUCKET: _bucket(3, 1)}
 	writer._flush_tsdb_aggregates()
-
-	# The bucket is retained, with the already-written total zeroed so a retry
-	# re-adds nothing for it; only the blocked remainder is still pending.
-	assert writer._minute_buckets == {"2026-04-01T12:05": {"total": 0, "blocked": 2}}
-	assert _sum_metric(writer._tsdb_dir, DNS_METRIC_TOTAL) == 5
-	assert _sum_metric(writer._tsdb_dir, DNS_METRIC_BLOCKED) == 0
-
-	# Retry with a healthy TSDB: total must NOT be double-counted.
-	monkeypatch.setattr(ingestion_writer.tsdb, "append_point", real_append)
+	bucket = writer._minute_buckets[_BUCKET]
+	bucket["total"] += 4
+	bucket["dirty"] = True
 	writer._flush_tsdb_aggregates()
+	assert _stored(writer._tsdb_dir, DNS_SERIES_TOTAL) == [7.0]
+	assert _stored(writer._tsdb_dir, DNS_SERIES_BLOCKED) == [1.0]
 
+
+def test_failed_write_is_retried_without_double_counting(tmp_path, monkeypatch):
+	writer = _make_writer(tmp_path)
+	writer._minute_buckets = {_BUCKET: _bucket(5, 2)}
+	real_write = tsdb.write_many
+
+	def _fail(*args, **kwargs):
+		raise tsdb.StoreBusyError("simulated busy store")
+
+	monkeypatch.setattr(ingestion_writer.tsdb, "write_many", _fail)
+	with pytest.raises(tsdb.StoreBusyError):
+		writer._flush_tsdb_aggregates()
+	assert writer._minute_buckets[_BUCKET]["dirty"] is True
+	assert _stored(writer._tsdb_dir, DNS_SERIES_TOTAL) == []
+
+	monkeypatch.setattr(ingestion_writer.tsdb, "write_many", real_write)
+	writer._flush_tsdb_aggregates()
+	assert _stored(writer._tsdb_dir, DNS_SERIES_TOTAL) == [5.0]
+	assert _stored(writer._tsdb_dir, DNS_SERIES_BLOCKED) == [2.0]
+
+
+def test_new_bucket_builds_on_the_stored_value_after_a_restart(tmp_path):
+	first = _make_writer(tmp_path)
+	first._minute_buckets = {_BUCKET: _bucket(5, 2)}
+	first._flush_tsdb_aggregates()
+	restarted = DnsTsdbWriter(
+		dns_dir=tmp_path / "dns",
+		blocked_domains_func=set,
+		retention_days_func=lambda: 7,
+		offset_tracker=OffsetTracker(tmp_path / "offset2.json"),
+		stop_event=asyncio.Event(),
+		tsdb_dir=first._tsdb_dir,
+	)
+	restarted._minute_buckets = {_BUCKET: _bucket(3, 0)}
+	restarted._flush_tsdb_aggregates()
+	assert _stored(first._tsdb_dir, DNS_SERIES_TOTAL) == [8.0]
+	assert _stored(first._tsdb_dir, DNS_SERIES_BLOCKED) == [2.0]
+
+
+def test_old_clean_buckets_are_evicted_from_memory(tmp_path):
+	writer = _make_writer(tmp_path)
+	writer._minute_buckets = {_OLD_BUCKET: _bucket(1, 0)}
+	writer._flush_tsdb_aggregates()
 	assert writer._minute_buckets == {}
-	assert _sum_metric(writer._tsdb_dir, DNS_METRIC_TOTAL) == 5
-	assert _sum_metric(writer._tsdb_dir, DNS_METRIC_BLOCKED) == 2
 
 
 def test_unparseable_bucket_is_dropped_not_retained(tmp_path):
 	writer = _make_writer(tmp_path)
-	writer._minute_buckets = {"not-a-timestamp": {"total": 3, "blocked": 1}}
-
+	writer._minute_buckets = {"not-a-timestamp": _bucket(3, 1)}
 	writer._flush_tsdb_aggregates()
-
 	assert writer._minute_buckets == {}
 
 

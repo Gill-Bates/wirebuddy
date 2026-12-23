@@ -2,6 +2,7 @@
 #
 # tests/test_dashboard_widget_registry.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Anti-drift guard: the JS widget registry and the Python allowlist must stay in sync.

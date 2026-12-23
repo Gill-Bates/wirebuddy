@@ -2,6 +2,7 @@
 #
 # app/api/wireguard_interfaces.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """WireGuard interface management endpoints (list/get/up/down)."""

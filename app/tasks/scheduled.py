@@ -2,6 +2,7 @@
 #
 # app/tasks/scheduled.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Scheduled background tasks for WireBuddy.
@@ -14,14 +15,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import threading
 import time
-from collections import OrderedDict, deque
-from datetime import datetime
+from collections import OrderedDict
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..db import tsdb
+from ..db import geo_series, speedtest_series, tsdb
 from ..db.sqlite_runtime import db_call
 from ..models.peers import WG_KEY_RE
 from ..utils.binaries import first_executable
@@ -37,7 +37,6 @@ from .db_inputs import (
 	persist_peer_last_seen_sync,
 	read_blocklist_enabled_sync,
 	read_country_traffic_inputs_sync,
-	read_dns_retention_days_sync,
 	read_tsdb_retention_plan_sync,
 	reload_unbound_for_adblocker_async,
 	should_unbound_run_sync,
@@ -103,12 +102,15 @@ async def update_blocklists(ctx: main.LifespanContext) -> None:
 			return
 
 		urls, custom_rules_text = inputs
-		ok, msg = await _unbound.update_blocklists(urls, custom_rules_text=custom_rules_text)
-		if not ok:
+		result = await _unbound.update_blocklists(urls, custom_rules_text=custom_rules_text)
+		msg = result.message
+		if not result.ok:
 			raise RuntimeError(f"blocklist update failed: {msg}")
-		restarted, restart_msg = await _unbound.restart()
-		if not restarted:
-			raise RuntimeError(f"Unbound restart after blocklist update failed: {restart_msg}")
+		# restart() also starts a stopped service, so a disabled one is left alone.
+		if await asyncio.to_thread(should_unbound_run_sync, ctx.cfg.db_path):
+			restarted, restart_msg = await _unbound.restart()
+			if not restarted:
+				raise RuntimeError(f"Unbound restart after blocklist update failed: {restart_msg}")
 		_log.info("BLOCKLIST_UPDATE %s", msg)
 	except Exception as exc:
 		# Re-raised so the scheduler records a failure (fail_count, backoff, no last_success).
@@ -117,26 +119,19 @@ async def update_blocklists(ctx: main.LifespanContext) -> None:
 
 
 async def maintain_tsdb(ctx: main.LifespanContext) -> None:
-	"""Scheduled task: prune/rotate/compress TSDB series."""
+	"""Scheduled task: flush and prune the TSDB stores."""
 	from ..dns import ingestion as dns_ingestion
 
 	try:
-
-		def _read_all_retention():
-			return (
-				*read_tsdb_retention_plan_sync(ctx.cfg.db_path),
-				read_dns_retention_days_sync(ctx.cfg.db_path),
-			)
-
-		tsdb_ret, synthetic_retention, dns_ret = await asyncio.to_thread(_read_all_retention)
-		stats = await asyncio.to_thread(tsdb.run_maintenance, ctx.cfg.tsdb_dir, tsdb_ret, synthetic_retention)
-		dns_retention = await asyncio.to_thread(dns_ingestion.enforce_dns_log_retention, ctx.cfg.dns_dir, dns_ret)
-
+		plan = await asyncio.to_thread(read_tsdb_retention_plan_sync, ctx.cfg.db_path)
+		stats = await asyncio.to_thread(tsdb.maintain, ctx.cfg.tsdb_dir, plan)
+		dns_retention = await asyncio.to_thread(dns_ingestion.enforce_dns_log_retention, ctx.cfg.dns_dir, plan.dns_days)
 		_log.info(
-			"TSDB_MAINTENANCE series=%d rotated=%d pruned=%d dns_deleted=%d",
-			stats.get("series", 0),
-			stats.get("rotated", 0),
-			stats.get("pruned", 0),
+			"TSDB_MAINTENANCE stores=%d flushed=%d chunks_deleted=%d busy=%d dns_deleted=%d",
+			stats["stores"],
+			stats["points_flushed"],
+			stats["chunks_deleted"],
+			stats["busy"],
 			(dns_retention or {}).get("deleted_files", 0),
 		)
 	except Exception as exc:
@@ -158,35 +153,32 @@ async def sample_tsdb_metrics(ctx: main.LifespanContext) -> None:
 		state_snapshot = dict(ctx.peer_connection_state)
 
 		def _write_and_detect_changes():
-			points = 0
-			failures = 0
+			sampled_at = datetime.now(UTC)
+			batch: dict[tuple[str, tsdb.SeriesKind], list[tuple[datetime, float]]] = {}
 			candidates: list[tuple[str, bool]] = []
 			for public_key, (rx, tx, latest_handshake, _client_ip) in peer_counters.items():
 				if WG_KEY_RE.fullmatch(public_key) is None:
 					_log.warning("TSDB_SAMPLE skipped invalid WireGuard public key: %r", public_key[:16])
 					continue
-				try:
-					tsdb.append_point(ctx.cfg.tsdb_dir, peer_key=public_key, metric="rx_bytes", value=rx)
-					tsdb.append_point(ctx.cfg.tsdb_dir, peer_key=public_key, metric="tx_bytes", value=tx)
-					points += 2
-					if latest_handshake > 0:
-						tsdb.append_point(ctx.cfg.tsdb_dir, peer_key=public_key, metric="latest_handshake", value=latest_handshake)
-						points += 1
-				except Exception as exc:
-					failures += 1
-					_log.warning("TSDB_SAMPLE write failed for %s: %s", public_key[:16], exc, exc_info=True)
-					continue
-
+				batch[(tsdb.peer_series_name(public_key, "rx_bytes"), tsdb.SeriesKind.COUNTER)] = [(sampled_at, rx)]
+				batch[(tsdb.peer_series_name(public_key, "tx_bytes"), tsdb.SeriesKind.COUNTER)] = [(sampled_at, tx)]
 				if latest_handshake > 0:
+					batch[(tsdb.peer_series_name(public_key, "latest_handshake"), tsdb.SeriesKind.GAUGE)] = [(sampled_at, latest_handshake)]
 					handshake_age = max(0.0, now - latest_handshake)
 					is_connected = handshake_age < _PEER_CONNECTION_THRESHOLD_SECONDS
 					if is_connected != state_snapshot.get(public_key, False):
 						candidates.append((public_key, is_connected))
-			return points, failures, candidates
+			failures = 0
+			try:
+				tsdb.write_many(ctx.cfg.tsdb_dir, tsdb.Store.METRICS, batch)
+			except Exception as exc:
+				failures = 1
+				_log.warning("TSDB_SAMPLE write failed: %s", exc, exc_info=True)
+			return len(batch), failures, candidates
 
 		_points, failures, candidates = await asyncio.to_thread(_write_and_detect_changes)
 		if failures:
-			_log.warning("TSDB_SAMPLE completed with %d per-peer write failure(s)", failures)
+			_log.warning("TSDB_SAMPLE batch write failed; peer state still evaluated")
 
 		observed = [
 			(public_key, latest_handshake, client_ip)
@@ -223,54 +215,18 @@ async def sample_tsdb_metrics(ctx: main.LifespanContext) -> None:
 		_log.error("TSDB_SAMPLE failed: %s", exc, exc_info=True)
 
 
-# ASN points whose write failed after the country point was stored; retried with
-# their original timestamp. Process-local: a crash loses them (undercount), never doubles.
-_PENDING_ASN_MAX = 100
-_pending_asn_points: deque[tuple[datetime, dict]] = deque(maxlen=_PENDING_ASN_MAX)
-_pending_asn_lock = threading.Lock()
-
-
-def _flush_pending_asn_points(tsdb_dir: Path) -> None:
-	"""Retry ASN points that failed earlier; stop at the first failure to keep order."""
-	from ..utils.conntrack import ASN_TRAFFIC_KEY, ASN_TRAFFIC_METRIC
-
-	with _pending_asn_lock:
-		while _pending_asn_points:
-			at, value = _pending_asn_points[0]
-			try:
-				tsdb.append_point(tsdb_dir, peer_key=ASN_TRAFFIC_KEY, metric=ASN_TRAFFIC_METRIC, value=value, at=at)
-			except Exception as exc:
-				_log.warning("COUNTRY_TRAFFIC pending ASN point still not writable: %s", exc)
-				return
-			_pending_asn_points.popleft()
-
-
 def _persist_country_sample(tsdb_dir: Path, sample, commit) -> None:
-	"""Write a country/ASN sample so a partial failure cannot double-count bytes.
+	"""Store the country and ASN deltas in one transaction, then advance the baseline.
 
-	The country point is the first durable write; once it is stored the baseline is
-	advanced even if the ASN write fails, because re-delivering the same deltas would
-	count the country bytes twice. A failed ASN point is queued and retried with its
-	original timestamp. If the country write itself fails nothing is stored and the
-	baseline stays put, so the whole sample is re-delivered.
+	A failed write raises before ``commit``, so the baseline stays put and the whole
+	sample is re-delivered; nothing is stored twice.
 	"""
-	from ..utils.conntrack import ASN_TRAFFIC_KEY, ASN_TRAFFIC_METRIC, GEO_TRAFFIC_KEY, GEO_TRAFFIC_METRIC
-
-	at = utcnow()
-	if sample.country:
-		tsdb.append_point(tsdb_dir, peer_key=GEO_TRAFFIC_KEY, metric=GEO_TRAFFIC_METRIC, value=sample.country, at=at)
-	try:
-		if sample.asn:
-			tsdb.append_point(tsdb_dir, peer_key=ASN_TRAFFIC_KEY, metric=ASN_TRAFFIC_METRIC, value=sample.asn, at=at)
-	except Exception as exc:
-		_log.warning("COUNTRY_TRAFFIC ASN write failed, queued for retry: %s", exc, exc_info=True)
-		with _pending_asn_lock:
-			_pending_asn_points.append((at, sample.asn))
+	geo_series.write_sample(tsdb_dir, sample.country, sample.asn, utcnow())
 	commit(sample.checkpoint)
 
 
 async def sample_country_traffic(ctx: main.LifespanContext) -> None:
-	"""Scheduled task: sample conntrack -> country + ASN traffic -> TSDB.
+	"""Scheduled task: sample conntrack -> country + ASN traffic -> metrics store.
 
 	The conntrack sampler keeps a process-local byte baseline, so only the
 	process holding sampler leadership reads conntrack and writes TSDB points.
@@ -293,7 +249,6 @@ async def sample_country_traffic(ctx: main.LifespanContext) -> None:
 			# Two-phase: write durably first, then advance the baseline. A failed
 			# TSDB write leaves the baseline untouched so the traffic is
 			# re-delivered on the next sample instead of being lost.
-			_flush_pending_asn_points(ctx.cfg.tsdb_dir)
 			sample = prepare_country_traffic(peer_ip_map)
 			if sample.is_empty:
 				return
@@ -463,7 +418,6 @@ async def _execute_scheduled_speedtest_run(ctx: main.LifespanContext) -> None:
 		run_speedtest,
 	)
 
-	from ..api.speedtest import SPEEDTEST_TSDB_KEY, SPEEDTEST_TSDB_METRIC
 	from ..utils.geoip import resolve_speedtest_server_country
 
 	try:
@@ -482,16 +436,19 @@ async def _execute_scheduled_speedtest_run(ctx: main.LifespanContext) -> None:
 				_log.warning("SPEEDTEST_SCHEDULED run failed: %s", exc, exc_info=True)
 				result = {"status": "error", "reason": str(exc)}
 
-			await asyncio.to_thread(
-				tsdb.append_point,
-				ctx.cfg.tsdb_dir,
-				peer_key=SPEEDTEST_TSDB_KEY,
-				metric=SPEEDTEST_TSDB_METRIC,
-				value=result,
-			)
-			# Persist failed runs as well so the UI can surface the failure and the
-			# scheduler does not immediately retry on the next tick.
-			await asyncio.to_thread(_persist_last_run_to_db, ctx.cfg.db_path)
+			measured_at = utcnow()
+			stored_result = None
+			if result.get("status") == "ok":
+				stored_result = {**result, "ts": measured_at.isoformat()}
+				await asyncio.to_thread(
+					speedtest_series.write_result,
+					ctx.cfg.tsdb_dir,
+					speedtest_series.MASTER_SOURCE,
+					result,
+					measured_at,
+				)
+			# Persist failed runs as well so the scheduler does not immediately retry on the next tick.
+			await asyncio.to_thread(_persist_last_run_to_db, ctx.cfg.db_path, stored_result)
 			if result.get("status") == "ok":
 				lease.mark_success()
 				_log.info(
@@ -512,11 +469,13 @@ async def _execute_scheduled_speedtest_run(ctx: main.LifespanContext) -> None:
 		_log.exception("SPEEDTEST_SCHEDULED failed outside the measurement")
 
 
-def _persist_last_run_to_db(db_path: str) -> None:
-	"""Persist the current speedtest run timestamp, including failed runs."""
-	from ..db.sqlite_settings import set_speedtest_last_run_at
+def _persist_last_run_to_db(db_path: str, result: dict | None = None) -> None:
+	"""Persist the run timestamp (failed runs included) and the last successful result."""
+	from ..db.sqlite_settings import set_speedtest_last_result, set_speedtest_last_run_at
 
 	db_call(db_path, set_speedtest_last_run_at)
+	if result is not None:
+		db_call(db_path, set_speedtest_last_result, result)
 
 
 async def sample_network_stats(ctx: main.LifespanContext) -> None:

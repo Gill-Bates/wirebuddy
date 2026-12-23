@@ -32,7 +32,7 @@ The DNS module provides:
 1. Click **Start** to enable the DNS resolver
 2. Select **Blocklists** (recommended: StevenBlack)
 3. Configure **Upstream DNS** servers with DNS-over-TLS
-4. Settings are applied automatically
+4. Changes to toggles and blocklists apply automatically
 
 ### 2. Configure Peers
 
@@ -101,7 +101,7 @@ This allows different filtering levels for different devices (e.g., strict filte
 
 Custom rules use **AdGuard syntax** to block or allow individual domains.
 
-**Navigate to:** Settings → DNS → Custom Rules
+**Navigate to:** Settings → DNS → Custom DNS Rules. Save your changes with **Save Rules**.
 
 ### Syntax Reference
 
@@ -235,7 +235,7 @@ DNSSEC validates DNS responses cryptographically.
 
 **Settings → DNS → DNS Resolver**
 
-Toggle **DNSSEC** to enable validation.
+Toggle **Enable DNSSEC** to enable validation.
 
 !!! note "DNSSEC Availability"
     DNSSEC requires the root trust anchor file (`/var/lib/unbound/root.key`) to be present on the system.
@@ -277,13 +277,6 @@ The dashboard shows:
 - **Trend Chart:** Queries over time with block rate
 - **Top Domains:** Most queried and most blocked domains
 
-Trend data uses dual storage:
-
-- **JSONL query logs:** Raw DNS events for the query log UI and debugging
-- **TSDB aggregates:** Pre-aggregated minute buckets for fast trend rendering
-
-The chart reads the aggregates, so it never scans the full log.
-
 ### Time Range Filter
 
 The DNS trend chart supports multiple time ranges:
@@ -296,12 +289,7 @@ The DNS trend chart supports multiple time ranges:
 | **180 d** | Last 180 days |
 | **1 y** | Last year (365 days) |
 
-The chart adjusts its bucket size to the viewport and the selected range:
-
-- **7 and 30 days:** 12 h buckets on phones, 18 h on tablets, 24 h on desktops
-- **Longer ranges:** these buckets grow with the range (3× for 90 days, 6× for 180 days, 13× for 1 year)
-
-For unfiltered chart requests, WireBuddy reads pre-aggregated buckets from the TSDB. If you apply a client filter, WireBuddy falls back to raw JSONL logs because the TSDB stores global aggregates only.
+The chart adjusts its bar width to the screen size and the selected range.
 
 ### Client Filtering
 
@@ -312,7 +300,8 @@ Select specific peers to view their individual DNS statistics:
 - Identify which peers generate the most queries
 
 !!! info
-    Client-filtered trend views are computed from raw query logs. Unfiltered trend views use the TSDB-backed fast path.
+    A chart filtered by client is computed from the raw query log, so it loads more slowly
+    and covers only queries that were logged.
 
 !!! tip "Combined Filtering"
     Time range and client filters can be used together for granular analysis. For example, view the last 30 days of queries from a specific device.

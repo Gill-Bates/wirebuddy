@@ -2,6 +2,7 @@
 #
 # app/db/sqlite_users.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """User CRUD and profile-related operations."""
@@ -89,10 +90,25 @@ def get_user_by_id(conn: sqlite3.Connection, user_id: int) -> sqlite3.Row | None
 	return cur.fetchone()
 
 
+def is_account_unchanged(conn: sqlite3.Connection, user: sqlite3.Row) -> bool:
+	"""Return True if *user* is still active with the password it was authenticated against.
+
+	Call inside the write transaction that grants access, so no reset can slip in between.
+	"""
+	current = get_user_by_id(conn, user["id"])
+	return current is not None and bool(current["is_active"]) and current["password_hash"] == user["password_hash"]
+
+
 def get_all_users(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 	"""Get all users for admin list views without loading stored secrets."""
 	cur = conn.execute(f"SELECT {_USER_LIST_COLUMNS} FROM users ORDER BY username")
 	return cur.fetchall()
+
+
+def get_enabled_otp_recovery_sets(conn: sqlite3.Connection) -> dict[int, str]:
+	"""Return the stored recovery value per user with 2FA enabled, for server-side format checks only."""
+	cur = conn.execute("SELECT id, otp_recovery_codes FROM users WHERE otp_enabled = 1 AND otp_recovery_codes IS NOT NULL")
+	return {int(row["id"]): str(row["otp_recovery_codes"]) for row in cur.fetchall()}
 
 
 def count_admins(conn: sqlite3.Connection) -> int:
@@ -332,12 +348,38 @@ def disable_user_otp(conn: sqlite3.Connection, user_id: int) -> bool:
 			"""
 			UPDATE users
 			SET otp_enabled = 0, otp_secret = NULL, otp_recovery_codes = NULL,
-				otp_last_used_step = NULL
+				otp_last_used_step = NULL,
+				auth_method = CASE
+					WHEN auth_method <> 'password_mfa' THEN auth_method
+					WHEN passkey_enabled = 1 THEN 'passkey'
+					ELSE 'password'
+				END
 			WHERE id = ?
 			""",
 			(user_id,),
 		)
 		return cur.rowcount > 0
+
+
+def reset_admin_access(conn: sqlite3.Connection, user_id: int, username: str, password_hash: str) -> None:
+	"""Replace every way of signing in to one account with a temporary password.
+
+	Also clears all login lockouts, because the locked-out address is not known. Offline use only.
+	"""
+	with transaction(conn):
+		disable_user_otp(conn, user_id)
+		disable_user_passkeys(conn, user_id)
+		conn.execute(
+			"""
+			UPDATE users
+			SET password_hash = ?, must_change_password = 1, auth_method = 'password', passkey_pending = 0
+			WHERE id = ?
+			""",
+			(password_hash, user_id),
+		)
+		conn.execute("DELETE FROM passkey_challenges WHERE user_id = ? OR username = ?", (user_id, username))
+		conn.execute("DELETE FROM login_attempts")
+		delete_user_tokens(conn, user_id)
 
 
 # ---------------------------------------------------------------------------

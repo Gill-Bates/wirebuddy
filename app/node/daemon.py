@@ -2,6 +2,7 @@
 #
 # app/node/daemon.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Node daemon — WireGuard runtime that syncs with a master.
@@ -17,9 +18,9 @@ listens for master SSE events, and runs scheduled and on-demand speedtests.
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -40,24 +41,21 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-import httpx
+import httpx2
 from gillbates_shutdown_handler import install_loop_handlers
 
 from ..utils.async_utils import cancel_tasks as _cancel_tasks
 from ..utils.async_utils import interruptible_sleep as _interruptible_sleep
 from ..utils.banner import print_banner_once
-from ..utils.config import parse_strict_bool
 from ..utils.enrollment_signing import (
 	decode_token_v2,
 	is_public_key_string,
-	is_token_v2,
 	parse_public_key,
 )
 from ..utils.fs import fsync_dir
 from ..utils.logging_setup import setup_logging
 from ..utils.node_token import (
 	get_cert_fingerprint,
-	verify_enrollment_token,
 	verify_enrollment_token_v2,
 )
 from ..utils.speedtest_window import (
@@ -111,7 +109,6 @@ _MAX_AUTH_FAILURES = 3  # Consecutive 401 errors before assuming node removal
 _MAX_PENDING_SPEEDTEST_COMMANDS = 1  # Only one on-demand test may be queued at a time
 _MAX_PENDING_CONFIG_COMMANDS = 256  # Cap unacked config_changed command ids awaiting ACK
 _MAX_RECONNECT_DELAY = 60  # Maximum SSE reconnection delay in seconds
-_MAX_DECODED_ENROLLMENT_TOKEN_SIZE = 65_536
 _MAX_SSE_EVENT_SIZE = 64 * 1024
 _SSE_LINE_END_RE = re.compile(rb"[\r\n]")
 _MAX_CONFIG_SIZE = 5 * 1024 * 1024
@@ -144,7 +141,7 @@ def _build_request_headers(api_secret: str, cert_fingerprint: str) -> dict[str, 
 	}
 
 
-def _extract_error_detail(response: httpx.Response) -> str:
+def _extract_error_detail(response: httpx2.Response) -> str:
 	"""Extract error detail from HTTP response for logging.
 
 	Safely handles both complete and streaming responses.
@@ -162,22 +159,14 @@ def _extract_error_detail(response: httpx.Response) -> str:
 
 
 def _decode_enrollment_token_payload(token_string: str) -> dict[str, Any]:
-	"""Decode a v1 or v2 token payload without verifying its signature."""
+	"""Decode a token payload without verifying its signature."""
 	if len(token_string) > 16384:
 		raise ValueError("Enrollment token too large")
 
+	payload_bytes, _signature = decode_token_v2(token_string)
 	try:
-		if is_token_v2(token_string):
-			payload_bytes, _signature = decode_token_v2(token_string)
-			payload = json.loads(payload_bytes.decode("utf-8"))
-		else:
-			decoded = base64.urlsafe_b64decode(token_string.encode("ascii"))
-			if len(decoded) > _MAX_DECODED_ENROLLMENT_TOKEN_SIZE:
-				raise ValueError("Decoded enrollment token too large")
-			raw = decoded.decode("utf-8")
-			payload_json, _signature = raw.rsplit(".", 1)
-			payload = json.loads(payload_json)
-	except Exception as exc:
+		payload = json.loads(payload_bytes.decode("utf-8"))
+	except ValueError as exc:
 		raise ValueError("Failed to decode enrollment token") from exc
 
 	if not isinstance(payload, dict):
@@ -191,28 +180,13 @@ def _decode_enrollment_token_payload(token_string: str) -> dict[str, Any]:
 
 
 def _parse_enrollment_token(token_string: str, verify_key: str | None = None) -> dict[str, Any]:
-	"""Parse the enrollment token and require local signature verification by default.
-
-	A v2 token needs a pinned ``wbpk2:`` public key. A legacy v1 token needs the
-	legacy HMAC secret and is refused outright when a v2 key is pinned (no
-	downgrade) or ``WIREBUDDY_ENROLLMENT_ALLOW_V1`` is off.
-	"""
+	"""Parse the enrollment token and require local signature verification by default."""
+	decode_token_v2(token_string)  # rejects unsupported formats before any key handling
 	verify_key = (verify_key or "").strip()
-	pinned_v2 = is_public_key_string(verify_key)
-
-	if is_token_v2(token_string):
-		if pinned_v2:
-			return verify_enrollment_token_v2(token_string, parse_public_key(verify_key))
-		if verify_key:
-			raise ValueError("A v2 enrollment token requires a wbpk2: public verification key")
-	else:
-		if pinned_v2:
-			raise ValueError("Legacy v1 enrollment token refused: a v2 verification key is pinned")
-		if verify_key:
-			if not parse_strict_bool("WIREBUDDY_ENROLLMENT_ALLOW_V1", True):
-				raise ValueError("Legacy v1 enrollment tokens are disabled (WIREBUDDY_ENROLLMENT_ALLOW_V1=0)")
-			_log.warning("Deprecated v1 enrollment token verified with the master secret; use a v2 token and pin the wbpk2: key")
-			return verify_enrollment_token(token_string, verify_key)
+	if is_public_key_string(verify_key):
+		return verify_enrollment_token_v2(token_string, parse_public_key(verify_key))
+	if verify_key:
+		raise ValueError("The enrollment token requires a wbpk2: public verification key")
 
 	if os.getenv("WIREBUDDY_ALLOW_UNVERIFIED_ENROLLMENT_TOKEN") == "1":
 		_log.warning("Enrollment token verification disabled by explicit dev override")
@@ -293,6 +267,18 @@ def _save_state(state: dict[str, Any]) -> None:
 		raise
 
 
+def _lacks_session_secret(state: dict[str, Any], token_string: str | None) -> bool:
+	"""Whether the persisted API secret is still the enrollment token's secret."""
+	if "enrollment_secret_hash" in state or not token_string:
+		return False
+	# Unverified decode: the verify key is optional once enrolled, and the result can only stop the daemon.
+	try:
+		payload = _decode_enrollment_token_payload(token_string)
+	except ValueError:
+		return False
+	return hmac.compare_digest(payload["api_secret"].encode("utf-8"), state["api_secret"].encode("utf-8"))
+
+
 def _clear_enrollment_state() -> None:
 	"""Clear all enrollment state for re-enrollment with a new token.
 
@@ -336,7 +322,7 @@ def _create_ssl_context(ca_file: str | None = None) -> tuple[ssl.SSLContext, str
 	"""Create a fresh SSLContext with TLS 1.2 minimum.
 
 	Creates a new context instance to avoid sharing contexts between
-	httpx clients (contexts may have internal state).
+	httpx2 clients (contexts may have internal state).
 	"""
 	# Create SSL context with TLS 1.2 minimum (prevents downgrade attacks)
 	ssl_ctx = ssl.create_default_context()
@@ -424,7 +410,7 @@ def _write_last_speedtest_run(ts: float) -> None:
 
 
 async def _send_speedtest_progress(
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	master_url: str,
 	api_secret: str,
 	cert_fingerprint: str,
@@ -448,7 +434,7 @@ async def _send_speedtest_progress(
 
 
 async def _ack_node_command(
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	master_url: str,
 	api_secret: str,
 	cert_fingerprint: str,
@@ -488,7 +474,7 @@ def _extract_command_id(data: str) -> int | None:
 
 
 async def _run_node_speedtest(
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	master_url: str,
 	api_secret: str,
 	cert_fingerprint: str,
@@ -584,13 +570,13 @@ async def _run_node_speedtest(
 			result.get("upload_mbit", 0),
 		)
 		return True
-	except httpx.HTTPError as exc:
+	except httpx2.HTTPError as exc:
 		_log.warning("NODE_SPEEDTEST failed to submit to master: %s", exc)
 		return False
 
 
 async def _speedtest_scheduler(
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	master_url: str,
 	api_secret: str,
 	cert_fingerprint: str,
@@ -653,13 +639,14 @@ async def _speedtest_scheduler(
 
 async def _ack_pending_command_ids(
 	command_ids: deque[int],
-	client: httpx.AsyncClient,
+	count: int,
+	client: httpx2.AsyncClient,
 	master_url: str,
 	api_secret: str,
 	cert_fingerprint: str,
 ) -> None:
-	"""Acknowledge queued durable commands in order until one ACK fails."""
-	while command_ids:
+	"""Acknowledge the oldest ``count`` durable commands in order until one ACK fails."""
+	for _ in range(count):
 		command_id = command_ids[0]
 		if not await _ack_node_command(client, master_url, api_secret, cert_fingerprint, command_id):
 			return
@@ -667,7 +654,7 @@ async def _ack_pending_command_ids(
 
 
 async def _speedtest_on_demand_handler(
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	master_url: str,
 	api_secret: str,
 	cert_fingerprint: str,
@@ -727,7 +714,7 @@ class EnrollResult:
 	fatal: bool = False  # Permanent error — do not retry
 
 
-async def _read_limited_response(response: httpx.Response, limit: int) -> bytes:
+async def _read_limited_response(response: httpx2.Response, limit: int) -> bytes:
 	"""Read a streamed HTTP response while enforcing a hard byte limit."""
 	content_length = response.headers.get("content-length")
 	if content_length is not None:
@@ -772,6 +759,13 @@ async def main() -> None:
 	verify_key = os.getenv("WIREBUDDY_ENROLLMENT_VERIFY_KEY")
 	payload: dict[str, Any] | None = None
 
+	if state is not None and _lacks_session_secret(state, token_str):
+		_log.critical(
+			"Node state has no session secret. Re-enroll this node: generate a new token on the master, delete %s and restart with that token.",
+			STATE_FILE,
+		)
+		sys.exit(1)
+
 	if state is None:
 		if not token_str:
 			_log.critical("WIREBUDDY_ENROLLMENT_TOKEN is required for first bootstrap")
@@ -797,11 +791,9 @@ async def main() -> None:
 				needs_reenroll = True
 				reason = f"node_id changed ({payload['node_id']} vs {state['node_id']})"
 			elif not stored_hash:
-				# Legacy state without enrollment_secret_hash: migrate by adding
-				# the hash from the current token. Trust the existing state since
-				# it was successfully enrolled with the same token.
+				# Releases before 1.5.1 dropped the hash on resave although the node holds a session secret.
 				_log.info(
-					"Migrating legacy state: adding enrollment_secret_hash (node=%s)",
+					"Restoring missing enrollment_secret_hash (node=%s)",
 					state["node_id"],
 				)
 				state["enrollment_secret_hash"] = token_secret_hash
@@ -888,7 +880,7 @@ async def main() -> None:
 
 	remove_enrollment_state = False
 	try:
-		async with httpx.AsyncClient(
+		async with httpx2.AsyncClient(
 			timeout=30.0,
 			verify=tls_verify,
 		) as client:
@@ -937,19 +929,16 @@ async def main() -> None:
 				# returned by the master.  This makes the enrollment token
 				# worthless — an attacker who captured it cannot authenticate.
 				if not session_secret:
-					if os.getenv("WIREBUDDY_ALLOW_LEGACY_NODE_SECRET") != "1":
-						_log.critical("Master did not return a session secret; refusing to persist enrollment secret")
-						sys.exit(1)
-					_log.warning("Using enrollment secret as node API secret due to explicit legacy override")
-				else:
-					# Store a hash of the original token secret so we can detect
-					# genuinely new tokens on future restarts.
-					node_state["enrollment_secret_hash"] = hashlib.sha256(api_secret.encode("utf-8")).hexdigest()
-					api_secret = session_secret
-					node_state["api_secret"] = api_secret
-					# Log first 8 chars of the new secret hash for debugging
-					new_secret_hash = hashlib.sha256(api_secret.encode("utf-8")).hexdigest()
-					_log.info("Switched to session secret (hash=%s...)", new_secret_hash[:8])
+					_log.critical("Master did not return a session secret. Upgrade the master, then re-enroll this node with a new token.")
+					sys.exit(1)
+				# Store a hash of the original token secret so we can detect
+				# genuinely new tokens on future restarts.
+				node_state["enrollment_secret_hash"] = hashlib.sha256(api_secret.encode("utf-8")).hexdigest()
+				api_secret = session_secret
+				node_state["api_secret"] = api_secret
+				# Log first 8 chars of the new secret hash for debugging
+				new_secret_hash = hashlib.sha256(api_secret.encode("utf-8")).hexdigest()
+				_log.info("Switched to session secret (hash=%s...)", new_secret_hash[:8])
 
 				node_state["config_version"] = current_config_version
 				await asyncio.to_thread(_save_state, node_state)
@@ -976,8 +965,8 @@ async def main() -> None:
 									cert_fingerprint,
 								)
 								break
-							except httpx.HTTPStatusError as exc:
-								if attempt == 0 and exc.response.status_code == 401 and session_secret:
+							except httpx2.HTTPStatusError as exc:
+								if attempt == 0 and exc.response.status_code == 401:
 									_log.info("Session secret not ready yet; retrying config pull once")
 									await asyncio.sleep(SESSION_PROPAGATION_DELAY)
 									continue
@@ -1136,7 +1125,7 @@ async def main() -> None:
 						)
 						_log.debug("Sync loop: heartbeat OK")
 						consecutive_401_failures = 0  # Reset on success
-					except httpx.HTTPStatusError as exc:
+					except httpx2.HTTPStatusError as exc:
 						detail = _extract_error_detail(exc.response)
 						_log.warning("Heartbeat failed: HTTP %d (detail: %s)", exc.response.status_code, detail)
 						heartbeat_failed = True
@@ -1155,7 +1144,7 @@ async def main() -> None:
 								shutdown_event.set()
 						else:
 							consecutive_401_failures = 0  # Reset on non-auth errors
-					except httpx.HTTPError as exc:
+					except httpx2.HTTPError as exc:
 						_log.warning("Heartbeat failed: %s", exc)
 						heartbeat_failed = True
 					except Exception as exc:
@@ -1167,7 +1156,8 @@ async def main() -> None:
 						# Config and heartbeat are separate concerns - a heartbeat failure
 						# shouldn't block getting the initial/updated configuration
 						_log.debug("Sync loop: pulling config...")
-						should_ack_config_commands = config_push_received or bool(config_command_ids)
+						# Commands arriving during the pull may not be covered by it.
+						pending_acks = len(config_command_ids)
 						new_version = await _pull_config(
 							client,
 							master_url,
@@ -1185,20 +1175,21 @@ async def main() -> None:
 								last_saved_state = dict(node_state)
 						else:
 							_log.debug("Sync loop: config unchanged")
-						if should_ack_config_commands and config_command_ids:
+						if pending_acks:
 							await _ack_pending_command_ids(
 								config_command_ids,
+								pending_acks,
 								client,
 								master_url,
 								api_secret,
 								cert_fingerprint,
 							)
 
-					except httpx.HTTPStatusError as exc:
+					except httpx2.HTTPStatusError as exc:
 						detail = _extract_error_detail(exc.response)
 						_log.warning("Config sync error: HTTP %d (detail: %s)", exc.response.status_code, detail)
 						config_failed = True
-					except httpx.HTTPError as exc:
+					except httpx2.HTTPError as exc:
 						_log.warning("Config sync error: %s", exc)
 						config_failed = True
 					except Exception as exc:
@@ -1269,7 +1260,7 @@ async def main() -> None:
 
 
 async def _enroll(
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	master_url: str,
 	enrollment_token: str,
 	cert_pem: bytes,
@@ -1279,7 +1270,7 @@ async def _enroll(
 	"""Enroll with the master.
 
 	Returns:
-		EnrollResult on success or if properly enrolled, or on failure.
+		The outcome; ``fatal`` marks a rejection that retrying cannot fix.
 	"""
 	_log.info("Enrolling with master at %s...", master_url)
 	try:
@@ -1306,7 +1297,7 @@ async def _enroll(
 		if session_secret:
 			_log.info("Received session secret from master (enrollment token is now invalidated)")
 		return EnrollResult(success=True, config=config or None, config_version=version, session_secret=session_secret)
-	except httpx.HTTPStatusError as exc:
+	except httpx2.HTTPStatusError as exc:
 		status_code = exc.response.status_code
 		detail = _extract_error_detail(exc.response)
 		# 401 = invalid/expired token, 404 = node deleted on master — both permanent
@@ -1319,10 +1310,10 @@ async def _enroll(
 			return EnrollResult(success=False, config=None, config_version=None, session_secret=None, fatal=True)
 		_log.error("Enrollment HTTP error %d: %s", status_code, detail or exc.response.text[:200])
 		return EnrollResult(success=False, config=None, config_version=None, session_secret=None)
-	except (httpx.ConnectTimeout, httpx.ReadTimeout, httpx.WriteTimeout) as exc:
+	except (httpx2.ConnectTimeout, httpx2.ReadTimeout, httpx2.WriteTimeout) as exc:
 		_log.error("Enrollment timeout: %s", type(exc).__name__)
 		return EnrollResult(success=False, config=None, config_version=None, session_secret=None)
-	except httpx.ConnectError:
+	except httpx2.ConnectError:
 		_log.error("Enrollment connection failed: master unreachable")
 		return EnrollResult(success=False, config=None, config_version=None, session_secret=None)
 	except Exception as exc:
@@ -1331,7 +1322,7 @@ async def _enroll(
 
 
 async def _push_heartbeat(
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	master_url: str,
 	api_secret: str,
 	cert_fingerprint: str,
@@ -1349,7 +1340,7 @@ async def _push_heartbeat(
 		client: Shared HTTP client used for the call to the master.
 		master_url: Base URL of the master this node is enrolled with.
 		api_secret: Node API secret authenticating the heartbeat.
-		cert_fingerprint: Pinned certificate fingerprint of the master.
+		cert_fingerprint: Fingerprint of this node's certificate, sent with the request.
 		metrics_queue_conn: Connection to the local metrics queue the batch is
 		                    read from and ACKed rows are deleted from.
 		peer_stats: Pre-built peer stats list. If None or empty, heartbeat
@@ -1397,10 +1388,10 @@ async def _push_heartbeat(
 		_log.warning("Failed to process heartbeat ACK: %s", exc)
 
 
-async def _aiter_bounded_lines(response: httpx.Response, max_line_size: int):
+async def _aiter_bounded_lines(response: httpx2.Response, max_line_size: int):
 	"""Yield decoded text lines from a streaming response with a bounded buffer.
 
-	httpx's aiter_lines() buffers a full line in memory before yielding it,
+	httpx2's aiter_lines() buffers a full line in memory before yielding it,
 	so a line with no newline could grow unboundedly before any size check
 	runs. This reads raw bytes instead and enforces max_line_size on the
 	in-progress buffer as data arrives. Lines end with CRLF, LF or CR, as
@@ -1462,7 +1453,7 @@ async def _sse_listener(
 	Args:
 		master_url: Base URL of the master to subscribe to.
 		api_secret: Node API secret authenticating the SSE subscription.
-		cert_fingerprint: Pinned certificate fingerprint of the master.
+		cert_fingerprint: Fingerprint of this node's certificate, sent with the request.
 		master_ca_file: CA file path (if custom CA configured) for creating fresh SSL context
 		config_changed_event: Set when the master announces a new config version.
 		config_command_ids: Queue the announced config command ids are appended to.
@@ -1470,7 +1461,7 @@ async def _sse_listener(
 		node_removed_event: Set on a node_removed event so the main task can run cleanup.
 		speedtest_requested_event: Set when the master requests an on-demand speedtest.
 		speedtest_requested_command_ids: Queue the speedtest command ids are appended to.
-		sse_connected_event: Optional event set once the stream is established (used by tests).
+		sse_connected_event: Optional event, set while the stream is connected.
 
 	Uses a persistent client to avoid TLS handshake overhead on reconnect.
 	"""
@@ -1481,10 +1472,10 @@ async def _sse_listener(
 	try:
 		# Create fresh SSL context for this client (avoid sharing state)
 		sse_tls_context, _ = _create_ssl_context(master_ca_file)
-		sse_timeout = httpx.Timeout(connect=10.0, read=None, write=10.0, pool=10.0)
+		sse_timeout = httpx2.Timeout(connect=10.0, read=None, write=10.0, pool=10.0)
 
 		# Create client outside loop to reuse connections and avoid TLS overhead
-		async with httpx.AsyncClient(
+		async with httpx2.AsyncClient(
 			timeout=sse_timeout,
 			verify=sse_tls_context,  # Use fresh context
 		) as sse_client:
@@ -1498,7 +1489,7 @@ async def _sse_listener(
 					) as response:
 						if response.status_code != 200:
 							_log.warning("SSE connection failed: HTTP %d", response.status_code)
-							raise httpx.HTTPStatusError(
+							raise httpx2.HTTPStatusError(
 								f"SSE failed with {response.status_code}",
 								request=response.request,
 								response=response,
@@ -1577,7 +1568,7 @@ async def _sse_listener(
 							if sse_connected_event is not None:
 								sse_connected_event.clear()
 
-				except httpx.HTTPStatusError as exc:
+				except httpx2.HTTPStatusError as exc:
 					# Signal SSE disconnected so sync loop switches to fast polling
 					if sse_connected_event is not None:
 						sse_connected_event.clear()
@@ -1598,11 +1589,11 @@ async def _sse_listener(
 						detail_msg = f" - {detail}" if detail else ""
 						_log.warning("SSE HTTP error: %d%s", exc.response.status_code, detail_msg)
 				except (
-					httpx.ConnectError,
-					httpx.ReadError,
-					httpx.ReadTimeout,
-					httpx.WriteTimeout,
-					httpx.RemoteProtocolError,
+					httpx2.ConnectError,
+					httpx2.ReadError,
+					httpx2.ReadTimeout,
+					httpx2.WriteTimeout,
+					httpx2.RemoteProtocolError,
 				) as exc:
 					_log.warning("SSE connection error: %s", exc)
 					# Signal SSE disconnected so sync loop switches to fast polling
@@ -1632,7 +1623,7 @@ async def _sse_listener(
 
 
 async def _pull_config(
-	client: httpx.AsyncClient,
+	client: httpx2.AsyncClient,
 	master_url: str,
 	current_version: str | None,
 	api_secret: str,
@@ -1662,8 +1653,9 @@ async def _pull_config(
 	if not isinstance(config, dict):
 		raise RuntimeError("Invalid config response: data must be an object")
 
-	interfaces = config.get("interfaces", [])
-	peers = config.get("peers", [])
+	# Missing keys must not become empty lists: that would remove every interface.
+	interfaces = config.get("interfaces")
+	peers = config.get("peers")
 	if not isinstance(interfaces, list) or not isinstance(peers, list):
 		raise RuntimeError("Invalid config response: interfaces and peers must be lists")
 

@@ -2,6 +2,7 @@
 #
 # tests/test_dns_run_exec.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """``run_exec`` never raises: every failure comes back as ``(-1, "", reason)``.

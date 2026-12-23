@@ -1,6 +1,7 @@
 //
 // app/static/js/dashboard_traffic_shared.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 /*
@@ -148,6 +149,7 @@
             this.isRefreshing = false;
             this.activeRefreshController = null;
             this.pendingRefresh = false;
+            this.paused = false;
             this.consecutiveFailures = 0;
             this.currentRefreshInterval = this.autoRefreshMs;
             this._destroyed = false;
@@ -174,6 +176,7 @@
         start(intervalMs) {
             if (this._destroyed) return;
             this.stop();
+            this.paused = false;
 
             const ms = Number(intervalMs) > 0 ? Number(intervalMs) : this.currentRefreshInterval;
             this._timerId += 1;
@@ -201,6 +204,7 @@
          * Stop periodic refresh.
          */
         stop() {
+            this.paused = true;
             this._timerId += 1;
             if (this.autoRefreshTimer !== null) {
                 clearTimeout(this.autoRefreshTimer);
@@ -287,12 +291,15 @@
                     nextInterval = this.currentRefreshInterval;
                 }
 
-                if (this.pendingRefresh) {
+                const followUp = this.pendingRefresh;
+                if (followUp) {
                     this.pendingRefresh = false;
                     nextInterval = MIN_RETRY_DELAY_MS;
                 }
 
-                this.start(nextInterval);
+                // A stop() during the request (hidden tab) must not be undone by rescheduling.
+                if (!this.paused) this.start(nextInterval);
+                else if (followUp) void this.refresh();
             }
         }
     }
@@ -305,6 +312,8 @@
     function chartEmptyState(text = 'No Data Available') {
         const wrapper = document.createElement('div');
         wrapper.className = 'chart-empty-state';
+        wrapper.setAttribute('role', 'status');
+        wrapper.setAttribute('aria-live', 'polite');
         const icon = document.createElement('span');
         icon.className = 'material-icons';
         icon.textContent = 'show_chart';

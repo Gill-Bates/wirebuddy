@@ -27,7 +27,8 @@ uppercase, lowercase, digit, and special-character groups.
 
 TOTP uses six-digit, 30-second codes and produces eight one-time recovery codes
 during enrollment. Passkeys store public credential material; private keys stay
-with the authenticator. See [Authentication](authentication.md) and
+with the authenticator. Read-only users have no Users page, see
+[Passkeys](passkeys.md#setup-and-usage). See [Authentication](authentication.md) and
 [Passkeys](passkeys.md).
 
 ## Sessions and browser protection
@@ -67,14 +68,14 @@ preshared keys, TOTP secrets, and sensitive stored settings.
 
 Current vault writes use Fernet authenticated encryption. A PBKDF2-SHA256 master
 derivation (480,000 iterations by default) and per-row HKDF-SHA256 context
-produce distinct row keys. Stored session tokens and TOTP recovery codes are
-one-way hashed instead of encrypted.
+produce distinct row keys. Stored session tokens are one-way hashed and TOTP recovery codes are stored as
+keyed digests instead of being encrypted.
 
 ACME account and certificate private keys are files under
 `/app/data/certs/` with mode `0600`; they are not wrapped by the application
 vault. Protect and back up the whole data volume accordingly.
 
-At startup WireBuddy restricts the data directory and its `tsdb/` subdirectory
+At startup WireBuddy restricts the data directory and its `metrics/` subdirectory
 to mode `0700`. It refuses to start when either is a symlink or remains group-
 or world-writable.
 
@@ -97,20 +98,20 @@ from the proxies in `WIREBUDDY_MTLS_PROXIES` (empty by default), independent of
 `WIREBUDDY_TRUSTED_PROXIES`. Every proxy in front must strip a client-supplied
 copy of that header.
 
-Nodes that held the master's `WIREBUDDY_SECRET_KEY` for legacy v1 enrollment
-keep that knowledge. Removing it from `.env` does not undo the exposure; rotate
+Node hosts that were given the master's `WIREBUDDY_SECRET_KEY` by an earlier
+release keep that knowledge. Removing it from `.env` does not undo the exposure; rotate
 the key if node hosts are less trusted than the master.
 
 The public status page reads `WIREBUDDY_TRUSTED_PROXIES` with its own trust
 rules (loopback plus the explicitly configured CIDRs) and is intended only for
-WireGuard-internal clients. `WIREBUDDY_ALLOWED_HOSTS` can add Host-header
-validation.
+WireGuard-internal clients. Host headers are validated
+against `WIREBUDDY_ALLOWED_HOSTS`, or against the host of
+`WIREBUDDY_PUBLIC_ORIGIN` when that is unset.
 
 ## Rate limiting and lockout
 
-Route decorators apply request limits such as 5/minute for authentication,
-10/minute for expensive operations, 120/minute for general API operations, and
-3/minute for critical operations. The application also records failed logins
+Request limits apply per route and client address, for example 5/minute for
+authentication and 3/minute for critical operations. WireBuddy also records failed logins
 against source IP, username-plus-IP, and username-wide keys. Exponential
 lockouts begin after configurable thresholds and return `429` with
 `Retry-After`.
@@ -141,7 +142,7 @@ security_opt:
   - no-new-privileges:true
 ```
 
-The capability set lists six capabilities beyond `NET_ADMIN`. `cap_drop: ALL`
+`cap_drop: ALL`
 also strips root's DAC and ID-change privileges. Without those capabilities the
 bundled Unbound resolver cannot bind port 53, drop to the `unbound` user, write
 its query log, or be reloaded and stopped. Removing any of them breaks DNS at

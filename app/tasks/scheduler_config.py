@@ -2,6 +2,7 @@
 #
 # app/tasks/scheduler_config.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Configuration and registration of background scheduler tasks."""
@@ -25,7 +26,6 @@ from .maintenance import (
 	cleanup_stale_sessions,
 	sqlite_integrity_check,
 	sqlite_maintenance,
-	tsdb_retention_cleanup,
 )
 
 if TYPE_CHECKING:
@@ -186,7 +186,6 @@ async def register_all_tasks(scheduler: Scheduler, ctx: LifespanContext) -> None
 	# 6. Database Maintenance
 	scheduler.add("sqlite-maintenance", interval_seconds=INTERVAL_SIX_HOURS, func=sqlite_maintenance, run_on_start=True, initial_delay=60.0, timeout=60.0)
 	scheduler.add("sqlite-integrity", interval_seconds=INTERVAL_WEEKLY, func=sqlite_integrity_check, run_on_start=False, timeout=300.0)
-	scheduler.add("tsdb-retention", interval_seconds=INTERVAL_DAILY, func=tsdb_retention_cleanup, run_on_start=True, initial_delay=90.0, timeout=120.0)
 	scheduler.add("session-cleanup", interval_seconds=INTERVAL_HOURLY, func=cleanup_stale_sessions, run_on_start=True, initial_delay=120.0, timeout=30.0)
 	scheduler.add("login-attempts-cleanup", interval_seconds=INTERVAL_HOURLY, func=cleanup_login_attempts, run_on_start=True, initial_delay=150.0, timeout=30.0)
 	scheduler.add(

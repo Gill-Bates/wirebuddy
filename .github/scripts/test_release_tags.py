@@ -89,13 +89,6 @@ class VersionRuleTest(unittest.TestCase):
 		with self.assertRaises(ReleaseTagsError):
 			release_tags.newest_stable_tag(["1.8.0-rc.1", "latest"])
 
-	def test_rescan_subject_falls_back_to_latest_after_a_prerelease(self):
-		self.assertEqual(release_tags.rescan_subject(["1.7.0", "1.8.0-rc.1", "latest"]), "1.7.0")
-		# What the pruning leaves after a newest prerelease: no stable version tag, latest unchanged.
-		self.assertEqual(release_tags.rescan_subject(["1.8.0-rc.1", "latest"]), "latest")
-		with self.assertRaises(ReleaseTagsError):
-			release_tags.rescan_subject(["1.8.0-rc.1"])
-
 	def test_candidate_tag_shape(self):
 		self.assertEqual(release_tags.candidate_tag("1.8.0", "42", "1"), CANDIDATE)
 		with self.assertRaises(ReleaseTagsError):
@@ -179,63 +172,6 @@ class DigestAndManifestTest(unittest.TestCase):
 		self.assertEqual(created, [(f"{IMAGE}:{CANDIDATE}", [f"{IMAGE}@{AMD}", f"{IMAGE}@{ARM}"])])
 		with self.assertRaises(ReleaseTagsError):
 			release_tags.create_candidate(IMAGE, "1.8.0", CANDIDATE, EXPECTED, create=lambda *_: None, inspect=lambda _ref: (INDEX, {"linux/amd64": AMD}))
-
-	def test_resolve_platforms(self):
-		index, matrix = release_tags.resolve_platforms("ref", "linux/amd64 linux/arm64", inspect=lambda _ref: (INDEX, EXPECTED))
-		self.assertEqual(index, INDEX)
-		self.assertEqual(matrix["include"], [{"arch": "amd64", "digest": AMD}, {"arch": "arm64", "digest": ARM}])
-		with self.assertRaises(ReleaseTagsError):
-			release_tags.resolve_platforms("ref", "linux/amd64 linux/arm64", inspect=lambda _ref: (INDEX, {"linux/amd64": AMD}))
-
-
-class RescanResolveTest(unittest.TestCase):
-	"""The rescan always scans `latest`; a release mismatch is reported, never a reason to skip the scan."""
-
-	def run_resolve(self, served):
-		def docker(arguments, **_kwargs):
-			index, children = served[arguments[3]]
-			manifests = [{"digest": digest, "platform": {"os": "linux", "architecture": name.split("/")[1]}} for name, digest in children.items()]
-			return json.dumps({"digest": index, "manifests": manifests})
-
-		with tempfile.TemporaryDirectory() as tmp:
-			output = Path(tmp) / "output"
-			env = {"VERSION": "1.8.0", "IMAGE_NAME": IMAGE, "EXPECTED_PLATFORMS": "linux/amd64 linux/arm64", "GITHUB_OUTPUT": str(output)}
-			with patch.dict(os.environ, env), patch.object(release_tags, "docker_command", side_effect=docker):
-				self.assertEqual(release_tags.run_resolve(), 0)
-			return dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
-
-	def test_matching_release_scans_latest_without_mismatch(self):
-		outputs = self.run_resolve({f"{IMAGE}:latest": (INDEX, EXPECTED), f"{IMAGE}:1.8.0": (INDEX, EXPECTED)})
-		self.assertEqual(outputs["index_digest"], INDEX)
-		self.assertEqual(json.loads(outputs["matrix"])["include"], [{"arch": "amd64", "digest": AMD}, {"arch": "arm64", "digest": ARM}])
-		self.assertEqual(outputs["mismatch"], "")
-
-	def test_mismatching_release_still_scans_latest_and_reports_both_digests(self):
-		latest_children = {"linux/amd64": OTHER, "linux/arm64": ARM}
-		outputs = self.run_resolve({f"{IMAGE}:latest": (OTHER, latest_children), f"{IMAGE}:1.8.0": (INDEX, EXPECTED)})
-		self.assertEqual(outputs["index_digest"], OTHER)
-		self.assertEqual(json.loads(outputs["matrix"])["include"][0], {"arch": "amd64", "digest": OTHER})
-		for part in (f"{IMAGE}:latest", OTHER, "1.8.0", INDEX):
-			self.assertIn(part, outputs["mismatch"])
-
-	def test_uninspectable_release_tag_is_a_mismatch_not_an_abort(self):
-		def inspect(_ref):
-			raise ReleaseTagsError("Docker command failed with exit code 1")
-
-		self.assertIn("could not be inspected", release_tags.latest_mismatch(IMAGE, "1.8.0", INDEX, inspect=inspect))
-
-	def test_latest_fallback_has_nothing_to_compare(self):
-		self.assertEqual(release_tags.latest_mismatch(IMAGE, "latest", INDEX, inspect=self.fail), "")
-
-	def test_latest_with_wrong_platform_set_still_fails_the_resolve(self):
-		with self.assertRaises(ReleaseTagsError):
-			self.run_resolve({f"{IMAGE}:latest": (INDEX, {"linux/amd64": AMD}), f"{IMAGE}:1.8.0": (INDEX, EXPECTED)})
-
-	def test_require_consistent_fails_only_on_a_mismatch(self):
-		with patch.dict(os.environ, {"RELEASE_MISMATCH": ""}):
-			self.assertEqual(release_tags.run_require_consistent(), 0)
-		with patch.dict(os.environ, {"RELEASE_MISMATCH": f"{IMAGE}:latest serves {OTHER}"}), self.assertRaisesRegex(ReleaseTagsError, OTHER):
-			release_tags.run_require_consistent()
 
 
 class ListingTest(unittest.TestCase):
@@ -661,6 +597,40 @@ class MaintenancePromoteTest(unittest.TestCase):
 		with self.assertRaisesRegex(ReleaseTagsError, "no longer references"):
 			self.promote()
 		self.assertEqual(self.written(), [])
+
+
+class PushImageTest(unittest.TestCase):
+	def environment(self, root: Path) -> dict[str, str]:
+		return {"IMAGE_NAME": IMAGE, "IMAGE_TAG": "1.8.0-amd64", "EXPECTED_IMAGE_ID": INDEX, "DIGEST_FILE": str(root / "digests" / "amd64")}
+
+	def run_push(self, current: str, calls: list[list[str]], root: Path) -> None:
+		def fake_docker(arguments, **_):
+			calls.append(arguments)
+			return current if arguments[0] == "image" else f"1.8.0-amd64: digest: {AMD} size: 1"
+
+		with patch.dict(os.environ, self.environment(root)), patch.object(release_tags, "docker_command", fake_docker):
+			release_tags.run_push_image()
+
+	def test_push_records_the_digest_the_push_reported(self):
+		with tempfile.TemporaryDirectory(prefix="push-image-test-") as directory:
+			calls: list[list[str]] = []
+			self.run_push(INDEX, calls, Path(directory))
+			self.assertEqual((Path(directory) / "digests" / "amd64").read_text(encoding="utf-8"), AMD)
+			self.assertEqual([call[0] for call in calls], ["image", "push"])
+
+	def test_moved_tag_is_refused_before_the_push(self):
+		with tempfile.TemporaryDirectory(prefix="push-image-test-") as directory:
+			calls: list[list[str]] = []
+			with self.assertRaisesRegex(ReleaseTagsError, "expected the scanned image"):
+				self.run_push(OTHER, calls, Path(directory))
+			self.assertEqual([call[0] for call in calls], ["image"])
+			self.assertFalse((Path(directory) / "digests" / "amd64").exists())
+
+	def test_expected_id_must_be_an_image_id(self):
+		with tempfile.TemporaryDirectory(prefix="push-image-test-") as directory:
+			environment = {**self.environment(Path(directory)), "EXPECTED_IMAGE_ID": "latest"}
+			with patch.dict(os.environ, environment), self.assertRaisesRegex(ReleaseTagsError, "not an image ID"):
+				release_tags.run_push_image()
 
 
 if __name__ == "__main__":

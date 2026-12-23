@@ -1,51 +1,44 @@
 # syntax=docker/dockerfile:1
+# Builder and runtime share one Python base digest (docker/Dockerfile.wheels; tests/test_private_wheels.py).
+ARG PYTHON_IMAGE=python:3.14-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f
 
-# The base image for every stage, in one place so a release can pin it to a
-# digest. Left as a plain tag by default, which is what a local `docker build`
-# wants; .github/workflows/docker-build.yml resolves
-# python:3.14-slim@sha256:... once in its meta job and passes it to both
-# architecture builds, so amd64 and arm64 cannot end up on two different
-# pushes of the same tag.
-ARG PYTHON_BASE=python:3.14-slim
-
-FROM ${PYTHON_BASE} AS builder
+# Empty on purpose: `--build-context wheels=<dir>` supplies the tested wheels (docker/Dockerfile.wheels),
+# and a build without it fails in builder.
+FROM scratch AS wheels
+# uv only exports the locked requirements here (pip installs them); it never reaches the runtime stage.
+FROM ${UV_IMAGE} AS uv
+FROM ${PYTHON_IMAGE} AS builder
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 WORKDIR /build
 
-# uv only exists in this stage. UV_VERSION pins the tool that reads uv.lock; the
-# lock itself pins every package, so the image resolves what CI tested.
-ARG UV_VERSION=0.12.1
 ENV UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=never \
-    UV_PROJECT_ENVIRONMENT=/opt/venv \
     PIP_DISABLE_PIP_VERSION_CHECK=1
-# uv.lock is the dependency manifest; only the runtime dependencies are
-# installed (--no-dev, no project). The gillbates-* entries are git-pinned
-# packages of the private Gill-Bates/python-libraries repository. The token is
-# a BuildKit secret (`docker build --secret id=python_libraries_token,env=RELEASE_TOKEN`),
-# never ARG/ENV, so it stays out of layers and image history. It reaches git
-# through a credential helper scoped to that repository for the uv call only;
-# git is purged in the same RUN and this stage never reaches the final image
-# (only the resulting site-packages directory is copied).
+COPY --from=uv /uv /usr/local/bin/uv
+# The public dependencies come hashed from uv.lock, wheels only. The gillbates-* packages are the
+# checked wheels of the wheels context, matched to uv.lock by tools/private_wheels.py (the CI job
+# verified SHA256SUMS before passing the context), so no git, compiler or token is needed here.
 COPY pyproject.toml uv.lock ./
-RUN --mount=type=secret,id=python_libraries_token,required=true \
+RUN --mount=type=bind,from=wheels,target=/tmp/libs-wheels \
+    --mount=type=bind,source=tools/private_wheels.py,target=/tmp/private_wheels.py \
     set -eu; \
-    apt-get update; \
-    apt-get upgrade -y; \
-    apt-get install -y --no-install-recommends git ca-certificates; \
-    pip install --no-cache-dir "uv==${UV_VERSION}"; \
-    GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
-    GIT_CONFIG_KEY_0=credential.https://github.com/Gill-Bates/python-libraries.git.helper \
-    GIT_CONFIG_VALUE_0='!f() { echo username=x-access-token; echo "password=$(cat /run/secrets/python_libraries_token)"; }; f' \
-    GIT_CONFIG_KEY_1=credential.useHttpPath GIT_CONFIG_VALUE_1=true \
-    uv sync --locked --no-dev --no-install-project --no-cache; \
-    apt-get purge -y --auto-remove git; \
-    rm -rf /var/lib/apt/lists/*
+    uv export --frozen --no-dev --no-emit-project --no-annotate --no-header \
+        | { grep -v '^gillbates-' || true; } > /tmp/requirements.txt; \
+    test -s /tmp/requirements.txt; \
+    python /tmp/private_wheels.py --lock uv.lock wheels /tmp/libs-wheels > /tmp/wheel-paths; \
+    mapfile -t private < /tmp/wheel-paths; \
+    pip install --no-cache-dir --root-user-action=ignore --prefix /opt/venv --require-hashes --only-binary :all: --no-deps -r /tmp/requirements.txt; \
+    pip install --no-cache-dir --root-user-action=ignore --prefix /opt/venv --no-deps "${private[@]}"; \
+    PYTHONPATH=/opt/venv/lib/python3.14/site-packages pip check; \
+    PYTHONPATH=/opt/venv/lib/python3.14/site-packages python -c "import gillbates_auth_toolkit.passkeys, gillbates_country_flags, gillbates_geoip, gillbates_github_release_checker, gillbates_logging, gillbates_public_ip, gillbates_shutdown_handler, gillbates_smtp_client, gillbates_speedtest, gillbates_sqlite_toolkit, gillbates_tsdb_sqlite"; \
+    find /opt/venv -type d -name __pycache__ -path "*/gillbates_*" -prune -exec rm -rf {} +
 
 # Build the current upstream wireguard-tools tree. BuildKit resolves the mutable
 # Git ref on every build, so a new upstream commit invalidates this layer
 # instead of silently reusing an old distribution package.
-FROM ${PYTHON_BASE} AS wireguard-tools-builder
+FROM ${PYTHON_IMAGE} AS wireguard-tools-builder
 
 WORKDIR /build
 
@@ -82,13 +75,52 @@ RUN set -eux; \
     /out/usr/bin/wg --version; \
     test -x /out/usr/bin/wg-quick
 
+# Fetch the upstream librespeed-cli Go client (librespeed/speedtest-cli), which
+# replaces the Debian package. The binary is verified against the release's
+# checksums.txt before it is extracted; nothing unverified reaches the image.
+FROM ${PYTHON_IMAGE} AS librespeed-cli-fetcher
+# "latest" is the right default for a local build: it resolves to the newest
+# stable release (GitHub's /releases/latest skips drafts and prereleases) when
+# this layer is built, and a cached layer keeps that version until the cache is
+# dropped (--no-cache-filter librespeed-cli-fetcher). A release must not leave
+# it at "latest": the amd64 and arm64 jobs run minutes apart, so the meta job of
+# docker-build.yml resolves the version once and passes it as e.g. "1.0.15".
+ARG LIBRESPEED_CLI_VERSION=latest
+# Resolved once per release in the meta job, like in runtime-base; it also keys
+# this layer on a new date so a "latest" build does not reuse a stale download.
+ARG APT_CACHE_DATE
+ARG TARGETARCH
+RUN set -eux; \
+    echo "cache date: ${APT_CACHE_DATE:-unset}"; \
+    apt-get update; \
+    apt-get upgrade -y; \
+    apt-get install -y --no-install-recommends ca-certificates curl; \
+    rm -rf /var/lib/apt/lists/*; \
+    base=https://github.com/librespeed/speedtest-cli/releases; \
+    version="${LIBRESPEED_CLI_VERSION#v}"; \
+    if [ "$version" = latest ]; then \
+        tag="$(curl -fsSI --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -o /dev/null -w '%{redirect_url}' "$base/latest")"; \
+        tag="${tag##*/}"; \
+        version="${tag#v}"; \
+    fi; \
+    printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; \
+    case "$TARGETARCH" in amd64|arm64) ;; *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; esac; \
+    asset="librespeed-cli_${version}_linux_${TARGETARCH}.tar.gz"; \
+    mkdir -p /tmp/dl /out/usr/local/bin; \
+    cd /tmp/dl; \
+    curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -O "$base/download/v${version}/${asset}"; \
+    curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -O "$base/download/v${version}/checksums.txt"; \
+    # Exact file-name match, so a longer asset name that contains this one never matches.
+    awk -v name="$asset" 'NF == 2 && ($2 == name || $2 == "*" name) && length($1) == 64 && $1 ~ /^[0-9a-f]+$/' checksums.txt > asset.sha256; \
+    test "$(wc -l < asset.sha256)" -eq 1; \
+    sha256sum -c asset.sha256; \
+    tar -xzf "$asset" -C /out/usr/local/bin librespeed-cli; \
+    chmod 0755 /out/usr/local/bin/librespeed-cli; \
+    chown 0:0 /out/usr/local/bin/librespeed-cli; \
+    if [ "$TARGETARCH" = amd64 ]; then /out/usr/local/bin/librespeed-cli --version; fi
 # ─────────────────────────────────────────────────────────────
-# PYTHON_BASE is only pinned to a digest when docker-build.yml's meta job
-# resolves it and passes it as a build arg (see the ARG PYTHON_BASE comment
-# above). A plain `docker build` without that arg uses the mutable
-# python:3.14-slim tag, which is intentional for local iteration but is not
-# reproducible; only CI-built release images carry the digest pin.
-FROM ${PYTHON_BASE} AS runtime-base
+# The base is the digest pinned in ARG PYTHON_IMAGE, shared with docker/Dockerfile.wheels.
+FROM ${PYTHON_IMAGE} AS runtime-base
 
 ARG APP_VERSION
 ARG BUILD_DATE
@@ -114,7 +146,7 @@ LABEL maintainer="Gill-Bates <github.com/Gill-Bates>" \
     io.github.gill-bates.wirebuddy.build-id="${BUILD_ID}" \
     io.github.gill-bates.wirebuddy.build-intent="${BUILD_INTENT}" \
     io.github.gill-bates.wirebuddy.build-inputs="${BUILD_INPUTS}" \
-    org.opencontainers.image.licenses="MIT" \
+    org.opencontainers.image.licenses="MPL-2.0" \
     org.opencontainers.image.source="https://github.com/Gill-Bates/wirebuddy"
 
 WORKDIR /app
@@ -125,13 +157,14 @@ COPY docker/apt-no-distro-wireguard.pref /etc/apt/preferences.d/no-distro-wiregu
 
 # Install runtime dependencies and assert that the APT pin is effective.
 RUN set -eux; \
-    apt-get update && apt-get upgrade -y; \
+    apt-get update; \
+    apt-get upgrade -y; \
     for package in wireguard wireguard-tools wireguard-dkms; do \
         candidate="$(apt-cache policy "$package" | awk '/Candidate:/ { print $2 }')"; \
         test "$candidate" = "(none)"; \
     done; \
     # Pull latest security patches (e.g. openssl). The base image is pinned to a
-    # digest for a release build (see ARG PYTHON_BASE), so this is the only step
+    # digest (see ARG PYTHON_IMAGE), so this is the only step
     # that moves the OS packages forward - and APT_CACHE_DATE above is what stops
     # a cached layer from skipping it.
     echo "apt cache date: ${APT_CACHE_DATE:-unset}"; \
@@ -147,11 +180,20 @@ RUN set -eux; \
         curl \
         ca-certificates \
         sqlite3 \
-        tzdata \
-        librespeed-cli; \
+        tzdata; \
     apt-get clean; \
     rm -rf /var/lib/apt/lists/*
 
+# librespeed-cli lands in /usr/local/bin, one of the two paths gillbates_speedtest trusts.
+COPY --from=librespeed-cli-fetcher /out/ /
+# gillbates_speedtest tries /usr/bin first, so a Debian librespeed-cli would shadow the upstream binary.
+# "deinstall ... config-files" is not installed; only an installed package or a /usr/bin binary fails.
+RUN set -eu; \
+    if dpkg-query -W -f='${Status}' librespeed-cli 2>/dev/null | grep -qx 'install ok installed'; then \
+        echo "Debian librespeed-cli must not be installed" >&2; exit 1; \
+    fi; \
+    test ! -e /usr/bin/librespeed-cli; \
+    /usr/local/bin/librespeed-cli --version >/dev/null
 # Install wg and wg-quick from the current official upstream source tree.
 COPY --from=wireguard-tools-builder /out/ /
 RUN wg --version && \
@@ -166,10 +208,11 @@ ARG VCS_REF
 # which comes from the same python base image.
 COPY --from=builder /opt/venv/lib/python3.14/site-packages/ /usr/local/lib/python3.14/site-packages/
 COPY pyproject.toml .
-RUN python -c "import gillbates_country_flags, gillbates_geoip, gillbates_logging, gillbates_public_ip, gillbates_shutdown_handler, gillbates_speedtest" && \
+RUN python -c "import gillbates_auth_toolkit.passkeys, gillbates_country_flags, gillbates_geoip, gillbates_github_release_checker, gillbates_logging, gillbates_public_ip, gillbates_shutdown_handler, gillbates_smtp_client, gillbates_speedtest, gillbates_sqlite_toolkit, gillbates_tsdb_sqlite" && \
     # pip is a build-time tool, not needed to run the app; removing it also
     # drops its vendored setuptools/msgpack copies from the shipped image.
-    pip uninstall -y pip
+    pip uninstall -y pip && \
+    find /usr/local/lib/python3.14/site-packages -type d -name __pycache__ -path "*/gillbates_*" -prune -exec rm -rf {} +
 
 # Copy only application code (relies on .dockerignore)
 COPY app ./app
@@ -236,6 +279,5 @@ ENV UVICORN_GRACEFUL_SHUTDOWN_TIMEOUT=8
 #   WIREBUDDY_TRUSTED_PROXIES=172.18.0.2,172.18.0.3
 ENV WIREBUDDY_TRUSTED_PROXIES="127.0.0.1,::1"
 
-# Run with proxy headers for reverse proxy support (Caddy/Nginx)
 COPY --chmod=0755 docker/entrypoint.sh /entrypoint.sh
 ENTRYPOINT ["/entrypoint.sh"]

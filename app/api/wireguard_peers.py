@@ -2,6 +2,7 @@
 #
 # app/api/wireguard_peers.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """WireGuard peer management API routes."""
@@ -64,15 +65,19 @@ from ..dns.custom_rules import (
 	parse_rules as parse_custom_rules,
 )
 from ..models.peers import PeerCreate, PeerPublic, PeerUpdate
+from ..tasks.db_inputs import should_unbound_run_sync
+from ..utils import config
 from ..utils.config import WG_CONFIG_PATH
 from ..utils.deps import get_config, get_conn, get_tsdb_dir
 from ..utils.rate_limit import RATE_LIMIT_HEAVY, rate_limit
+from ..utils.time import utcnow
 from ..utils.vault import decrypt as vault_decrypt
 from ..utils.vault import encrypt as vault_encrypt
 from .auth import get_current_user, require_admin
 from .response import OkResponse
 from .wireguard_config import ConfigWriteError, sync_interface_config
 from .wireguard_isolation import (
+	IsolationResult,
 	apply_client_isolation_runtime,
 	shutdown_interface_fail_closed,
 )
@@ -290,6 +295,25 @@ async def _notify_all_nodes(conn: sqlite3.Connection) -> None:
 			_log.warning("Failed to notify node %s for allow_all_nodes peer: %s", node["id"], exc)
 
 
+async def _apply_isolation(interface: str, conn: sqlite3.Connection) -> IsolationResult:
+	"""Apply client isolation, reporting an exception as a failed result."""
+	try:
+		return await apply_client_isolation_runtime(interface, conn)
+	except (sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
+		_log.exception("CLIENT_ISO apply failed interface=%s", interface)
+		return IsolationResult(errors=[str(exc)])
+
+
+async def _sync_config(interface: str, conn: sqlite3.Connection, secret_key: str) -> HTTPException | None:
+	"""Rewrite the interface config, returning a write failure instead of raising it."""
+	try:
+		await run_in_threadpool(sync_interface_config, WG_CONFIG_PATH, interface, conn, pepper=secret_key)
+	except ConfigWriteError as exc:
+		_log.error("CONFIG_SYNC_FAILED_AFTER_DB_CHANGE interface=%s: %s", interface, exc)
+		return HTTPException(status_code=500, detail="Failed to write the WireGuard config file")
+	return None
+
+
 async def _safe_regenerate_peer_tags(conn: sqlite3.Connection) -> None:
 	"""Regenerate peer tags and only log on failure."""
 	try:
@@ -358,6 +382,14 @@ async def _rollback_peer_create(interface: str, public_key: str, peer_id: int) -
 	return False
 
 
+async def _remove_peer_from_runtime(interface: str, public_key: str) -> tuple[bool, str]:
+	"""Remove a peer from the runtime; succeed too when it is provably not there."""
+	code, _, stderr = await run_wg_command(WG_BIN, "set", interface, "peer", public_key, "remove")
+	if code == 0 or await _peer_absent_from_runtime(interface, public_key):
+		return True, ""
+	return False, stderr.strip()
+
+
 def _extract_peer_client_scopes(peer_address: str | None) -> set[str]:
 	"""Extract canonical client scopes from a peer address field."""
 	if not peer_address:
@@ -414,8 +446,11 @@ async def _cleanup_peer_custom_dns_rules(conn: sqlite3.Connection, peer_address:
 		from ..dns import unbound as _unbound
 
 		urls = await run_in_threadpool(get_enabled_blocklists, conn)
-		count, _ = await _unbound.update_blocklists(urls, custom_rules_text=updated_rules)
-		reloaded, _ = await _unbound.restart()
+		count = (await _unbound.update_blocklists(urls, custom_rules_text=updated_rules)).count
+		# restart() also starts a stopped service, so a disabled one is left alone.
+		reloaded = False
+		if await run_in_threadpool(should_unbound_run_sync, config.get_config().db_path):
+			reloaded, _ = await _unbound.restart()
 		_log.info(
 			"PEER_DELETE cleaned %d client-scoped custom DNS rules (reloaded=%s, domains=%d)",
 			removed,
@@ -634,11 +669,7 @@ async def _create_peer_locked(request: Request, payload: PeerCreate, conn: sqlit
 			)
 
 	# 6. Post-create synchronization
-	if payload.allow_all_nodes:
-		# Roaming peer: notify ALL nodes so they pick up the new peer
-		await _notify_all_nodes(conn)
-		await _safe_regenerate_peer_tags(conn)
-	elif is_remote:
+	if is_remote:
 		# For remote peers: bump node config version and notify via SSE
 		try:
 			await _sync_master_path_then_notify_node(conn, payload.node_id)
@@ -647,7 +678,7 @@ async def _create_peer_locked(request: Request, payload: PeerCreate, conn: sqlit
 		# Remote peers also need tags since their DNS queries arrive at master via tunnel.
 		await _safe_regenerate_peer_tags(conn)
 	else:
-		# For local peers: sync WG config and apply isolation rules
+		# Local and roaming peers: both live on the master, so sync WG config and apply isolation rules
 		try:
 			await run_in_threadpool(
 				sync_interface_config,
@@ -657,26 +688,19 @@ async def _create_peer_locked(request: Request, payload: PeerCreate, conn: sqlit
 				pepper=cfg.secret_key,
 			)
 			isolation = await apply_client_isolation_runtime(payload.interface, conn)
-			if not isolation.applied or isolation.rules_failed or isolation.errors:
+			if isolation.failed:
 				# Fail closed: raise inside the try so the rollback below removes
 				# the half-created peer from WG and the DB.
 				raise RuntimeError("Client isolation could not be applied")
 
-			# Seed TSDB series so peer directories exist immediately after creation.
+			# Seed the counter series so the peer has a baseline right after creation.
 			try:
+				seeded_at = utcnow()
 				await run_in_threadpool(
-					tsdb.append_point,
+					tsdb.write_many,
 					tsdb_dir,
-					peer_key=public_key,
-					metric="rx_bytes",
-					value=0,
-				)
-				await run_in_threadpool(
-					tsdb.append_point,
-					tsdb_dir,
-					peer_key=public_key,
-					metric="tx_bytes",
-					value=0,
+					tsdb.Store.METRICS,
+					{(tsdb.peer_series_name(public_key, metric), tsdb.SeriesKind.COUNTER): [(seeded_at, 0)] for metric in ("rx_bytes", "tx_bytes")},
 				)
 			except Exception as exc:
 				_log.warning("TSDB_SEED_FAILED peer=%s: %s", public_key[:8], exc)
@@ -704,6 +728,10 @@ async def _create_peer_locked(request: Request, payload: PeerCreate, conn: sqlit
 			else:
 				detail = "Peer creation failed; cleanup incomplete, see server log"
 			raise HTTPException(status_code=500, detail=detail)
+
+		if payload.allow_all_nodes:
+			# Roaming peer: every node serves it, so all of them must pick it up.
+			await _notify_all_nodes(conn)
 
 	peer = await run_in_threadpool(get_peer_by_public_key, conn, public_key)
 	_log.info(
@@ -809,6 +837,9 @@ async def update_peer(
 		"""
 		restore_node_id = old_node_id if "node_id" in fields_set else UNSET
 		restore_is_enabled = old_is_enabled if "is_enabled" in fields_set else UNSET
+		# Restored too: no node learns of a failed roaming change, and isolation must stay valid with it.
+		restore_roaming = old_allow_all_nodes if "allow_all_nodes" in fields_set else UNSET
+		restore_isolation = bool(safe_row_get(peer, "client_isolation", False)) if "client_isolation" in fields_set else UNSET
 		if restore_node_id is UNSET and restore_is_enabled is UNSET:
 			return
 		try:
@@ -818,6 +849,8 @@ async def update_peer(
 				peer_id,
 				node_id=restore_node_id,
 				is_enabled=restore_is_enabled,
+				allow_all_nodes=restore_roaming,
+				client_isolation=restore_isolation,
 			)
 		except Exception:
 			_log.exception("PEER_UPDATE_DB_ROLLBACK_FAILED peer=%s", public_key[:8])
@@ -841,20 +874,9 @@ async def update_peer(
 				raise
 	elif not old_is_remote and new_is_remote:
 		# Peer migrated FROM local TO remote — remove from local WireGuard
-		code, _, stderr = await run_wg_command(
-			WG_BIN,
-			"set",
-			interface_name,
-			"peer",
-			public_key,
-			"remove",
-		)
-		if code != 0:
-			_log.warning(
-				"WG_PEER_REMOVE_FAILED (migration to remote) peer=%s: %s",
-				public_key[:8],
-				stderr.strip(),
-			)
+		removed, stderr = await _remove_peer_from_runtime(interface_name, public_key)
+		if not removed:
+			_log.warning("WG_PEER_REMOVE_FAILED (migration to remote) peer=%s: %s", public_key[:8], stderr)
 			await _restore_runtime_fields()
 			raise HTTPException(
 				status_code=503,
@@ -864,20 +886,9 @@ async def update_peer(
 		# Peer remains local — handle enable/disable toggle
 		if "is_enabled" in fields_set:
 			if not payload.is_enabled:
-				code, _, stderr = await run_wg_command(
-					WG_BIN,
-					"set",
-					interface_name,
-					"peer",
-					public_key,
-					"remove",
-				)
-				if code != 0:
-					_log.warning(
-						"WG_PEER_REMOVE_FAILED (disabled) peer=%s: %s",
-						public_key[:8],
-						stderr.strip(),
-					)
+				removed, stderr = await _remove_peer_from_runtime(interface_name, public_key)
+				if not removed:
+					_log.warning("WG_PEER_REMOVE_FAILED (disabled) peer=%s: %s", public_key[:8], stderr)
 					await _restore_runtime_fields()
 					raise HTTPException(
 						status_code=503,
@@ -916,6 +927,8 @@ async def update_peer(
 				if code != 0:
 					_log.warning("Failed to update peer allowed-ips in WireGuard: %s", stderr)
 
+	# Raised only after the nodes were notified: a revocation must still reach them.
+	sync_error: HTTPException | None = None
 	local_sync_needed = (old_is_remote != new_is_remote) or (
 		not new_is_remote
 		and any(
@@ -929,28 +942,18 @@ async def update_peer(
 		)
 	)
 	if local_sync_needed:
-		await run_in_threadpool(
-			sync_interface_config,
-			WG_CONFIG_PATH,
-			interface_name,
-			conn,
-			pepper=cfg.secret_key,
-		)
-		isolation = await apply_client_isolation_runtime(interface_name, conn)
-		if not isolation.applied or isolation.rules_failed or isolation.errors:
+		sync_error = await _sync_config(interface_name, conn, cfg.secret_key)
+		isolation = await _apply_isolation(interface_name, conn)
+		if isolation.failed:
 			# The atomic swap keeps the previous rules on failure, but they lack
 			# this peer. Fail closed: take the interface down for an isolated peer.
+			detail = "Client isolation could not be applied"
 			if not new_is_remote and peer_enabled and bool(updated["client_isolation"]):
 				if await shutdown_interface_fail_closed(interface_name):
-					raise HTTPException(
-						status_code=503,
-						detail="Client isolation could not be applied; interface was brought down",
-					)
-				raise HTTPException(
-					status_code=503,
-					detail="Client isolation could not be applied and the interface could not be brought down",
-				)
-			raise HTTPException(status_code=503, detail="Client isolation could not be applied")
+					detail += "; interface was brought down"
+				else:
+					detail += " and the interface could not be brought down"
+			sync_error = HTTPException(status_code=503, detail=detail)
 
 	if "node_id" in fields_set or ("is_enabled" in fields_set and (old_is_remote or new_is_remote)):
 		nodes_to_notify = {old_node_id, new_node_id} - {None}
@@ -992,6 +995,8 @@ async def update_peer(
 
 	_log.info("PEER_UPDATED id=%d public_key=%s...", peer_id, public_key[:8])
 	invalidate_peers_enriched_cache()
+	if sync_error:
+		raise sync_error
 	updated_data = _row_to_public(updated, enabled_blocklist_ids)
 	return OkResponse[PeerPublic](data=updated_data)
 
@@ -1022,6 +1027,7 @@ async def delete_peer(
 	is_remote = bool(safe_row_get(peer, "node_id"))
 	peer_enabled = bool(safe_row_get(peer, "is_enabled", True))
 	peer_address = str(safe_row_get(peer, "peer_address", "") or "")
+	old_allow_all_nodes = bool(safe_row_get(peer, "allow_all_nodes", False))
 
 	if is_remote:
 		# Remote peer: no local WG entry to remove — just delete from DB
@@ -1054,15 +1060,8 @@ async def delete_peer(
 		return
 
 	# Local peer: remove from WireGuard (fail hard - don't create ghost peers)
-	code, _, stderr = await run_wg_command(
-		WG_BIN,
-		"set",
-		interface_name,
-		"peer",
-		public_key,
-		"remove",
-	)
-	if code != 0:
+	removed, stderr = await _remove_peer_from_runtime(interface_name, public_key)
+	if not removed:
 		raise HTTPException(
 			status_code=500,
 			detail=f"Failed to remove peer from WireGuard: {stderr}. DB unchanged.",
@@ -1097,24 +1096,21 @@ async def delete_peer(
 			detail="Failed to delete peer from database after runtime removal",
 		)
 
+	if old_allow_all_nodes:
+		# Roaming peer: revoke it on every node first, so a later cleanup failure cannot skip it.
+		await _notify_all_nodes(conn)
+
 	# Remove peer-scoped custom DNS rules to prevent stale "dead" entries.
 	try:
 		await _cleanup_peer_custom_dns_rules(conn, peer["peer_address"])
 	except sqlite3.Error, OSError, ValueError, RuntimeError:
 		_log.exception("Failed to cleanup peer-scoped custom DNS rules")
 
-	# Sync config file
-	await run_in_threadpool(
-		sync_interface_config,
-		WG_CONFIG_PATH,
-		interface_name,
-		conn,
-		pepper=cfg.secret_key,
-	)
-	isolation = await apply_client_isolation_runtime(interface_name, conn)
+	config_error = await _sync_config(interface_name, conn, cfg.secret_key)
+	isolation = await _apply_isolation(interface_name, conn)
 
 	# Delete TSDB data (peer already removed, safe to force deletion)
-	await run_in_threadpool(tsdb.delete_peer_data, tsdb_dir, public_key, force=True)
+	await run_in_threadpool(tsdb.delete_series_prefix, tsdb_dir, tsdb.Store.METRICS, tsdb.peer_series_prefix(public_key))
 
 	await _safe_regenerate_peer_tags(conn)
 
@@ -1124,8 +1120,10 @@ async def delete_peer(
 	# The peer is already removed; cleanup above completed. If re-applying
 	# isolation for the remaining peers failed, surface it rather than claiming a
 	# clean 204 — the firewall may no longer match the DB policy.
-	if not isolation.applied or isolation.rules_failed or isolation.errors:
+	if isolation.failed:
 		raise HTTPException(
 			status_code=503,
 			detail="Client isolation could not be re-applied after peer deletion",
 		)
+	if config_error:
+		raise config_error

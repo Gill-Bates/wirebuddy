@@ -2,6 +2,7 @@
 #
 # app/api/wireguard_stats_geo.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """WireGuard geolocation and TSDB management API routes."""
@@ -12,7 +13,6 @@ import asyncio
 import logging
 import sqlite3
 import time
-from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -117,16 +117,13 @@ class _AsyncTTLCache[T]:
 # Configuration constants
 _GEO_LOOKUP_CONCURRENCY = 20
 _GEO_LOOKUP_CHUNK_SIZE = 100  # Chunk size for batched geo lookups
-_GEO_CACHE_TTL_S = 300.0
-_GEO_CACHE_MAX_SIZE = 2048
 _PEERS_ENRICHED_CACHE_TTL_S = 5.0
 _WG_DUMP_CACHE_TTL_S = 2.0  # Short-lived cache for wg show dump
 WG_BIN = "wg"
 
 # Concurrency primitives
 _geo_lookup_sem = asyncio.Semaphore(_GEO_LOOKUP_CONCURRENCY)
-_geo_cache: OrderedDict[str, tuple[float, dict | None]] = OrderedDict()  # LRU cache
-_geo_cache_lock = asyncio.Lock()
+_geo_inflight_lock = asyncio.Lock()
 _peers_enriched_cache_obj: _AsyncTTLCache = _AsyncTTLCache(_PEERS_ENRICHED_CACHE_TTL_S)
 
 # Shared WG dump cache to avoid redundant parsing across endpoints
@@ -192,19 +189,13 @@ class TsdbRetentionUpdate(BaseModel):
 
 
 async def _lookup_geo_cached(ip: str) -> tuple[str, dict | None]:
-	"""Resolve GeoIP/ASN with bounded concurrency, per-IP deduplication, and LRU cache.
+	"""Resolve GeoIP/ASN with bounded concurrency and per-IP deduplication.
 
 	Per-IP deduplication ensures concurrent requests for the same IP share a single
 	lookup (futures), preventing duplicate work on high-concurrency scenarios.
 	"""
-	now_mono = time.monotonic()
 	created_future = False
-	async with _geo_cache_lock:
-		cached = _geo_cache.get(ip)
-		if cached and (now_mono - cached[0]) < _GEO_CACHE_TTL_S:
-			# Move to end for LRU ordering
-			_geo_cache.move_to_end(ip)
-			return ip, cached[1]
+	async with _geo_inflight_lock:
 		# Check for in-flight lookup (deduplication)
 		if ip in _geo_inflight:
 			future = _geo_inflight[ip]
@@ -214,36 +205,31 @@ async def _lookup_geo_cached(ip: str) -> tuple[str, dict | None]:
 			created_future = True
 
 	if created_future:
-		async with _geo_lookup_sem:
-			try:
+		try:
+			async with _geo_lookup_sem:
 				info = await run_in_threadpool(lookup_ip, ip)
-				if not future.done():
-					future.set_result(info)
-			except asyncio.CancelledError:
-				# CancelledError is a BaseException, not caught below; without this
-				# the future stays pending and shielded waiters hang forever.
-				if not future.done():
-					future.cancel()
-				async with _geo_cache_lock:
+			if not future.done():
+				future.set_result(info)
+		except asyncio.CancelledError:
+			# CancelledError is a BaseException, not caught below; without this
+			# the future stays pending and shielded waiters hang forever.
+			if not future.done():
+				future.cancel()
+			async with _geo_inflight_lock:
+				_geo_inflight.pop(ip, None)
+			raise
+		except Exception as exc:
+			if not future.done():
+				future.set_exception(exc)
+			async with _geo_inflight_lock:
+				_geo_inflight.pop(ip, None)
+			raise
+		finally:
+			# Only inspect future state once resolved: future.exception() on a
+			# pending future raises InvalidStateError.
+			if future.done() and not future.cancelled() and future.exception() is None:
+				async with _geo_inflight_lock:
 					_geo_inflight.pop(ip, None)
-				raise
-			except Exception as exc:
-				if not future.done():
-					future.set_exception(exc)
-				async with _geo_cache_lock:
-					_geo_inflight.pop(ip, None)
-				raise
-			finally:
-				# Only inspect future state once resolved: future.exception() on a
-				# pending future raises InvalidStateError.
-				if future.done() and not future.cancelled() and future.exception() is None:
-					async with _geo_cache_lock:
-						_geo_inflight.pop(ip, None)
-						_geo_cache[ip] = (time.monotonic(), future.result())
-						_geo_cache.move_to_end(ip)
-						# LRU eviction
-						while len(_geo_cache) > _GEO_CACHE_MAX_SIZE:
-							_geo_cache.popitem(last=False)
 	else:
 		info = await asyncio.shield(future)
 	return ip, info
@@ -266,11 +252,11 @@ async def _lookup_geo_map(unique_ips: set[str]) -> dict[str, dict | None]:
 	return result
 
 
-async def _get_wg_dump_cached() -> list:
+async def _get_wg_dump_cached() -> list | None:
 	"""Get parsed WG dump with short-lived cache to avoid redundant parsing.
 
-	Errors (wg command failure) are NOT cached; empty [] is only returned on
-	exception and allowed to be served as stale data if cache refresh fails.
+	Errors (wg command failure) are NOT cached: a failed refresh serves stale data,
+	and None means no dump was ever read.
 	"""
 
 	async def _fetch() -> list:
@@ -285,7 +271,7 @@ async def _get_wg_dump_cached() -> list:
 		return await _wg_dump_cache_obj.get_or_compute(_fetch)  # type: ignore[return-value]
 	except Exception as exc:
 		_log.warning("PEER_LOC wg dump unavailable: %s", exc)
-		return []
+		return None
 
 
 @router.get("/stats/peer-locations")
@@ -317,7 +303,7 @@ async def get_peer_locations(
 			}
 
 	# 1. Parse wg show all dump for live stats (using shared cache)
-	wg_peers = await _get_wg_dump_cached()
+	wg_peers = await _get_wg_dump_cached() or []
 	for peer in wg_peers:
 		if peer.public_key not in peer_db_info:
 			continue
@@ -434,7 +420,7 @@ async def _build_peers_enriched(conn: sqlite3.Connection) -> list[dict]:
 
 	# Use shared WG dump cache to avoid redundant parsing
 	wg_peers = await _get_wg_dump_cached()
-	for wg_peer in wg_peers:
+	for wg_peer in wg_peers or []:
 		peer = peers_by_key.get(wg_peer.public_key)
 		if not peer:
 			continue
@@ -492,6 +478,12 @@ async def _build_peers_enriched(conn: sqlite3.Connection) -> list[dict]:
 			cum_tx = int(stored["cumulative_tx"])
 			last_rx = int(stored["last_wg_rx"])
 			last_tx = int(stored["last_wg_tx"])
+
+			# Unreadable counters are not a reset; booking one would count the traffic twice later.
+			if wg_peers is None:
+				peer["transfer_rx"] = cum_rx + last_rx
+				peer["transfer_tx"] = cum_tx + last_tx
+				continue
 
 			# NOTE: bytes between the last poll and the WG restart are not reconstructable;
 			# cum_rx/tx accounts for everything observed before the counter reset.
@@ -604,7 +596,7 @@ async def reset_tsdb(
 	"""Reset/delete all TSDB data (admin only)."""
 	deleted = await run_in_threadpool(tsdb.reset_all, tsdb_dir, force=True)
 	return ok_response(
-		message=f"TSDB reset: {deleted} peer directories deleted",
+		message=f"TSDB reset: {deleted} series deleted",
 		data={"deleted": deleted},
 	)
 
@@ -612,10 +604,12 @@ async def reset_tsdb(
 @router.post("/stats/tsdb/maintenance", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 async def run_tsdb_maintenance(
 	tsdb_dir: Path = Depends(get_tsdb_dir),
+	conn: sqlite3.Connection = Depends(get_conn),
 	_: sqlite3.Row = Depends(require_admin),
 ):
-	"""Run TSDB retention/rotation/compression maintenance immediately."""
-	stats = await run_in_threadpool(tsdb.run_maintenance, tsdb_dir)
+	"""Run TSDB flush and retention immediately."""
+	plan = await run_in_threadpool(tsdb.retention_plan_from_settings, conn)
+	stats = await run_in_threadpool(tsdb.maintain, tsdb_dir, plan)
 	return ok_response(
 		message="TSDB maintenance completed",
 		data=stats,

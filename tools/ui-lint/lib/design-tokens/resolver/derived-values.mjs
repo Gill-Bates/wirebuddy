@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/design-tokens/resolver/derived-values.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 export function deriveTokenValues(tokens) {

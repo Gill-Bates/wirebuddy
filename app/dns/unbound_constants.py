@@ -2,6 +2,7 @@
 #
 # app/dns/unbound_constants.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Unbound DNS constants and shared utilities."""

@@ -2,6 +2,7 @@
 #
 # tests/test_docker_geolite2_dir.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Regression tests for the GeoLite2 directory preparation in the Docker setup."""

@@ -2,6 +2,7 @@
 #
 # app/api/wireguard_isolation.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """WireGuard client isolation firewall rules.
@@ -84,6 +85,13 @@ class IsolationResult:
 	rules_ok: int = 0
 	rules_failed: int = 0
 	errors: list[str] = field(default_factory=list)
+	# The interface is provably not running, so there is nothing to enforce.
+	interface_down: bool = False
+
+	@property
+	def failed(self) -> bool:
+		"""True when the isolation policy may not be in force."""
+		return bool(self.rules_failed or self.errors) or not (self.applied or self.interface_down)
 
 
 def _validate_ip_or_subnet(value: str, label: str) -> str:
@@ -346,9 +354,13 @@ async def _apply_client_isolation_unlocked(
 		return result
 	v4_subnet, v6_subnet, isolated_v4, isolated_v6 = loaded
 
-	# Skip when interface is down
 	code, _, _ = await run_wg_command("wg", "show", interface_name)
 	if code != 0:
+		code, stdout, stderr = await run_wg_command("wg", "show", "interfaces")
+		if code == 0 and interface_name not in stdout.split():
+			result.interface_down = True
+		else:
+			result.errors.append(f"State of {interface_name} could not be determined: {stderr.strip() or 'wg show failed'}")
 		return result
 
 	async def _run_ignore(*args: str) -> int:

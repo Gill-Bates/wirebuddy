@@ -2,6 +2,7 @@
 #
 # app/api/dns.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """DNS management API routes."""
@@ -29,6 +30,7 @@ from typing import Literal
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from gillbates_tsdb_sqlite import Reducer
 from pydantic import BaseModel, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
@@ -44,6 +46,7 @@ from ..db.sqlite_settings import (
 	get_dns_custom_rules,
 	get_dns_log_retention_days,
 	get_dns_query_logging_enabled,
+	get_dns_service_enabled,
 	get_dns_upstream_servers,
 	get_dnssec_enabled,
 	get_enabled_blocklists,
@@ -67,7 +70,8 @@ from ..dns.custom_rules import (
 from ..dns.custom_rules import (
 	parse_rules as parse_custom_rules,
 )
-from ..dns.ingestion_writer import DNS_METRIC_BLOCKED, DNS_METRIC_TOTAL, DNS_STATS_PEER_KEY
+from ..dns.ingestion_writer import DNS_SERIES_BLOCKED, DNS_SERIES_TOTAL
+from ..tasks.db_inputs import should_unbound_run_sync
 from ..utils.async_utils import spawn_tracked_task
 from ..utils.config import get_config
 from ..utils.deps import get_conn, get_dns_dir, get_tsdb_dir
@@ -124,7 +128,7 @@ _rebuild_worker_task: asyncio.Task[None] | None = None
 _rebuild_in_progress: bool = False
 
 
-async def _db_call[T](fn, conn: sqlite3.Connection, *args) -> T:
+async def _db_call[T](fn, conn: sqlite3.Connection, *args, **kwargs) -> T:
 	"""Run a small request-scoped SQLite helper call in the threadpool.
 
 	Offloading is safe here specifically because every call site in this
@@ -141,7 +145,7 @@ async def _db_call[T](fn, conn: sqlite3.Connection, *args) -> T:
 	Do not call this concurrently (e.g. via asyncio.gather) for the same
 	connection — that would violate the "one thread at a time" contract above.
 	"""
-	return await run_in_threadpool(fn, conn, *args)
+	return await run_in_threadpool(fn, conn, *args, **kwargs)
 
 
 async def _require_unbound_installed() -> None:
@@ -295,22 +299,16 @@ def _compute_trend_data_tsdb_sync(
 	"""Compute trend data from TSDB in a worker thread."""
 	now = datetime.now(UTC)
 	since = now - timedelta(hours=hours)
-	# Bucketed streaming covers the whole window; a raw tsdb.query() would be
-	# capped at MAX_QUERY_POINTS and silently drop older minutes on long ranges.
-	bucket_seconds = bucket_minutes * 60
+	bucket_us = bucket_minutes * 60 * 1_000_000
 	buckets: dict[datetime, dict[str, int]] = {}
-	for metric, field in ((DNS_METRIC_TOTAL, "total"), (DNS_METRIC_BLOCKED, "blocked")):
-		for point in tsdb.query_bucketed(
-			tsdb_dir,
-			peer_key=DNS_STATS_PEER_KEY,
-			metric=metric,
-			since=since,
-			until=now,
-			bucket_seconds=bucket_seconds,
-			reducer="sum",
-		):
-			counts = buckets.setdefault(point.ts, {"total": 0, "blocked": 0})
-			counts[field] += int(point.value)
+	store = tsdb.get_store(tsdb_dir, tsdb.Store.DNS)
+	for name, field in ((DNS_SERIES_TOTAL, "total"), (DNS_SERIES_BLOCKED, "blocked")):
+		sid = tsdb.lookup_series_id(tsdb_dir, tsdb.Store.DNS, name)
+		if sid is None:
+			continue
+		for bucket in store.aggregate(sid, tsdb.to_us(since), tsdb.to_us(now), bucket_us=bucket_us, reducer=Reducer.SUM):
+			counts = buckets.setdefault(tsdb.from_us(bucket.start), {"total": 0, "blocked": 0})
+			counts[field] += int(bucket.value)
 	return _build_trend_response(buckets, since, now, hours, bucket_minutes)
 
 
@@ -475,7 +473,7 @@ async def _background_reload_for_blocklist() -> None:
 					_log.info("DNS_BG_RELOAD blocklist toggle reload completed successfully")
 				else:
 					_log.warning("DNS_BG_RELOAD blocklist toggle reload failed: %s", msg)
-			else:
+			elif await asyncio.to_thread(should_unbound_run_sync, db_path):
 				_log.info("DNS_BG_RELOAD unbound not running, starting instead of reload")
 				ok, msg = await asyncio.wait_for(unbound.start(), timeout=_DNS_SERVICE_TIMEOUT_SECONDS)
 				if ok:
@@ -548,15 +546,26 @@ async def _control_dns_service(
 ) -> dict:
 	"""Execute a DNS service control action with unified error handling."""
 	await _require_unbound_installed()
+	# A stop is persisted first, or the watchdog restarts the stopped resolver.
+	restore_enabled = not set_enabled and await _db_call(get_dns_service_enabled, conn)
+	if not set_enabled:
+		await _db_call(set_dns_service_enabled, conn, False)
+	stopped = False
 	try:
-		ok, msg = await asyncio.wait_for(action_fn(), timeout=_DNS_SERVICE_TIMEOUT_SECONDS)
-	except TimeoutError as exc:
-		raise HTTPException(status_code=504, detail="DNS service control timed out") from exc
-	except FileNotFoundError:
-		raise HTTPException(status_code=503, detail="Unbound not installed")
-	if not ok:
-		raise HTTPException(status_code=500, detail=msg)
-	await _db_call(set_dns_service_enabled, conn, set_enabled)
+		try:
+			ok, msg = await asyncio.wait_for(action_fn(), timeout=_DNS_SERVICE_TIMEOUT_SECONDS)
+		except TimeoutError as exc:
+			raise HTTPException(status_code=504, detail="DNS service control timed out") from exc
+		except FileNotFoundError:
+			raise HTTPException(status_code=503, detail="Unbound not installed")
+		if not ok:
+			raise HTTPException(status_code=500, detail=msg)
+		stopped = True
+	finally:
+		if restore_enabled and not stopped:
+			await _db_call(set_dns_service_enabled, conn, True)
+	if set_enabled:
+		await _db_call(set_dns_service_enabled, conn, True)
 	return ok_response(message=msg)
 
 
@@ -781,6 +790,8 @@ class CustomRuleActionRequest(BaseModel):
 		text = v.strip()
 		if not text:
 			return None
+		if "%" in text:
+			raise ValueError("client must not contain a zone id")
 		if "/" in text:
 			return str(ipaddress.ip_network(text, strict=False))
 		ip_obj = ipaddress.ip_address(text)
@@ -1436,8 +1447,12 @@ async def _rebuild_dns_background(urls: list[str], rules_text: str) -> None:
 		# download or service call would otherwise block it forever, so later
 		# config changes would be accepted but never applied.
 		async with asyncio.timeout(_DNS_REBUILD_TIMEOUT_SECONDS):
-			count, msg = await unbound.update_blocklists(urls, custom_rules_text=rules_text)
-			reloaded, _ = await unbound.restart()
+			result = await unbound.update_blocklists(urls, custom_rules_text=rules_text)
+			count, msg = result.count, result.message
+			# restart() also starts a stopped service, so a disabled one is left alone.
+			reloaded = False
+			if await asyncio.to_thread(should_unbound_run_sync, get_config().db_path):
+				reloaded, _ = await unbound.restart()
 		_log.info("DNS_BACKGROUND rebuild complete: %s domains, reloaded=%s, %s", count, reloaded, msg)
 	except TimeoutError:
 		_log.error(
@@ -1951,6 +1966,7 @@ async def test_upstream_dns(
 @router.delete("/logs", response_model=OkResponse[dict[str, object]], dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 async def delete_dns_logs(
 	dns_dir: Path = Depends(get_dns_dir),
+	tsdb_dir: Path = Depends(get_tsdb_dir),
 	_: sqlite3.Row = Depends(require_admin),
 ):
 	"""Delete all DNS query log data (admin only)."""
@@ -1978,6 +1994,8 @@ async def delete_dns_logs(
 		deleted = await asyncio.to_thread(_purge)
 	except RuntimeError as exc:
 		raise HTTPException(status_code=500, detail=str(exc)) from exc
+	# The trend reads these series first, so they must go with the query logs.
+	await asyncio.to_thread(tsdb.delete_series_prefix, tsdb_dir, tsdb.Store.DNS, "dns/")
 	dns_key = _dns_cache_key(dns_dir)
 	async with _cache_lock:
 		stale_status = [k for k in _dns_status_cache if k[0] == dns_key]

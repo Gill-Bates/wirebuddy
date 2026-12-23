@@ -2,6 +2,7 @@
 #
 # tests/test_user_security.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Regression tests for user-management security invariants."""
@@ -10,12 +11,12 @@ from __future__ import annotations
 
 import sqlite3
 
-import pyotp
+import gillbates_auth_toolkit as auth_toolkit
 import pytest
 from fastapi import HTTPException
 
 from app.api import users as users_api
-from app.api.users import _require_self, disable_user_otp_setup, enable_user_otp
+from app.api.users import _require_self, confirm_user_otp_setup, disable_user_otp_setup, enable_user_otp
 from app.db import sqlite_users
 from app.db.sqlite_users import (
 	LastAdminError,
@@ -28,9 +29,8 @@ from app.db.sqlite_users import (
 	update_user,
 	update_user_recovery_codes_if_current,
 )
-from app.models.users import OTPDisableRequest
+from app.models.users import OTPConfirmRequest, OTPDisableRequest
 from app.utils.crypto import verify_password
-from app.utils.otp import verify_otp_step
 from app.utils.time import utcnow
 
 
@@ -178,18 +178,18 @@ def _disable(conn: sqlite3.Connection, current_user: sqlite3.Row, code: str):
 	)
 
 
-def test_self_otp_disable_rejects_replayed_code(conn, monkeypatch):
+def test_self_otp_disable_rejects_replayed_code(conn, monkeypatch, totp_code):
 	"""Turning off the second factor must not accept an already-used TOTP code.
 
 	The code used for the login that created this session is consumed; replaying
 	it inside the same 30-second window must not disable MFA.
 	"""
-	secret = pyotp.random_base32()
+	secret = auth_toolkit.generate_secret()
 	current_user = _enrol_otp_user(conn, secret)
 	monkeypatch.setattr(users_api, "decrypt_otp_secret", lambda _enc: secret)
 
-	code = pyotp.TOTP(secret).now()
-	step = verify_otp_step(secret, code)
+	code = totp_code(secret)
+	step = auth_toolkit.verify(secret, code)
 	assert step is not None
 	assert consume_otp_step(conn, 1, step) is True
 
@@ -200,16 +200,42 @@ def test_self_otp_disable_rejects_replayed_code(conn, monkeypatch):
 	assert conn.execute("SELECT otp_enabled FROM users WHERE id = 1").fetchone()["otp_enabled"] == 1
 
 
-def test_self_otp_disable_accepts_fresh_code_once(conn, monkeypatch):
+def test_self_otp_disable_accepts_fresh_code_once(conn, monkeypatch, totp_code):
 	"""A code that has not been used still disables MFA, and only once."""
-	secret = pyotp.random_base32()
+	secret = auth_toolkit.generate_secret()
 	current_user = _enrol_otp_user(conn, secret)
 	monkeypatch.setattr(users_api, "decrypt_otp_secret", lambda _enc: secret)
 
-	code = pyotp.TOTP(secret).now()
+	code = totp_code(secret)
 	_disable(conn, current_user, code)
 
 	assert conn.execute("SELECT otp_enabled FROM users WHERE id = 1").fetchone()["otp_enabled"] == 0
+
+
+def test_otp_disable_revokes_sessions_and_resets_auth_method(conn, monkeypatch, totp_code):
+	"""Disabling OTP drops sessions with it and leaves no stale MFA auth method."""
+	secret = auth_toolkit.generate_secret()
+	current_user = _enrol_otp_user(conn, secret)
+	conn.execute("UPDATE users SET auth_method = 'password_mfa' WHERE id = 1")
+	conn.execute(
+		"INSERT INTO auth_tokens (user_id, token_hash, expires_at, max_expires_at, created_at) VALUES (1, 'h', ?, ?, ?)", (utcnow(), utcnow(), utcnow())
+	)
+	conn.commit()
+	monkeypatch.setattr(users_api, "decrypt_otp_secret", lambda _enc: secret)
+	_disable(conn, current_user, totp_code(secret))
+	assert conn.execute("SELECT auth_method FROM users WHERE id = 1").fetchone()["auth_method"] == "password"
+	assert conn.execute("SELECT COUNT(*) FROM auth_tokens WHERE user_id = 1").fetchone()[0] == 0
+
+
+def test_otp_confirm_on_enabled_account_keeps_the_totp_step(conn, monkeypatch, totp_code):
+	"""A rejected confirm must not burn the TOTP step of an already enabled account."""
+	secret = auth_toolkit.generate_secret()
+	current_user = _enrol_otp_user(conn, secret)
+	monkeypatch.setattr(users_api, "decrypt_otp_secret", lambda _enc: secret)
+	with pytest.raises(HTTPException) as excinfo:
+		confirm_user_otp_setup(None, None, 1, OTPConfirmRequest(code=totp_code(secret)), conn, current_user)
+	assert excinfo.value.status_code == 409
+	assert conn.execute("SELECT otp_last_used_step FROM users WHERE id = 1").fetchone()[0] is None
 
 
 # ─── password hashing happens before the write transaction (P3.2) ────────────
@@ -283,3 +309,13 @@ def test_update_user_rejects_blank_password_before_hashing(conn):
 	assert user_id is not None
 	with pytest.raises(ValueError, match="Password must not be blank"):
 		update_user(conn, user_id, password="")
+
+
+# ─── stored recovery-code format and TOTP provisioning (parity with stored data) ──────────────
+
+
+def test_provisioning_uri_and_qr_for_a_stored_secret():
+	uri = auth_toolkit.provisioning_uri("JBSWY3DPEHPK3PXP", "alice@example.org", issuer="WireBuddy")
+	assert uri.startswith("otpauth://totp/WireBuddy%3Aalice%40example.org?")
+	assert "secret=JBSWY3DPEHPK3PXP" in uri and "issuer=WireBuddy" in uri
+	assert auth_toolkit.qr_data_url(uri).startswith("data:image/png;base64,")

@@ -2,6 +2,7 @@
 #
 # app/db/sqlite_settings.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Application settings and DNS-related database helpers."""
@@ -18,6 +19,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+
+from gillbates_sqlite_toolkit import connect as connect_checked
 
 from ..utils import vault
 from ..utils.coerce import BOOL_FALSE_VALUES, BOOL_TRUE_VALUES
@@ -48,6 +51,7 @@ __all__ = [
 	"TSDB_RETENTION_OPTIONS",
 	# Blocklist
 	"clear_blocklist_disabled_until",
+	"clear_speedtest_last_results",
 	# Core operations
 	"delete_setting",
 	"get_blocklist_disabled_until",
@@ -302,10 +306,15 @@ def _normalize_recovery_value(key: str, value: str) -> str | None:
 	return text
 
 
+def _open_candidate(db_path: Path) -> sqlite3.Connection:
+	"""Open a recovery candidate read-only; it is foreign data, so no path policy or journal mode applies."""
+	return connect_checked(db_path, journal_mode=None, foreign_keys=False, read_only=True, path_policy="off")
+
+
 def _verify_recovery_db_schema(db_path: Path) -> bool:
 	"""Verify that a recovery candidate has the expected schema."""
 	try:
-		with closing(sqlite3.connect(str(db_path))) as test_conn:
+		with closing(_open_candidate(db_path)) as test_conn:
 			row = test_conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='settings'").fetchone()
 			return row is not None
 	except Exception:
@@ -384,8 +393,7 @@ def recover_missing_global_settings(
 
 		try:
 			recovered_keys: dict[str, str] = {}
-			with closing(sqlite3.connect(str(resolved))) as src:
-				src.row_factory = sqlite3.Row
+			with closing(_open_candidate(resolved)) as src:
 				for key in tuple(missing_keys):
 					row = src.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
 					if not row:
@@ -436,12 +444,13 @@ DEFAULT_DNS_LOG_RETENTION_DAYS = 7
 # TSDB has no keep-nothing mode: the storage layer coerces anything below 1 day
 # to 1 (MIN_RETENTION_DAYS), so 0 would be accepted at the setting and silently
 # become 1. Exclude 0 here; the API validator imports this tuple, so the
-# narrowing rejects 0 without an API-layer edit. (DNS log and speedtest keep 0.)
+# narrowing rejects 0 without an API-layer edit. (The DNS log keeps 0.)
 TSDB_RETENTION_OPTIONS = (7, 30, 90, 180, 365)
 DEFAULT_TSDB_RETENTION_DAYS = 7
 
 # Speedtest data retention (longer default since data is sparse)
-SPEEDTEST_RETENTION_OPTIONS = _RETENTION_OPTIONS
+# Measurements feed the dashboard, so there is no keep-nothing mode; a stored 0 reads as the default.
+SPEEDTEST_RETENTION_OPTIONS = TSDB_RETENTION_OPTIONS
 DEFAULT_SPEEDTEST_RETENTION_DAYS = 365
 
 MAX_CUSTOM_RULES_LENGTH = 256_000
@@ -688,7 +697,7 @@ def set_tsdb_retention_days(conn: sqlite3.Connection, days: int) -> None:
 def get_speedtest_retention_days(conn: sqlite3.Connection) -> int:
 	"""Return speedtest data retention period in days.
 
-	Allowed values: 0, 7, 30, 90, 180, 365
+	Allowed values: 7, 30, 90, 180, 365
 	Default is 365 days since speedtest data is sparse.
 	"""
 	return _get_retention_days(conn, "speedtest_retention_days", SPEEDTEST_RETENTION_OPTIONS, DEFAULT_SPEEDTEST_RETENTION_DAYS)
@@ -889,6 +898,17 @@ def set_node_speedtest_last_result(
 ) -> None:
 	"""Persist the last successful speedtest result for a node."""
 	_set_json_dict(conn, _node_speedtest_last_result_key(node_id), result)
+
+
+def clear_speedtest_last_results(conn: sqlite3.Connection) -> int:
+	"""Delete the stored last speedtest results of the master and of every node."""
+	prefix = _node_speedtest_last_result_key("")
+	with transaction(conn):
+		cur = conn.execute(
+			"DELETE FROM settings WHERE key = ? OR substr(key, 1, ?) = ?",
+			("speedtest_last_result", len(prefix), prefix),
+		)
+		return cur.rowcount
 
 
 def get_speedtest_last_run_at(conn: sqlite3.Connection) -> datetime | None:

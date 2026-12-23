@@ -17,7 +17,7 @@ from pathlib import Path
 import release_tags
 
 WORKFLOWS = Path(__file__).resolve().parent.parent / "workflows"
-NAMES = ("ci", "docker-build", "security", "docs-build")
+NAMES = ("ci", "docker-build", "docs-build")
 JOB_RE = re.compile(r"^  ([A-Za-z0-9_-]+):$")
 WRITE_RE = re.compile(r"^\s+([a-z-]+): write\s*$")
 USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+)(.*)$")
@@ -80,13 +80,10 @@ def layout_browsers(event_name: str, ref: str) -> tuple[str, ...]:
 
 
 class PlatformContractTest(unittest.TestCase):
-	def test_rescan_platforms_equal_build_matrix_and_release_arches(self):
+	def test_build_matrix_equals_release_arches(self):
 		match = re.search(r"BUILD_MATRIX: >-\n((?:[ \t]+.*\n)+?)[ \t]+run:", workflow("docker-build"))
 		self.assertIsNotNone(match, "BUILD_MATRIX not found in docker-build.yml")
 		matrix = {entry["platform"] for entry in json.loads(match.group(1))["include"]}
-		expected = re.search(r"EXPECTED_PLATFORMS: '([^']*)'", workflow("security"))
-		self.assertIsNotNone(expected, "EXPECTED_PLATFORMS not found in security.yml")
-		self.assertEqual(matrix, set(expected.group(1).split()))
 		self.assertEqual(matrix, {f"linux/{arch}" for arch in release_tags.ARCHES})
 
 
@@ -147,15 +144,37 @@ class CheckoutContractTest(unittest.TestCase):
 					covered = any(target == path or target.startswith(path.rstrip("/") + "/") for path in paths)
 					self.assertTrue(covered, f"{name}.yml job {job_id} runs {target} outside its sparse checkout {paths}")
 
+	def test_release_jobs_separate_workflow_code_from_selected_source(self):
+		source_files = {"meta": "/pyproject.toml", "build": None, "create-release": "/CHANGELOG.md"}
+		for job_id, job in split_jobs(workflow("docker-build"))[1].items():
+			if "environment: release" not in job:
+				continue
+			with self.subTest(job=job_id):
+				checkouts = [step for step in re.split(r"(?m)^      - ", job) if "uses: actions/checkout@" in step]
+				self.assertEqual(len(checkouts), 2 if job_id in source_files else 1)
+				control = checkouts[0]
+				self.assertIn("ref: ${{ github.workflow_sha }}", control)
+				self.assertNotRegex(control, r"(?m)^\s+path:")
+				self.assertEqual(sparse_paths(control), [".github/scripts"])
+				for checkout in checkouts:
+					self.assertIn("persist-credentials: false", checkout)
+				if job_id in source_files:
+					source = checkouts[1]
+					self.assertIn("path: source", source)
+					file = source_files[job_id]
+					self.assertEqual(sparse_paths(source), [file] if file else None)
+					if file:
+						self.assertIn("sparse-checkout-cone-mode: false", source)
+
 
 class PermissionContractTest(unittest.TestCase):
 	EXPECTED_WRITES = frozenset(
 		{
+			("docker-build", "attest", "id-token"),
+			("docker-build", "attest", "attestations"),
 			("docker-build", "create-release", "contents"),
 			("docs-build", "deploy", "pages"),
 			("docs-build", "deploy", "id-token"),
-			("docs-build", "report-failure", "issues"),
-			("security", "report-failure", "issues"),
 		}
 	)
 
@@ -175,11 +194,6 @@ class PermissionContractTest(unittest.TestCase):
 			self.assertNotRegex(text, r"(?m)^\s*permissions:\s*write-all\b", name)
 			self.assertNotRegex(text, r"(?m)^\s*permissions:\s*\{[^}]*:\s*write", name)
 
-	def test_rescan_never_logs_in_or_pushes(self):
-		text = workflow("security")
-		for forbidden in ("docker/login-action", "imagetools create", "docker push"):
-			self.assertNotIn(forbidden, text)
-
 
 class ReleaseJobContractTest(unittest.TestCase):
 	def test_fragment_cleanup_takes_arches_from_meta(self):
@@ -193,7 +207,32 @@ class ReleaseJobContractTest(unittest.TestCase):
 		positions = [block.find(step) for step in steps]
 		self.assertNotIn(-1, positions, positions)
 		self.assertEqual(positions, sorted(positions))
+		self.assertNotIn("secrets.DOCKERHUB_TOKEN", block[: positions[-1]])
 		self.assertNotIn("continue-on-error", block)
+
+	def test_push_goes_through_the_checked_push_command(self):
+		block = job_block("docker-build", "build")
+		self.assertIn("release_tags.py push-image", block)
+		self.assertIn("EXPECTED_IMAGE_ID: ${{ steps.image.outputs.image_id }}", block)
+		self.assertIn("release_tags.py record-image-id", block)
+		for forbidden in ("docker push", "docker image inspect", "record-pushed-digest"):
+			self.assertNotIn(forbidden, block)
+
+	def test_attestation_follows_promote_and_pruning_and_gates_the_release(self):
+		job = job_block("docker-build", "attest")
+		self.assertIn("needs: [meta, create-manifest, promote, cleanup-arch-tags, cleanup-dockerhub-tags]", job)
+		self.assertIn("subject-digest: ${{ env.INDEX_DIGEST }}", job)
+		self.assertIn("INDEX_DIGEST: ${{ needs.create-manifest.outputs.index_digest }}", job)
+		self.assertIn("push-to-registry: true", job)
+		self.assertIn("create-storage-record: false", job)
+		order = [job.find(step) for step in ("docker/login-action", "actions/attest@", "docker logout")]
+		self.assertNotIn(-1, order)
+		self.assertEqual(order, sorted(order))
+
+	def test_release_notes_receive_the_trivy_ignore_file(self):
+		block = job_block("docker-build", "create-release")
+		self.assertIn('--ignorefile "${RUNNER_TEMP}/source-ignores.txt"', block)
+		self.assertIn("HEAD:.trivyignore", block)
 
 	def test_release_runs_the_ci_gate_first(self):
 		ci = workflow("ci")
@@ -208,6 +247,24 @@ class ReleaseJobContractTest(unittest.TestCase):
 		needs = re.search(r"(?m)^    needs: \[([^\]]*)\]$", job_block("docker-build", "build"))
 		self.assertIsNotNone(needs, "build job has no needs list")
 		self.assertTrue({"meta", "ci"} <= {item.strip() for item in needs.group(1).split(",")})
+
+
+class TestedWheelsAreShippedWheelsContractTest(unittest.TestCase):
+	"""The wheels the gate tests are the wheels the image installs: built once, never rebuilt or fetched later."""
+
+	def test_test_legs_and_image_build_use_the_gate_wheels(self):
+		jobs = split_jobs(workflow("ci"))[1]
+		self.assertIn("wheels-${{ matrix.arch }}", jobs["wheels"])
+		for name in ("check", "layout"):
+			self.assertRegex(jobs[name], r"needs: .*\bwheels\b", name)
+			self.assertIn("name: wheels-amd64", jobs[name], name)
+			self.assertNotIn("RELEASE_TOKEN", jobs[name], name)
+		build = job_block("docker-build", "build")
+		self.assertIn("name: wheels-${{ matrix.arch }}", build)
+		self.assertIn("private_wheels.py --lock source/uv.lock verify", build)
+		self.assertIn("--build-context", build)
+		self.assertNotIn("python_libraries_token", build)
+		self.assertNotIn("RELEASE_TOKEN", build)
 
 
 class LayoutBrowserMatrixContractTest(unittest.TestCase):
@@ -237,41 +294,6 @@ class LayoutBrowserMatrixContractTest(unittest.TestCase):
 				self.assertNotRegex(workflow(name), r"(?m)^\s+browser:", name)
 
 
-class RescanJobContractTest(unittest.TestCase):
-	"""A mismatch between `latest` and the newest release fails the run, but never stops the scan."""
-
-	@staticmethod
-	def needs(block: str) -> set[str]:
-		match = re.search(r"(?m)^    needs: (?:\[([^\]]*)\]|(\S+))$", block)
-		if match is None:
-			raise AssertionError(f"job has no needs: {block[:80]}")
-		return {item.strip() for item in (match.group(1) or match.group(2)).split(",")}
-
-	def test_scan_runs_whenever_resolve_succeeded(self):
-		block = job_block("security", "scan")
-		self.assertEqual(self.needs(block), {"resolve"})
-		self.assertNotRegex(block, r"(?m)^    if:")
-		self.assertIn("fromJSON(needs.resolve.outputs.matrix)", block)
-		self.assertNotIn("continue-on-error", block)
-
-	def test_release_mismatch_fails_its_own_job_beside_the_scan(self):
-		self.assertIn("mismatch: ${{ steps.resolve.outputs.mismatch }}", job_block("security", "resolve"))
-		block = job_block("security", "release-state")
-		self.assertEqual(self.needs(block), {"resolve"})
-		self.assertNotRegex(block, r"(?m)^    if:")
-		self.assertIn("RELEASE_MISMATCH: ${{ needs.resolve.outputs.mismatch }}", block)
-		self.assertIn("release_tags.py require-consistent", block)
-		self.assertNotIn("continue-on-error", block)
-
-	def test_every_failure_reaches_the_tracking_issue(self):
-		_head, jobs = split_jobs(workflow("security"))
-		block = jobs["report-failure"]
-		self.assertEqual(self.needs(block), set(jobs) - {"report-failure"})
-		self.assertIn("if: ${{ failure() }}", block)
-		self.assertIn("RELEASE_MISMATCH: ${{ needs.resolve.outputs.mismatch }}", block)
-		self.assertIn('--detail "$RELEASE_MISMATCH"', block)
-
-
 class ToolingContractTest(unittest.TestCase):
 	def test_no_trivy_result_defaults_to_zero(self):
 		for name in NAMES:
@@ -284,20 +306,30 @@ class ToolingContractTest(unittest.TestCase):
 				if match and not match.group(1).startswith("./"):
 					self.assertRegex(f"{match.group(1)}{match.group(2)}", PINNED_RE, f"{name}.yml: {line.strip()}")
 
-	def test_source_scan_installs_a_checksum_verified_trivy(self):
+	def test_source_scan_installs_a_checksum_verified_trivy_before_scanning(self):
 		block = job_block("ci", "source-scan")
-		self.assertRegex(block, r'TRIVY_VERSION: "[0-9]+\.[0-9]+\.[0-9]+"')
-		self.assertRegex(block, r"TRIVY_SHA256: [0-9a-f]{64}\b")
-		check, scan = block.find("sha256sum --check --strict"), block.find("trivy fs")
-		self.assertNotEqual(check, -1, "no checksum check in source-scan")
-		self.assertLess(check, scan)
+		install, scan = block.find("install_trivy.py"), block.find("trivy fs")
+		self.assertNotEqual(install, -1, "no install_trivy.py step in source-scan")
+		self.assertLess(install, scan)
+		self.assertRegex(block, r"TRIVY_VERSION: '\d+\.\d+\.\d+'")
+		self.assertRegex(block, r"TRIVY_SHA256: [0-9a-f]{64}\n")
+
+	def test_trivy_scans_write_the_complete_report_and_derive_the_verdict(self):
 		for name in NAMES:
-			self.assertNotIn("aquasecurity/setup-trivy", workflow(name), name)
+			text = workflow(name)
+			self.assertNotRegex(text, r"(?m)^\s*version: ['\"]?latest", name)
+			for forbidden in ("ignore-unfixed", "trivyignores", "exit-code: '1'", "severity: ", "--severity", "--ignorefile .trivyignore --timeout"):
+				self.assertNotIn(forbidden, text, f"{name}.yml filters the Trivy report: {forbidden}")
+			scans = len(re.findall(r"uses: aquasecurity/trivy-action@", text)) + text.count("trivy fs ")
+			self.assertEqual(text.count("TRIVY_IGNOREFILE: /dev/null"), scans, name)
+			self.assertEqual(len(re.findall(r"trivy_report\.py status", text)), scans, name)
+			self.assertEqual(text.count("--fail-on-findings"), scans, name)
+			self.assertEqual(len(re.findall(r"--ignorefile \S*\.trivyignore", text)), scans, name)
 
 	def test_uv_version_equals_the_dockerfile_pin(self):
 		dockerfile = (WORKFLOWS.parent.parent / "docker" / "Dockerfile").read_text(encoding="utf-8")
-		pin = re.search(r"^ARG UV_VERSION=(\S+)$", dockerfile, re.MULTILINE)
-		self.assertIsNotNone(pin, "docker/Dockerfile has no ARG UV_VERSION")
+		pin = re.search(r"^ARG UV_IMAGE=\S+/uv:([0-9.]+)@sha256:[0-9a-f]{64}$", dockerfile, re.MULTILINE)
+		self.assertIsNotNone(pin, "docker/Dockerfile has no digest-pinned ARG UV_IMAGE")
 		steps = sum(workflow(name).count("uses: astral-sh/setup-uv@") for name in NAMES)
 		versions = [v for name in NAMES for v in SETUP_UV_VERSION_RE.findall(workflow(name))]
 		self.assertGreater(steps, 0, "no setup-uv step found")
@@ -359,9 +391,39 @@ class ManualOverrideBuildContractTest(unittest.TestCase):
 		self.assertIn("dockerhub-before-override", job)
 		self.assertIn("prune-replaced-image.cjs", job)
 		self.assertIn("sparse-checkout: .github/scripts", job)
-		self.assertIn("snapshotDockerHub", job_block("docker-build", "meta"))
+
+	def test_release_requires_arch_cleanup_and_only_skips_unneeded_tag_pruning(self):
+		job = job_block("docker-build", "create-release")
+		self.assertIn("needs: [meta, create-manifest, promote, attest, cleanup-arch-tags, cleanup-dockerhub-tags]", job)
+		self.assertIn("needs.attest.result == 'success'", job)
+		self.assertIn("needs.cleanup-arch-tags.result == 'success'", job)
+		self.assertIn("needs.cleanup-dockerhub-tags.result == 'success'", job)
+		self.assertIn("needs.cleanup-dockerhub-tags.result == 'skipped'", job)
+		self.assertIn("needs.promote.outputs.is_newest == 'false'", job)
+		self.assertIn("needs.meta.outputs.override == 'false'", job)
+		meta = job_block("docker-build", "meta")
+		self.assertIn("snapshotDockerHub", meta)
+		self.assertIn("carryForwardDigests", meta)
+		self.assertIn("findPreviousSnapshotRunId", meta)
+		self.assertIn("run-id: ${{ steps.previous_snapshot.outputs.run_id }}", meta)
+		self.assertIn("PREVIOUS_SNAPSHOT_RUN_ID: ${{ steps.previous_snapshot.outputs.run_id }}", meta)
+		self.assertIn("if (process.env.PREVIOUS_SNAPSHOT_RUN_ID) {", meta)
+		self.assertRegex(
+			meta,
+			r"PREVIOUS_SNAPSHOT_RUN_ID\) \{\s+//[^\n]*\n\s+"
+			r"if \(!fs\.existsSync\(process\.env\.PREVIOUS_SNAPSHOT_PATH\)\) \{\s+throw new Error",
+		)
+		self.assertIn("actions: read", meta)
 		self.assertIn("needs.meta.outputs.override == 'true'", job_block("docker-build", "cleanup-dockerhub-tags"))
-		self.assertIn("sparse-checkout: .github/scripts", job)
+
+	def test_docs_rebuild_follows_every_publishing_release_run(self):
+		build = job_block("docs-build", "build")
+		self.assertIn("github.event.workflow_run.conclusion == 'success'", build)
+		self.assertIn("github.event.workflow_run.event == 'push'", build)
+		self.assertIn("startsWith(github.event.workflow_run.head_branch, 'v')", build)
+		self.assertIn("github.event.workflow_run.event == 'workflow_dispatch'", build)
+		self.assertIn("github.event.workflow_run.head_branch == 'main'", build)
+		self.assertIn("workflow_run.head_repository.full_name == github.repository", build)
 
 
 if __name__ == "__main__":

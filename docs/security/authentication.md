@@ -39,7 +39,9 @@ TOTP parameters:
 - 30-second period
 - Verification window: current step only; each code is accepted once
 
-Recovery codes are generated for MFA recovery and stored hashed.
+Enabling 2FA produces eight one-time recovery codes. Codes issued before 2.1.0 no longer work; disable 2FA and enable it again to replace the set. A restored backup accepts the new codes only when `WIREBUDDY_SECRET_KEY` is unchanged.
+
+If an account has no working second factor, another administrator can disable its 2FA under **Users → 2FA Settings** with their own password (API: `POST /api/users/{id}/otp/disable`). If no administrator can sign in, use the [container reset command](../troubleshooting.md#login-totp-and-passkeys).
 
 ## Passkeys
 
@@ -53,10 +55,14 @@ See [Passkeys](passkeys.md).
 
 ## Session Model
 
-- Session token stored server-side as hash
-- Client auth via auth_token cookie or Bearer header
-- Sliding expiry refresh on active cookie-authenticated usage
-- Immediate invalidation on logout
+- The server stores only a hash of the session token
+- Clients authenticate with the `auth_token` cookie or a Bearer header
+- A session expires after 1 hour of inactivity and at the latest 24 hours after login
+- Only cookie-authenticated activity extends the idle expiry
+- Logout invalidates the session immediately
+
+Password resets and account deactivation invalidate access even when they overlap
+an in-progress sign-in, passkey registration or mandatory password change.
 
 ## API Authentication Notes
 
@@ -72,7 +78,7 @@ product.
 Node sync endpoints use dedicated node auth (a per-node bearer session secret)
 and are separate from user session auth. A client-certificate fingerprint is
 checked additionally only when an mTLS proxy listed in
-`WIREBUDDY_TRUSTED_PROXIES` injects it. With built-in HTTPS or
+`WIREBUDDY_MTLS_PROXIES` injects it. With built-in HTTPS or
 `WIREBUDDY_REQUIRE_HTTPS_AUTH`, node authentication over plain HTTP is rejected
 (loopback excepted), as for logins and enrollment.
 
@@ -94,6 +100,10 @@ Authentication-relevant events are logged, including:
 - MFA verification events
 - Passkey registration/authentication events
 - Session invalidation actions
+
+If no administrator can sign in, the
+[container reset command](../troubleshooting.md#login-totp-and-passkeys) restores one
+account and records it in `audit.log` in the data directory.
 
 ## Best Practices
 

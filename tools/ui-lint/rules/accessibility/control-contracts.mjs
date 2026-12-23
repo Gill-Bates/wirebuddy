@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/rules/accessibility/control-contracts.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Rule: Interactive controls declare their type and decorative icons stay out

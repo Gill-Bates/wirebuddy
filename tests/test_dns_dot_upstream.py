@@ -2,6 +2,7 @@
 #
 # tests/test_dns_dot_upstream.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """DoT upstream test: the TCP length prefix may arrive in separate reads."""

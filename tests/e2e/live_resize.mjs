@@ -1,6 +1,7 @@
 //
 // tests/e2e/live_resize.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Browser E2E: a viewport resize DRIVEN MID-SESSION (no reload) must reflow the main views without

@@ -1,3 +1,28 @@
+## [2.1.0] - 2027-12-23 🎅
+
+- ``New`` **Breaking:** `FORCE_HTTPS_COOKIES` is removed. If your TLS proxy sends no `X-Forwarded-Proto`, set `WIREBUDDY_PUBLIC_ORIGIN` to keep secure cookies.
+- ``New`` **Breaking:** Legacy v1 enrollment tokens and `WIREBUDDY_ALLOW_LEGACY_NODE_SECRET` are removed. Upgrade the master and pre-2.0 nodes; nodes enrolled with that override need a new token and a deleted `node_state.json`.
+- ``New`` **Breaking:** Metrics history from before 2.1.0 is not carried over, not even from older backups. New backups include it.
+- ``New`` Public URL and HTTPS-only sign-in can be set under Settings → General; `python -m app.cli reset-access` clears them after a lock-out.
+- ``New`` `python -m app.cli reset-admin <username>` restores access for a locked-out administrator.
+- ``New`` Passkeys work over HTTPS without configuration; `PASSKEY_RP_NAME` and `MAX_PASSKEYS_PER_USER` are removed.
+- ``New`` Speed tests show live progress, server details and TLS information, also for remote nodes.
+- ``New`` Source installations require SQLite 3.46.1 or newer.
+- ``Fix`` Speed tests reconnect after a reload, and update checks respect GitHub rate limits.
+- ``Fix`` A failed restore keeps the live data, and corrupt metrics files no longer block startup.
+- ``Fix`` 2FA and passkey sign-in, password changes and recovery-code downloads work reliably again.
+- ``Fix`` A stopped DNS resolver stays stopped, and peers can be disabled or deleted while their interface is down.
+- ``Fix`` Docker Compose uses the GUI port saved in Settings unless `WIREBUDDY_PORT` is set.
+- ``Fix`` Let's Encrypt requests no longer time out early in the browser, and failed backup downloads show an error.
+- ``Security`` **Breaking:** Old 2FA recovery codes stop working; disable and re-enable 2FA to get new ones. Keep a second administrator, see [Troubleshooting](https://gill-bates.github.io/wirebuddy/troubleshooting/#login-totp-and-passkeys).
+- ``Security`` **Breaking:** Custom `PostUp`/`PostDown` hooks accept only [selected `ip` and `sysctl` commands](https://gill-bates.github.io/wirebuddy/configuration/wireguard/#custom-hook-validation).
+- ``Security`` IPv6 addresses can no longer inject lines into WireGuard or Unbound configurations.
+- ``Security`` Disabling or deleting a roaming peer revokes it on remote nodes even if the local update fails, and resetting an account also stops sign-ins in progress.
+- ``Security`` A failed Let's Encrypt renewal keeps the previous certificate and key.
+
+<details markdown="1">
+<summary>Previous versions...</summary>
+
 ## [2.0.1] - 2026-12-13
 
 - ``New`` Optional host updater (`tools/host-updater/`): replaces the WireBuddy container on enrolled hosts with the image digest of a tracked tag, snapshots the data first and rolls back automatically if the new version fails its checks.
@@ -14,10 +39,6 @@
 - ``Fix`` Nodes tear down interfaces with the hooks that were applied at start, like the master, so a changed default route no longer leaves stale firewall rules.
 - ``Security`` Custom `PostUp`/`PostDown` hooks can no longer load commands from a file through `ip -batch` or `nft -f`/`--file` (including short-option bundles such as `-nf`).
 - ``Security`` The temporary preshared-key file used when a peer is added is removed even if the request is cancelled while it is written.
-
-
-<details markdown="1">
-<summary>Previous versions...</summary>
 
 ## [2.0.0] - 2026-11-22
 

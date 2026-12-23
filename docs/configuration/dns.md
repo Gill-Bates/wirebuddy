@@ -10,12 +10,18 @@ Configure upstream DNS-over-TLS servers:
 
 **Settings → DNS → DNS Resolver**
 
-Format: `IP@PORT#HOSTNAME`
+Format: `IP@PORT#HOSTNAME`, up to 20 servers.
 
 ```text
 1.1.1.1@853#cloudflare-dns.com
 9.9.9.9@853#dns.quad9.net
 ```
+
+By default, WireBuddy uses Cloudflare, Quad9, UncensoredDNS
+(`91.239.100.100@853#anycast.censurfridns.dk`), NextDNS
+(`45.90.28.0@853#dns.nextdns.io`), and Mullvad
+(`194.242.2.2@853#dns.mullvad.net`). Each of these providers can receive your
+DNS queries, so remove the ones you do not want.
 
 | Component | Description |
 |-----------|-------------|
@@ -230,7 +236,7 @@ Look for `ad` (Authenticated Data) flag in the response.
 
 ### Log Retention
 
-**Settings → Logs → DNS Log Retention**
+**Settings → Logs → DNS Metrics → Retention Period**
 
 Options are **No Logs**, 7, 30, 90, 180, or 365 days. The default is 7 days.
 
@@ -238,56 +244,45 @@ Raw query logs dominate the footprint and scale with query volume. The same
 retention window therefore needs very different disk space on different
 deployments. **Settings → Logs** reports the actual size on disk; use that
 figure to size a volume. Per-peer query logging can be
-switched off for high-volume devices, and the TSDB trend aggregates are small
-regardless of raw-log retention.
+switched off for high-volume devices. The data behind the trend chart is small
+compared with the raw logs.
 
 ### Purge Logs
 
-**Settings → Logs → Purge DNS Logs**
+**Settings → Logs → DNS Metrics → Delete all DNS Metrics → Purge**
 
 Immediately delete all stored DNS query data.
 
 ### Storage Location
 
-DNS data uses dual storage:
-
-- **Raw query logs** in JSONL format for the log viewer and troubleshooting
-- **Trend aggregates** in the TSDB for fast chart rendering
-
-Raw query logs are stored at:
+Raw query logs, used by the log viewer, are stored at:
 
 ```text
 /app/data/dns/queries/
 ```
 
-Aggregated DNS trend metrics are stored under the TSDB root in the `dns/` series directory:
-
-- `queries_total.jsonl` — total DNS queries per minute bucket
-- `queries_blocked.jsonl` — blocked DNS queries per minute bucket
-
-The UI computes block rate from these raw counters, which is more precise than storing pre-computed ratios.
-
-!!! note
-    The DNS trend chart prefers TSDB aggregates and only falls back to JSONL scans when filtered by client or when no TSDB data exists yet.
+The DNS trend chart shows all and blocked queries and the block rate. Its history
+is kept as long as the DNS log retention allows. History from before 2.1.0 is not
+carried over.
 
 ## DNS Ad-Blocking Mode
 
 ### Temporary Disable
 
-Programmatically disable DNS ad-blocking:
+Administrators switch ad-blocking with the **DNS ad-blocking** menu on the **DNS**
+page. API clients send the mode to `POST /api/dns/adblocker/mode`.
 
-| Mode | Behavior |
-|------|----------|
-| `enable` | Enable immediately, clear any timer |
-| `disable` | Disable indefinitely |
-| `disable_1h` | Disable for 1 hour, then auto-enable |
-| `disable_today` | Disable until the next 00:00 UTC |
+| Menu entry | API mode | Behavior |
+|------------|----------|----------|
+| Enable | `enable` | Enable immediately, clear any timer |
+| Disable | `disable` | Disable indefinitely |
+| Disable for 1h | `disable_1h` | Disable for 1 hour, then auto-enable |
+| Disable until 00:00 UTC | `disable_today` | Disable until the next 00:00 UTC |
 
 ### Timer Behavior
 
-- Timer runs on the server
-- If WireBuddy restarts, the timer state is preserved
-- Expired timers are cleaned up on next status check
+- The timer runs on the server
+- It survives a restart of WireBuddy
 
 ## Per-Peer Blocklist Selection
 
@@ -387,7 +382,7 @@ Large blocklists increase Unbound's memory use. To reduce memory:
 | `/api/dns/adblocker/mode` | POST | Change DNS ad-blocking mode |
 | `/api/dns/logs` | GET | Query log data |
 | `/api/dns/logs` | DELETE | Purge stored DNS query logs |
-| `/api/dns/storage` | GET | Inspect DNS log and TSDB storage usage |
+| `/api/dns/storage` | GET | Inspect DNS log and metrics storage usage |
 | `/api/dns/selftest` | GET | Run DNS health checks |
 | `/api/dns/restart` | POST | Restart the DNS service |
 | `/api/dns/start` | POST | Start the DNS service |

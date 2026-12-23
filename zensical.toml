@@ -14,12 +14,13 @@ edit_uri = "edit/main/docs/"
 docs_dir = "docs"
 site_dir = "site"
 use_directory_urls = true
-copyright = "Copyright &copy; 2026 Gill-Bates | Licensed under MIT"
+copyright = "Copyright &copy; 2026 Gill-Bates | Licensed under MPL-2.0"
 extra_css = ["stylesheets/extra.css"]
-# AGENTS.md files are repository notes, not site content.
+# AGENTS.md and the architecture notes are for contributors, not site content.
 exclude_docs = """
 AGENTS.md
 **/AGENTS.md
+development/architecture.md
 """
 # Copied in from the repository root by docs-build.yml, linked from pages.
 not_in_nav = """
@@ -68,7 +69,6 @@ nav = [
   ] },
   { "Development" = [
     { "Setup" = "development/setup.md" },
-    { "Architecture" = "development/architecture.md" },
     { "Contributing" = "development/contributing.md" },
   ] },
   { "Troubleshooting" = "troubleshooting.md" },
@@ -84,8 +84,8 @@ invalid_link_anchors = true
 variant = "classic"
 language = "en"
 favicon = "assets/favicon.png"
-font.text = "Roboto"
-font.code = "Roboto Mono"
+# No external font loading: extra.css sets a system font stack.
+font = false
 features = [
   "navigation.instant",
   "navigation.tracking",
@@ -116,6 +116,12 @@ separator = '[\s\-\.]+'
 
 [project.plugins.minify]
 minify_html = true
+
+[project.plugins.git-revision-date-localized]
+enable_creation_date = true
+type = "timeago"
+# The generated copies have no Git history of their own, which fails a strict build.
+exclude = ["changelog.md", "license.md"]
 
 [project.markdown_extensions]
 abbr = {}

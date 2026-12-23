@@ -2,6 +2,7 @@
 #
 # app/api/nodes.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Node management API — admin-only CRUD for remote VPN nodes."""
@@ -24,8 +25,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
+from starlette.concurrency import run_in_threadpool
 
-from ..api.auth import require_admin
+from ..api.auth import require_admin, require_admin_without_connection
 from ..api.frontend_shared import (
 	extract_geo_fields,
 	format_last_seen_label,
@@ -37,9 +39,8 @@ from ..api.frontend_shared import (
 	parse_node_metadata as _parse_node_metadata,
 )
 from ..api.response import ok_response
-from ..api.speedtest import SPEEDTEST_TSDB_KEY, SPEEDTEST_TSDB_METRIC
 from ..api.sse import format_sse_event, format_sse_keepalive
-from ..db import tsdb
+from ..db import speedtest_series
 from ..db.sqlite_nodes import (
 	create_node,
 	delete_node,
@@ -58,11 +59,10 @@ from ..db.sqlite_settings import get_node_speedtest_last_results, get_setting
 from ..node import notifier as node_notifier
 from ..utils.config import WG_CONFIG_PATH, get_config
 from ..utils.crypto import hash_token
-from ..utils.deps import get_conn
+from ..utils.deps import get_conn, request_connection
 from ..utils.enrollment_keys import EnrollmentKeyError, get_public_key_info, issue_token, rotate_signing_key
 from ..utils.network import is_unsafe_outbound_address
 from ..utils.rate_limit import RATE_LIMIT_CRITICAL, RATE_LIMIT_HEAVY, rate_limit
-from ..utils.tsdb_helpers import build_latest_by_node
 from .wireguard_config import sync_interface_config
 from .wireguard_utils import run_wg_command
 
@@ -118,6 +118,9 @@ class _NodePayloadBase(BaseModel):
 		raw = value.strip()
 		if not raw:
 			raise ValueError("FQDN / IP address is required")
+		# An IPv6 zone id may hold any text, including newlines that would add config lines.
+		if "%" in raw:
+			raise ValueError("FQDN / IP address must not contain a zone id")
 
 		try:
 			addr = ipaddress.ip_address(raw.strip("[]"))
@@ -326,7 +329,6 @@ def _generate_node_token(
 		token, api_secret = issue_token(
 			conn,
 			cfg.secret_key,
-			version=cfg.enrollment_token_version,
 			master_url=master_url,
 			node_id=node_id,
 			node_name=node_name,
@@ -336,11 +338,9 @@ def _generate_node_token(
 	return token, hash_token(api_secret)
 
 
-def _enrollment_verify_key(conn: sqlite3.Connection) -> str | None:
-	"""Public verification key the operator pins on a node; None while issuing legacy v1 tokens."""
+def _enrollment_verify_key(conn: sqlite3.Connection) -> str:
+	"""Public verification key the operator pins on a node."""
 	cfg = get_config()
-	if cfg.enrollment_token_version != 2:
-		return None
 	try:
 		return get_public_key_info(conn, cfg.secret_key)["verify_key"]
 	except EnrollmentKeyError as exc:
@@ -356,21 +356,19 @@ def _get_latest_speedtests_by_node(
 	requested_ids = {str(nid) for nid in node_ids} if node_ids is not None else None
 	latest_by_node: dict[str, dict[str, Any]] = {}
 
-	since = datetime.now(UTC) - timedelta(days=90)
+	now = datetime.now(UTC)
 	try:
-		points = tsdb.query(
-			tsdb_dir,
-			peer_key=SPEEDTEST_TSDB_KEY,
-			metric=SPEEDTEST_TSDB_METRIC,
-			since=since,
-			limit=2000,
-			latest=True,
-		)
+		all_latest = speedtest_series.latest_by_source(tsdb_dir, now - timedelta(days=90), now)
 	except Exception:
 		_log.warning("Failed to load speedtest data from TSDB", exc_info=True)
 	else:
-		all_latest = build_latest_by_node(points)
-		latest_by_node.update({str(k): v for k, v in all_latest.items() if k is not None and (requested_ids is None or str(k) in requested_ids)})
+		latest_by_node.update(
+			{
+				source: entry
+				for source, entry in all_latest.items()
+				if source != speedtest_series.MASTER_SOURCE and (requested_ids is None or source in requested_ids)
+			}
+		)
 
 	if requested_ids:
 		latest_by_node.update(get_node_speedtest_last_results(conn, requested_ids))
@@ -513,7 +511,7 @@ def rotate_enrollment_key_endpoint(
 	conn: sqlite3.Connection = Depends(get_conn),
 	user: sqlite3.Row = Depends(require_admin),
 ) -> dict[str, Any]:
-	"""Replace the enrollment signing key. Unused v2 tokens become invalid; enrolled nodes are unaffected."""
+	"""Replace the enrollment signing key. Unused tokens become invalid; enrolled nodes are unaffected."""
 	cfg = get_config()
 	try:
 		rotate_signing_key(conn, cfg.secret_key)
@@ -782,8 +780,7 @@ async def trigger_node_speedtest(
 async def stream_node_speedtest_progress(
 	node_id: str,
 	request: Request,
-	conn: sqlite3.Connection = Depends(get_conn),
-	_: sqlite3.Row = Depends(require_admin),
+	_: sqlite3.Row = Depends(require_admin_without_connection),
 ) -> StreamingResponse:
 	"""Stream speedtest progress updates from a remote node via SSE.
 
@@ -795,7 +792,13 @@ async def stream_node_speedtest_progress(
 	- event: complete (when test finishes)
 	- event: timeout (if no updates received for 150s)
 	"""
-	node = _get_node_or_404(conn, node_id)
+
+	# Not Depends(get_conn): held for the whole stream, it would block a restore.
+	def _load_node():
+		with request_connection(request) as conn:
+			return _get_node_or_404(conn, node_id)
+
+	node = await run_in_threadpool(_load_node)
 	if node["status"] != _NODE_STATUS_ONLINE:
 		raise HTTPException(
 			status_code=400,

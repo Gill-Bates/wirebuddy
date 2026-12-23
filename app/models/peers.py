@@ -2,6 +2,7 @@
 #
 # app/models/peers.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """WireGuard peer-related Pydantic models."""
@@ -60,6 +61,9 @@ def _parse_comma_separated_list(value: str, *, field_name: str) -> list[str]:
 	items = [item.strip() for item in value.split(",") if item.strip()]
 	if not items:
 		raise ValueError(f"{field_name} must not be empty")
+	# An IPv6 zone id may hold any text, including newlines that would add config lines such as PostUp.
+	if any("%" in item for item in items):
+		raise ValueError(f"{field_name} must not contain a zone id")
 	return list(dict.fromkeys(items))
 
 
@@ -113,6 +117,8 @@ def _validate_endpoint_value(value: str | None) -> str | None:
 	candidate = value.strip()
 	if not candidate:
 		return None
+	if any(char.isspace() or not char.isprintable() for char in candidate):
+		raise ValueError("Endpoint must not contain whitespace or control characters")
 
 	if candidate.startswith("["):
 		match = re.fullmatch(r"\[([^\]]+)\]:(\d{1,5})", candidate)
@@ -156,6 +162,10 @@ def _validate_blocklist_ids(value: list[str] | None) -> list[str] | None:
 			raise ValueError(f"Invalid blocklist ID: {item!r}")
 		validated.append(candidate)
 	return list(dict.fromkeys(validated))
+
+
+# Remote nodes do not enforce client isolation, so the combination is refused instead of silently ignored.
+_ISOLATION_NODE_MSG = "client_isolation is only enforced on the master and cannot be combined with node_id or allow_all_nodes"
 
 
 def _validate_node_id(value: str | None) -> str | None:
@@ -266,6 +276,8 @@ class PeerCreate(BaseModel):
 		"""Disallow conflicting roaming and fixed-node assignments."""
 		if self.allow_all_nodes and self.node_id is not None:
 			raise ValueError("allow_all_nodes cannot be combined with node_id")
+		if self.client_isolation and (self.allow_all_nodes or self.node_id is not None):
+			raise ValueError(_ISOLATION_NODE_MSG)
 		return self
 
 
@@ -349,6 +361,8 @@ class PeerUpdate(BaseModel):
 		"""Disallow conflicting roaming and fixed-node assignments."""
 		if self.allow_all_nodes is True and self.node_id is not None:
 			raise ValueError("allow_all_nodes cannot be combined with node_id")
+		if self.client_isolation is True and (self.allow_all_nodes is True or self.node_id is not None):
+			raise ValueError(_ISOLATION_NODE_MSG)
 		return self
 
 

@@ -2,6 +2,7 @@
 #
 # tests/test_resolve_client_ip.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """resolve_client_ip() must not trust a blindly-taken first X-Forwarded-For hop.

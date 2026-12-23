@@ -1,9 +1,9 @@
 # API Endpoints
 
-Authoritative route list generated from mounted FastAPI routers.
+All REST API routes of WireBuddy.
 
-- Generated: 2026-12-11
-- Total endpoints: 136
+- Generated: 2026-12-23
+- Total endpoints: 138
 
 ## Authentication Model
 
@@ -198,6 +198,13 @@ Authoritative route list generated from mounted FastAPI routers.
 | GET | `/api/network/stats` |
 | GET | `/api/network/stats/history` |
 
+### Settings
+
+| Method | Path |
+|---|---|
+| GET | `/api/settings/access` |
+| PATCH | `/api/settings/access` |
+
 ### System
 
 | Method | Path |
@@ -206,6 +213,6 @@ Authoritative route list generated from mounted FastAPI routers.
 
 ## Notes
 
-- This page lists the `/api` operations in the OpenAPI schema of `create_app()` (`app.openapi()`) as of the generation date; routes with `include_in_schema=False` are not listed.
-- Endpoint permissions vary (`get_current_user` vs `require_admin` vs node-specific auth dependencies).
+- This page lists the `/api` operations of the OpenAPI schema as of the generation date.
+- Permissions vary: some routes are open to every signed-in user, some require an administrator, and node routes use node authentication.
 - For request/response schemas, use the OpenAPI spec at `/swagger/openapi.json` and Swagger UI at `/swagger`.

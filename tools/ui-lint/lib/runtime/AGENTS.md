@@ -1,10 +1,10 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-21 | Updated: 2026-11-22 -->
+<!-- Generated: 2026-09-21 | Updated: 2026-12-22 -->
 # runtime
 
 ## Purpose
 
-Modular browser runtime behind `lib/browser-utils.mjs`: login and session bootstrap, browser/context creation, motion disabling, performance observers, stable screenshots, console/network telemetry, KPI capture and screenshot visual diffing.
+Modular browser runtime behind `lib/browser-utils.mjs`: login and session bootstrap, browser/context creation, motion disabling, layout-shift observation, stable screenshots, console/network telemetry, KPI capture and screenshot visual diffing.
 
 ## Key Files
 
@@ -20,7 +20,7 @@ Modular browser runtime behind `lib/browser-utils.mjs`: login and session bootst
 | `browser/` | Launcher, context, navigation, session (see `browser/AGENTS.md`) |
 | `components/` | KPI capture/diffing (see `components/AGENTS.md`) |
 | `motion/` | Motion suppression (see `motion/AGENTS.md`) |
-| `observers/` | CLS/INP/LCP/mutation observers (see `observers/AGENTS.md`) |
+| `observers/` | Layout-shift (CLS) observer (see `observers/AGENTS.md`) |
 | `runtime/` | Lifecycle and cleanup (see `runtime/AGENTS.md`) |
 | `screenshots/` | Stable capture pipeline (see `screenshots/AGENTS.md`) |
 | `telemetry/` | Console/network buffers (see `telemetry/AGENTS.md`) |

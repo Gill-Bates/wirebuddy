@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/design-tokens/themes/theme-diffing.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 function flattenTokens(tokens, prefix = [], output = new Map()) {

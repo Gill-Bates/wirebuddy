@@ -2,17 +2,16 @@
 #
 # tests/test_enrollment_token_v2.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
-"""Enrollment-token protocol: legacy v1 (HMAC) and v2 (Ed25519), migration and key custody."""
+"""Enrollment-token protocol (Ed25519), rejection of other formats and key custody."""
 
 from __future__ import annotations
 
 import asyncio
-import base64
 import importlib
 import json
-import logging
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -26,10 +25,7 @@ from app.api import nodes_sync
 from app.db.sqlite_nodes import create_node, enroll_node, get_node
 from app.utils import enrollment_keys, enrollment_signing
 from app.utils.node_token import (
-	generate_enrollment_token,
 	generate_enrollment_token_v2,
-	token_version,
-	verify_enrollment_token,
 	verify_enrollment_token_v2,
 )
 
@@ -53,8 +49,8 @@ def _v2(key=None):
 	return key, token, secret
 
 
-def _v1(secret_key=SECRET):
-	return generate_enrollment_token(MASTER_URL, NODE_ID, "Node One", secret_key)
+# Shape of a removed v1 token: base64url("<json>.<hmac hex>").
+V1_TOKEN = "eyJub2RlX2lkIjoibm9kZTEifS4" + "YWFh" * 21
 
 
 def _signed_v2(key, **overrides):
@@ -74,41 +70,11 @@ def _signed_v2(key, **overrides):
 	return enrollment_signing.encode_token_v2(raw, enrollment_signing.sign(raw, key))
 
 
-# ── Protocol v1 (regression) ────────────────────────────────────────────────
-
-
-def test_v1_roundtrip_and_prefix_is_not_v2():
-	token, api_secret = _v1()
-	assert token_version(token) == 1
-	payload = verify_enrollment_token(token, SECRET)
-	assert payload["api_secret"] == api_secret
-	assert payload["node_id"] == NODE_ID
-
-
-def test_v1_rejects_wrong_secret_tamper_and_v2_token():
-	token, _ = _v1()
-	with pytest.raises(ValueError):
-		verify_enrollment_token(token, OTHER_SECRET)
-	tampered = base64.urlsafe_b64decode(token).replace(b"Node One", b"Node Two")
-	with pytest.raises(ValueError):
-		verify_enrollment_token(base64.urlsafe_b64encode(tampered).decode(), SECRET)
-	_, v2_token, _ = _v2()
-	with pytest.raises(ValueError, match="not a legacy"):
-		verify_enrollment_token(v2_token, SECRET)
-
-
-def test_v1_rejects_expired():
-	token, _ = _v1()
-	with pytest.raises(ValueError, match="expired"):
-		verify_enrollment_token(token, SECRET, max_age=timedelta(seconds=-1))
-
-
 # ── Protocol v2 ─────────────────────────────────────────────────────────────
 
 
-def test_v2_roundtrip_normalizes_like_v1():
+def test_v2_roundtrip_normalizes_payload():
 	key, token, api_secret = _v2()
-	assert token_version(token) == 2
 	assert token.startswith("wb2.")
 	payload = verify_enrollment_token_v2(token, key.public_key())
 	assert payload["api_secret"] == api_secret
@@ -180,51 +146,33 @@ def test_public_key_string_roundtrip_and_bad_values():
 			enrollment_signing.parse_public_key(bad)
 
 
-# ── Cross-version / downgrade ───────────────────────────────────────────────
+# ── Other formats ───────────────────────────────────────────────────────────
 
 
-def test_v2_string_never_reaches_lenient_v1_decoder():
+@pytest.mark.parametrize("unverified", ["", "1"])
+@pytest.mark.parametrize("verify_key", [None, SECRET, "wbpk2"])
+def test_node_rejects_v1_token_with_any_key(monkeypatch, verify_key, unverified):
+	monkeypatch.setenv("WIREBUDDY_ALLOW_UNVERIFIED_ENROLLMENT_TOKEN", unverified)
+	if verify_key == "wbpk2":
+		verify_key = enrollment_signing.encode_public_key(enrollment_signing.generate_private_key().public_key())
+	with pytest.raises(ValueError, match="no longer supported"):
+		daemon._parse_enrollment_token(V1_TOKEN, verify_key)
+
+
+def test_node_requires_matching_public_key(monkeypatch):
 	key, token, _ = _v2()
-	with pytest.raises(ValueError):
-		verify_enrollment_token(token, SECRET)
-	v1_token, _ = _v1()
-	with pytest.raises(ValueError):
-		verify_enrollment_token_v2(v1_token, key.public_key())
-
-
-def test_node_pinned_to_public_key_rejects_v1_and_unverified_fallback(monkeypatch):
-	key, v2_token, _ = _v2()
 	pub = enrollment_signing.encode_public_key(key.public_key())
-	assert daemon._parse_enrollment_token(v2_token, pub)["node_id"] == NODE_ID
-	v1_token, _ = _v1()
-	monkeypatch.setenv("WIREBUDDY_ALLOW_UNVERIFIED_ENROLLMENT_TOKEN", "1")
-	with pytest.raises(ValueError, match="pinned"):
-		daemon._parse_enrollment_token(v1_token, pub)
+	assert daemon._parse_enrollment_token(token, pub)["node_id"] == NODE_ID
+	with pytest.raises(ValueError, match="wbpk2"):
+		daemon._parse_enrollment_token(token, SECRET)
+	with pytest.raises(ValueError, match="required"):
+		daemon._parse_enrollment_token(token, None)
 	# A pinned key that does not match must not fall back to the unverified override.
+	monkeypatch.setenv("WIREBUDDY_ALLOW_UNVERIFIED_ENROLLMENT_TOKEN", "1")
 	other = enrollment_signing.encode_public_key(enrollment_signing.generate_private_key().public_key())
 	with pytest.raises(ValueError):
-		daemon._parse_enrollment_token(v2_token, other)
-
-
-def test_node_with_legacy_secret_rejects_v2_and_honours_allow_v1(monkeypatch):
-	_, v2_token, _ = _v2()
-	with pytest.raises(ValueError, match="wbpk2"):
-		daemon._parse_enrollment_token(v2_token, SECRET)
-	v1_token, _ = _v1()
-	assert daemon._parse_enrollment_token(v1_token, SECRET)["node_id"] == NODE_ID
-	monkeypatch.setenv("WIREBUDDY_ENROLLMENT_ALLOW_V1", "0")
-	with pytest.raises(ValueError, match="disabled"):
-		daemon._parse_enrollment_token(v1_token, SECRET)
-	with pytest.raises(ValueError, match="required"):
-		daemon._parse_enrollment_token(v1_token, None)
-
-
-def test_node_dev_override_decodes_both_versions_only_without_key(monkeypatch):
-	monkeypatch.setenv("WIREBUDDY_ALLOW_UNVERIFIED_ENROLLMENT_TOKEN", "1")
-	_, v2_token, _ = _v2()
-	v1_token, _ = _v1()
-	assert daemon._parse_enrollment_token(v2_token, None)["node_id"] == NODE_ID
-	assert daemon._parse_enrollment_token(v1_token, None)["node_id"] == NODE_ID
+		daemon._parse_enrollment_token(token, other)
+	assert daemon._parse_enrollment_token(token, None)["node_id"] == NODE_ID
 
 
 # ── Master key custody ──────────────────────────────────────────────────────
@@ -253,56 +201,31 @@ def test_unreadable_key_fails_closed_without_regenerating(conn):
 def test_rotation_invalidates_pending_tokens_and_keeps_nodes(conn):
 	create_node(conn, "n1", "N1", "n1.example.com", 51820, "hash")
 	enroll_node(conn, "n1", "f" * 64)
-	token, _ = enrollment_keys.issue_token(conn, SECRET, version=2, master_url=MASTER_URL, node_id=NODE_ID, node_name="N")
-	_, v = enrollment_keys.verify_any(conn, token, SECRET, accept_v1=False)
-	assert v == 2
+	token, _ = enrollment_keys.issue_token(conn, SECRET, master_url=MASTER_URL, node_id=NODE_ID, node_name="N")
+	assert enrollment_keys.verify_token(conn, token, SECRET)["node_id"] == NODE_ID
 	old_info = enrollment_keys.get_public_key_info(conn, SECRET)
 	enrollment_keys.rotate_signing_key(conn, SECRET)
 	assert enrollment_keys.get_public_key_info(conn, SECRET)["kid"] != old_info["kid"]
 	with pytest.raises(ValueError):
-		enrollment_keys.verify_any(conn, token, SECRET, accept_v1=False)
+		enrollment_keys.verify_token(conn, token, SECRET)
 	assert get_node(conn, "n1")["status"] == "online"
-
-
-def test_verify_any_policy_for_v1(conn, caplog):
-	v1_token, _ = _v1()
-	payload, version = enrollment_keys.verify_any(conn, v1_token, SECRET, accept_v1=True)
-	assert (version, payload["node_id"]) == (1, NODE_ID)
-	with pytest.raises(ValueError, match="no longer accepted"):
-		enrollment_keys.verify_any(conn, v1_token, SECRET, accept_v1=False)
-	v2_token, _ = enrollment_keys.issue_token(conn, SECRET, version=2, master_url=MASTER_URL, node_id=NODE_ID, node_name="N")
-	assert enrollment_keys.verify_any(conn, v2_token, SECRET, accept_v1=False)[1] == 2
-	with caplog.at_level(logging.WARNING):
-		enrollment_keys.record_v1_use(conn, NODE_ID)
-	assert "deprecated v1" in caplog.text
-	assert v1_token not in caplog.text
-	assert conn.execute("SELECT 1 FROM settings WHERE key = ?", (enrollment_keys.V1_LAST_USED_SETTING,)).fetchone()
-
-
-def test_issue_token_version_switch(conn):
-	t1, _ = enrollment_keys.issue_token(conn, SECRET, version=1, master_url=MASTER_URL, node_id=NODE_ID, node_name="N")
-	t2, _ = enrollment_keys.issue_token(conn, SECRET, version=2, master_url=MASTER_URL, node_id=NODE_ID, node_name="N")
-	assert (token_version(t1), token_version(t2)) == (1, 2)
-	with pytest.raises(ValueError):
-		enrollment_keys.issue_token(conn, SECRET, version=3, master_url=MASTER_URL, node_id=NODE_ID, node_name="N")
 
 
 # ── API ─────────────────────────────────────────────────────────────────────
 
 
 def _cfg(**kw):
-	base = {"secret_key": SECRET, "enrollment_accept_v1": True, "enrollment_token_version": 2}
+	base = {"secret_key": SECRET}
 	return SimpleNamespace(**(base | kw))
 
 
-def test_enroll_endpoint_rejects_v1_when_not_accepted(threadsafe_conn, monkeypatch):
-	monkeypatch.setattr(nodes_sync, "get_config", lambda: _cfg(enrollment_accept_v1=False))
-	v1_token, _ = _v1()
-	body = SimpleNamespace(enrollment_token=v1_token, cert_pem="")
+def test_enroll_endpoint_rejects_v1_token(threadsafe_conn, monkeypatch):
+	monkeypatch.setattr(nodes_sync, "get_config", _cfg)
+	body = SimpleNamespace(enrollment_token=V1_TOKEN, cert_pem="")
 	with pytest.raises(HTTPException) as exc:
 		asyncio.run(nodes_sync.enroll_node_endpoint(None, body, threadsafe_conn))
 	assert exc.value.status_code == 401
-	assert "no longer accepted" in exc.value.detail
+	assert "no longer supported" in exc.value.detail
 
 
 def test_enroll_endpoint_fails_closed_on_unreadable_key(threadsafe_conn, monkeypatch):
@@ -323,21 +246,10 @@ def test_create_node_returns_verify_key_never_the_seed(conn, monkeypatch):
 	user = {"id": 1, "username": "admin"}
 	result = nodes_api.create_node_endpoint(body, conn=conn, user=user)
 	data = result["data"] if isinstance(result, dict) else result.data
-	assert token_version(data["enrollment_token"]) == 2
 	assert data["enrollment_verify_key"].startswith("wbpk2:")
 	verify_enrollment_token_v2(data["enrollment_token"], enrollment_signing.parse_public_key(data["enrollment_verify_key"]))
 	seed = enrollment_signing.b64u_encode(enrollment_signing.private_key_seed(enrollment_keys.get_signing_key(conn, SECRET)))
 	assert seed not in json.dumps(data)
-
-
-def test_create_node_in_legacy_mode_issues_v1_without_key(conn, monkeypatch):
-	monkeypatch.setattr(nodes_api, "get_config", lambda: _cfg(enrollment_token_version=1))
-	monkeypatch.setattr(nodes_api, "_get_master_url", lambda _c: MASTER_URL)
-	body = SimpleNamespace(name="N1", fqdn="n1.example.com", wg_port=51820)
-	result = nodes_api.create_node_endpoint(body, conn=conn, user={"id": 1, "username": "admin"})
-	data = result["data"] if isinstance(result, dict) else result.data
-	assert token_version(data["enrollment_token"]) == 1
-	assert data["enrollment_verify_key"] is None
 
 
 def test_key_endpoints_are_admin_only():
@@ -352,10 +264,28 @@ def test_enrollment_key_routes_precede_node_id_route():
 	assert paths.index("/enrollment-key") < paths.index("/{node_id}")
 
 
-def test_verify_any_never_creates_the_signing_key(conn):
+def test_verify_token_never_creates_the_signing_key(conn):
 	"""An anonymous verify (POST /enroll) must not write: a missing key rejects like an invalid token."""
-	token, _ = enrollment_keys.issue_token(conn, SECRET, version=2, master_url=MASTER_URL, node_id=NODE_ID, node_name="N")
+	token, _ = enrollment_keys.issue_token(conn, SECRET, master_url=MASTER_URL, node_id=NODE_ID, node_name="N")
 	conn.execute("DELETE FROM settings WHERE key IN (?, ?)", (enrollment_keys.SIGNING_KEY_SETTING, enrollment_keys.SIGNING_KID_SETTING))
 	with pytest.raises(ValueError):
-		enrollment_keys.verify_any(conn, token, SECRET, accept_v1=False)
+		enrollment_keys.verify_token(conn, token, SECRET)
 	assert conn.execute("SELECT COUNT(*) FROM settings WHERE key = ?", (enrollment_keys.SIGNING_KEY_SETTING,)).fetchone()[0] == 0
+
+
+def test_daemon_refuses_state_without_session_secret(monkeypatch, tmp_path, caplog):
+	_key, token, api_secret = _v2()
+	state = {"master_url": MASTER_URL, "node_id": NODE_ID, "api_secret": api_secret}
+	monkeypatch.setattr(daemon, "DATA_DIR", tmp_path)
+	monkeypatch.setattr(daemon, "print_banner_once", lambda: None)
+	monkeypatch.setattr(daemon, "setup_logging", lambda _level: None)
+	monkeypatch.setattr(daemon, "_load_state", lambda: state)
+	monkeypatch.setenv("WIREBUDDY_ENROLLMENT_TOKEN", token)
+	monkeypatch.delenv("WIREBUDDY_ENROLLMENT_VERIFY_KEY", raising=False)
+
+	with pytest.raises(SystemExit):
+		asyncio.run(daemon.main())
+	assert "Re-enroll this node" in caplog.text
+	# A session secret differs from the token's secret, also when an old release dropped the stored hash.
+	assert not daemon._lacks_session_secret({**state, "api_secret": "session"}, token)
+	assert not daemon._lacks_session_secret({**state, "enrollment_secret_hash": "h"}, token)

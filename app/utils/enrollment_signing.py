@@ -2,6 +2,7 @@
 #
 # app/utils/enrollment_signing.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Ed25519 signing primitives for enrollment tokens (protocol v2).
@@ -51,6 +52,7 @@ _B64URL_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _MAX_PAYLOAD_B64_LEN = 16_384
 _SIGNATURE_LEN = 64
 _KEY_LEN = 32
+_UNSUPPORTED_FORMAT = "Unsupported enrollment token (legacy v1 tokens are no longer supported); generate a new token on the master"
 
 
 def b64u_encode(data: bytes) -> str:
@@ -141,7 +143,7 @@ def encode_token_v2(payload: bytes, signature: bytes) -> str:
 def decode_token_v2(token_string: str) -> tuple[bytes, bytes]:
 	"""Split and strictly decode a v2 token into ``(payload_bytes, signature)``."""
 	if not is_token_v2(token_string):
-		raise ValueError("Not a v2 enrollment token")
+		raise ValueError(_UNSUPPORTED_FORMAT)
 	parts = token_string[len(TOKEN_V2_PREFIX) :].split(".")
 	if len(parts) != 2 or len(parts[0]) > _MAX_PAYLOAD_B64_LEN:
 		raise ValueError("Malformed token")

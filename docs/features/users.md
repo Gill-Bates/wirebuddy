@@ -54,16 +54,17 @@ password must provide the current password.
 
 Administrators can change another account's username, role, and active status.
 Deleting or deactivating an account invalidates its access. Deletion also
-removes the account's 2FA and passkey records through database relationships.
+removes the account's 2FA and passkey records.
 
 Users may update their own username through the API, but the current web user
 management page is administrator-only.
 
 ## Two-factor authentication (2FA)
 
-Users can enroll two-factor authentication with an authenticator application (TOTP). Administrators can
-initiate enrollment for another user; that user completes setup on their next
-login.
+Two-factor authentication uses an authenticator application (TOTP). Administrators enroll their own
+account on the **Users** page and can start enrollment for another user; that user
+completes setup on their next login. Read-only users cannot open the **Users** page,
+so an administrator starts and disables 2FA for them.
 
 Enrollment flow:
 
@@ -74,7 +75,14 @@ Enrollment flow:
 5. Download and store the one-time recovery-code ZIP.
 
 WireBuddy generates eight single-use recovery codes. Recovery codes are not
-returned by later API calls and cannot be regenerated from stored hashes.
+returned by later API calls and cannot be displayed again.
+To get a new set, disable 2FA and enable it again; this replaces the whole old set at once.
+Codes issued by versions before keyed storage no longer work; the Users page
+marks accounts that still hold such a set. If a user with 2FA can no longer sign in
+because only old codes are left, another administrator disables that account's 2FA
+(the administrator's own password is required); the user then enables it again.
+A single administrator uses the
+[container reset command](../troubleshooting.md#login-totp-and-passkeys).
 
 Enrollment cannot be started again for an account that already has 2FA enabled;
 the request is rejected with `409`. Disable 2FA first, which enforces the
@@ -93,19 +101,19 @@ Enabling, confirming, or disabling 2FA revokes existing sessions where needed.
 
 ## Passkeys
 
-From **Users → Passkey Settings**, an account owner can register and remove
-passkeys and optionally assign a device name. Administrators can initiate
-passkey onboarding, inspect a user's registered passkeys, disable onboarding,
-or reset all passkeys for another user.
+From **Users → Passkey Settings**, administrators can register and remove their
+own passkeys, optionally with a device name, and view or reset the passkeys of
+another user. Read-only users register a passkey through onboarding, which an
+administrator starts or disables through the API.
 
-The maximum is controlled by `MAX_PASSKEYS_PER_USER` and defaults to 20.
+Each account holds at most 20 passkeys.
 
 See [Passkeys](../security/passkeys.md) for setup and environment options.
 
 ## Sessions
 
-Login creates an opaque session token stored as a hash in SQLite and delivered
-to the browser in the `auth_token` cookie.
+Login creates a session token, delivered to the browser in the `auth_token`
+cookie. WireBuddy stores only its hash.
 
 - Initial idle expiry: 1 hour
 - Cookie-authenticated activity extends the idle expiry
@@ -137,7 +145,7 @@ curl -H "Authorization: Bearer SESSION_TOKEN" \
 Bearer use is subject to the same session expiry and account permissions as
 browser authentication. See [API Authentication](../api/authentication.md).
 
-## Current User Endpoints
+## User Endpoints
 
 - `GET /api/users`
 - `POST /api/users`

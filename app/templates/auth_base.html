@@ -2,10 +2,8 @@
   Shared shell for the unauthenticated / forced-setup pages
   (login, change_password, otp_setup, passkey_setup).
 
-  Before this template existed each of those pages carried its own copy of the
-  HTML shell and loaded the design-system stylesheets in a different order (and
-  in one case not at all), so cascade, focus rings and dark-mode behaviour drifted
-  apart. Keep the shell here and let pages contribute only their own page CSS.
+  One shell keeps the stylesheet order, and so cascade, focus rings and dark mode, identical
+  across these pages; pages contribute only their own page CSS.
 
   Blocks:
     - title       page <title>

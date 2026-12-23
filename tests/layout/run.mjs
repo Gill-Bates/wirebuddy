@@ -1,6 +1,7 @@
 //
 // tests/layout/run.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Entry point of the layout suite: maps options onto the WIREBUDDY_LAYOUT_* variables and runs the

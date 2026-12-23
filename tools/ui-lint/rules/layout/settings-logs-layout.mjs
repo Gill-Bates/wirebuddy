@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/rules/layout/settings-logs-layout.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Rule: Keep Settings > Logs metrics and delete-footer layout stable.

@@ -1,6 +1,7 @@
 //
 // tests/e2e/ui_lint_isolated.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Runs the full tools/ui-lint audit against a throwaway WireBuddy instance: starts the server on a

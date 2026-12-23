@@ -2,6 +2,7 @@
 #
 # app/utils/speedtest_window.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Speedtest scheduling calculations shared between master and nodes (UTC only)."""

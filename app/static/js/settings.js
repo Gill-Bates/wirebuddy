@@ -1,6 +1,7 @@
 //
 // app/static/js/settings.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 void (async function () {
@@ -10,8 +11,6 @@ void (async function () {
     const isAdmin = pageConfig.isAdmin === 'true';
     const { certificateRow, emptyState } = window.WB?.settingsComponents || {};
     const { clearChildren } = window.WB?.dom || {};
-    const el = window.el || window.WB?.dom?.el || window.WBDom?.el;
-    let _wgSettings = {};
     const pageAbortController = new AbortController();
 
     function toBool(v) {
@@ -70,6 +69,7 @@ void (async function () {
             case 'general':
                 await loadWgSettings();
                 await window.WB?.settingsSpeedtest?.loadSettings?.();
+                await window.WB?.settingsAccess?.load?.();
                 tabLoaded.general = true;
                 break;
             case 'wireguard':
@@ -171,7 +171,6 @@ void (async function () {
     async function loadWgSettings() {
         try {
             const settings = await pageApi('GET', '/api/wireguard/settings');
-            _wgSettings = settings || {};
 
             const fqdnInput = document.getElementById('wg-fqdn');
             if (fqdnInput && settings.wg_fqdn) {
@@ -601,8 +600,11 @@ void (async function () {
         }
 
         try {
-            const response = await api('PATCH', '/api/wireguard/settings', payload);
-            _wgSettings = response?.settings || response?.data?.settings || _wgSettings;
+            await api('PATCH', '/api/wireguard/settings', payload);
+            // These feed the Public URL suggestion and whether a stored URL is usable.
+            if (['wg_fqdn', 'gui_port', 'gui_external_port', 'gui_https_enabled'].some((key) => key in payload)) {
+                void window.WB?.settingsAccess?.load?.();
+            }
             if (!silentSuccess) {
                 wbToast('Settings saved', 'success');
             }
@@ -698,7 +700,10 @@ void (async function () {
                         return;
                     }
                 }
-                await saveWgSettings({ silentSuccess: true });
+                if (await saveWgSettings({ silentSuccess: true, fields: ['wg_use_psk'] }) === false) {
+                    this.checked = !this.checked;
+                    togglePskDetails(this.checked);
+                }
                 if (!this.checked) {
                     hidePskValue();
                 }
@@ -724,6 +729,8 @@ void (async function () {
                     const res = await api('POST', '/api/wireguard/settings/psk/reveal');
                     const revealedKey = res.key || res.data?.key || '';
                     if (!revealedKey) throw new Error('Empty PSK response');
+                    // The tab was backgrounded while waiting: keep the key hidden.
+                    if (document.hidden) return;
                     display.value = revealedKey;
                     display.type = 'text';
                     setPskValidationState(false);
@@ -867,13 +874,20 @@ void (async function () {
             saveWgSettingsDebounced();
         });
     }
+    // Saves one switch and flips it back when the server did not accept it.
+    async function saveWgToggle(toggle, field) {
+        const ok = await saveWgSettings({ fields: [field] });
+        if (ok === false) toggle.checked = !toggle.checked;
+        return ok;
+    }
+
     if (guiLocalhostOnly) {
-        guiLocalhostOnly.addEventListener('change', () => saveWgSettings({ fields: ['gui_localhost_only'] }));
+        guiLocalhostOnly.addEventListener('change', () => saveWgToggle(guiLocalhostOnly, 'gui_localhost_only'));
     }
     const guiHttpsEnabled = document.getElementById('gui-https-enabled');
     if (guiHttpsEnabled) {
         guiHttpsEnabled.addEventListener('change', async () => {
-            const ok = await saveWgSettings({ fields: ['gui_https_enabled'] });
+            const ok = await saveWgToggle(guiHttpsEnabled, 'gui_https_enabled');
             if (ok !== false) {
                 wbToast(
                     guiHttpsEnabled.checked
@@ -901,12 +915,12 @@ void (async function () {
         });
     }
     if (enableStatusPage) {
-        enableStatusPage.addEventListener('change', () => saveWgSettings({ fields: ['enable_status_page'] }));
+        enableStatusPage.addEventListener('change', () => saveWgToggle(enableStatusPage, 'enable_status_page'));
     }
 
     const enableSwagger = document.getElementById('enable-swagger');
     if (enableSwagger) {
-        enableSwagger.addEventListener('change', () => saveWgSettings({ fields: ['enable_swagger'] }));
+        enableSwagger.addEventListener('change', () => saveWgToggle(enableSwagger, 'enable_swagger'));
     }
 
     const copyStatusPageUrlBtn = document.getElementById('btn-copy-status-page-url');
@@ -1142,6 +1156,7 @@ void (async function () {
 
     // WireGuard interface management
     let editingInterfaceName = null;
+    let interfaceFormSeq = 0;
     const interfaceDefaults = {
         name: 'wg0',
         address: '10.13.13.1/24',
@@ -1159,6 +1174,7 @@ void (async function () {
 
     async function prepareCreateInterfaceModal() {
         editingInterfaceName = null;
+        const seq = ++interfaceFormSeq;
 
         const title = document.getElementById('ifaceModalTitle');
         const submitLabel = document.getElementById('btn-iface-submit-label');
@@ -1188,6 +1204,8 @@ void (async function () {
         } catch (err) {
             console.warn('Could not fetch next subnet, using defaults:', err);
         }
+        // A newer form (edit or another reset) owns the fields now.
+        if (seq !== interfaceFormSeq) return;
 
         if (nameInput) {
             nameInput.value = interfaceDefaults.name;
@@ -1419,6 +1437,7 @@ void (async function () {
         try {
             const res = await api('GET', `/api/wireguard/interfaces/${encodeURIComponent(name)}/config`);
             const iface = res?.data || res;
+            interfaceFormSeq++;
             editingInterfaceName = iface.name || name;
 
             document.getElementById('ifaceModalTitle').textContent = `Edit Interface ${editingInterfaceName}`;
@@ -1551,6 +1570,8 @@ void (async function () {
     // Interfaces are loaded by tab system (initTabs)
 
     // SSL/TLS Certificate management
+    // Matches the server's ACME order deadline, far beyond the api() default.
+    const ACME_REQUEST_TIMEOUT_MS = 600000;
 
     async function refreshCertificates() {
         const { certificateRow, emptyState } = window.WB?.settingsComponents || {};
@@ -1628,7 +1649,7 @@ void (async function () {
                 domain: domain,
                 email: email,
                 staging: staging
-            });
+            }, { timeoutMs: ACME_REQUEST_TIMEOUT_MS });
 
             document.activeElement?.blur();
             bootstrap.Modal.getInstance(document.getElementById('certModal')).hide();
@@ -1658,7 +1679,11 @@ void (async function () {
 
     async function renewCertificate(domain, isStaging) {
         if (!requireAdminAction()) return;
-        const email = await wbPrompt(`Enter email for renewal of ${domain}:`, 'admin@example.com');
+        const email = await wbPrompt(`Enter email for renewal of ${domain}:`, {
+            placeholder: 'admin@example.com',
+            inputType: 'email',
+            title: 'Renew certificate',
+        });
         if (!email) return;
 
         try {
@@ -1667,7 +1692,7 @@ void (async function () {
                 domain: domain,
                 email: email,
                 staging: isStaging
-            });
+            }, { timeoutMs: ACME_REQUEST_TIMEOUT_MS });
             wbToast('Certificate renewed successfully!', 'success');
             await refreshCertificates();
         } catch (error) {
@@ -1698,6 +1723,7 @@ void (async function () {
     };
 
     async function loadBlocklistSources() {
+        const editSeq = _blocklistEditSeq;
         try {
             const [res, status] = await Promise.all([
                 api('GET', '/api/dns/blocklist/sources'),
@@ -1728,6 +1754,8 @@ void (async function () {
                 const bName = String(b?.name || '').trim();
                 return aName.localeCompare(bName, undefined, { sensitivity: 'base' });
             });
+            // Unsaved toggles win; the pending save reloads the list afterwards.
+            if (editSeq !== _blocklistEditSeq || blocklistSaveTimeout !== null || _blocklistSaving) return;
             const container = document.getElementById('blocklist-sources');
             // Disable transitions during initial render to prevent toggle animation
             container.classList.add('no-transitions');
@@ -1850,12 +1878,14 @@ void (async function () {
 
     // Track last toggled blocklist for better toast messages
     let lastToggledBlocklist = null;
+    let _blocklistEditSeq = 0;
     let _blocklistSaving = false;
     let _blocklistSavePending = false;
 
     function bindBlocklistSourceListeners() {
         document.querySelectorAll('#blocklist-sources input[type="checkbox"][data-url]').forEach(cb => {
             cb.addEventListener('change', () => {
+                _blocklistEditSeq++;
                 lastToggledBlocklist = {
                     name: cb.dataset.name || 'Blocklist',
                     enabled: cb.checked,
@@ -1875,7 +1905,10 @@ void (async function () {
     function saveBlocklistsDebounced() {
         // Debounce to avoid spamming when clicking multiple checkboxes quickly
         clearTimeout(blocklistSaveTimeout);
-        blocklistSaveTimeout = setTimeout(saveBlocklists, 500);
+        blocklistSaveTimeout = setTimeout(() => {
+            blocklistSaveTimeout = null;
+            void saveBlocklists();
+        }, 500);
     }
 
     async function saveBlocklists() {
@@ -1909,6 +1942,8 @@ void (async function () {
             setTimeout(() => loadBlocklistSources(), 2000);
         } catch (error) {
             wbToast('Failed to save blocklists: ' + error.message, 'danger');
+            // Show the server state again instead of the rejected toggles.
+            setTimeout(() => loadBlocklistSources(), 0);
         } finally {
             _blocklistSaving = false;
             if (_blocklistSavePending) {
@@ -2459,6 +2494,7 @@ void (async function () {
             wbToast(`Traffic retention set to ${tsdbRetentionLabel(days)}`, 'success');
         } catch (e) {
             wbToast('Failed to update traffic retention: ' + e.message, 'danger');
+            await loadTsdbStats();
         } finally {
             _tsdbRetentionSaving = false;
             if (_tsdbRetentionPendingValue !== null && _tsdbRetentionPendingValue !== nextValue) {
@@ -2497,6 +2533,7 @@ void (async function () {
             wbToast(`DNS retention set to ${dnsMetricsRetentionLabel(days)}`, 'success');
         } catch (e) {
             wbToast('Failed to update DNS retention: ' + e.message, 'danger');
+            await loadDnsMetricsStats();
         } finally {
             _dnsMetricsRetentionSaving = false;
             if (_dnsMetricsRetentionPendingValue !== null && _dnsMetricsRetentionPendingValue !== nextValue) {
@@ -2893,19 +2930,26 @@ void (async function () {
         form.appendChild(rangeInput);
 
         document.body.append(iframe, form);
-        const finish = () => {
-            window.clearTimeout(cleanupTimer);
-            iframe.remove();
-            form.remove();
+        const release = () => {
+            window.clearTimeout(releaseTimer);
             btn.disabled = false;
             btn.innerHTML = originalHtml;
             void loadBackupSettings();
         };
-        const cleanupTimer = window.setTimeout(finish, 300000);
+        const remove = () => {
+            iframe.remove();
+            form.remove();
+        };
+        // An attachment fires no load event, and removing the frame early would cancel a pending one.
+        const releaseTimer = window.setTimeout(release, 5000);
+        window.setTimeout(remove, 600000);
         form.submit();
-        // Register after submit so the initial about:blank iframe load cannot
-        // re-enable the button before the download request is dispatched.
-        iframe.addEventListener('load', finish, { once: true });
+        // Only an error response loads into the frame; registered late to skip about:blank.
+        iframe.addEventListener('load', () => {
+            wbToast('Backup download failed. Another backup or restore may be running.', 'danger');
+            release();
+            remove();
+        }, { once: true });
     }
 
     // Restore backup

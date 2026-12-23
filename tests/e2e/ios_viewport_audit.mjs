@@ -1,6 +1,7 @@
 //
 // tests/e2e/ios_viewport_audit.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Browser E2E: the iOS failure classes headless WebKit does not show on its own, audited on every

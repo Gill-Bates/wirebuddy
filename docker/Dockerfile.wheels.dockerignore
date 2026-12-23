@@ -1,0 +1,6 @@
+# Allowlist for the repository-root context of docker/Dockerfile.wheels: the manifest, the lock and the
+# helper the build runs. Sources, settings and secrets never reach the build.
+*
+!pyproject.toml
+!uv.lock
+!tools/private_wheels.py

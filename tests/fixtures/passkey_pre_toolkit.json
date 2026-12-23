@@ -1,0 +1,45 @@
+{
+ "row": {
+  "credential_id": "o9HemKbsY_sa3DrWkPZ55PSh1fdPds31fsJAdu83t6M",
+  "public_key": "a50102032620012158207e3cc2fcefcdc2ac72cc69e5515005a97565775ac64202c7704f4b60a6715cf1225820e891b5f3fbcce41d8ce5c11ce65dece49ea72db900f82d53a52e2c341855dd09",
+  "sign_count": 3,
+  "transports": "[\"usb\", \"nfc\"]"
+ },
+ "reg_chal": "tFro4QWdSHuOScRGFq5pVDkNzf2HlJYj10LbemUfPUo",
+ "auth_chal": "ZxCDgb7YQyH9_TdJj4zeApWdpN_xAeMf3zorrg05Rts",
+ "reg": {
+  "id": "o9HemKbsY_sa3DrWkPZ55PSh1fdPds31fsJAdu83t6M",
+  "rawId": "o9HemKbsY_sa3DrWkPZ55PSh1fdPds31fsJAdu83t6M",
+  "type": "public-key",
+  "response": {
+   "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoidEZybzRRV2RTSHVPU2NSR0ZxNXBWRGtOemYySGxKWWoxMExiZW1VZlBVbyIsIm9yaWdpbiI6Imh0dHBzOi8vdnBuLmV4YW1wbGUuY29tIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ",
+   "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVikxUZN8ENmS4l3x4NWOLpZQXMOhV8AMwX04s5L7GBf3BpFAAAAAAAAAAAAAAAAAAAAAAAAAAAAIKPR3pim7GP7Gtw61pD2eeT0odX3T3bN9X7CQHbvN7ejpQECAyYgASFYIH48wvzvzcKscsxp5VFQBal1ZXdaxkICx3BPS2CmcVzxIlgg6JG18_vM5B2M5cEc5l3s5J6nLbkA-C1TpS4sNBhV3Qk",
+   "transports": [
+    "usb",
+    "nfc"
+   ]
+  }
+ },
+ "a5": {
+  "id": "o9HemKbsY_sa3DrWkPZ55PSh1fdPds31fsJAdu83t6M",
+  "rawId": "o9HemKbsY_sa3DrWkPZ55PSh1fdPds31fsJAdu83t6M",
+  "type": "public-key",
+  "response": {
+   "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiWnhDRGdiN1lReUg5X1RkSmo0emVBcFdkcE5feEFlTWYzem9ycmcwNVJ0cyIsIm9yaWdpbiI6Imh0dHBzOi8vdnBuLmV4YW1wbGUuY29tIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ",
+   "authenticatorData": "xUZN8ENmS4l3x4NWOLpZQXMOhV8AMwX04s5L7GBf3BoFAAAABQ",
+   "signature": "MEUCID9DHXgmEA1hZkdXS4T5fWQaw-aHhgdexOilJ3xXcYwuAiEAkoXaRHlZHAp7lRwOmbEQ01Zrb26It73qhsg8szcKlXw",
+   "userHandle": "sZuAfFpOGd6foGiUtVDSZAHIuUQd7S4h-8gBj-KupQU"
+  }
+ },
+ "a2": {
+  "id": "o9HemKbsY_sa3DrWkPZ55PSh1fdPds31fsJAdu83t6M",
+  "rawId": "o9HemKbsY_sa3DrWkPZ55PSh1fdPds31fsJAdu83t6M",
+  "type": "public-key",
+  "response": {
+   "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiWnhDRGdiN1lReUg5X1RkSmo0emVBcFdkcE5feEFlTWYzem9ycmcwNVJ0cyIsIm9yaWdpbiI6Imh0dHBzOi8vdnBuLmV4YW1wbGUuY29tIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ",
+   "authenticatorData": "xUZN8ENmS4l3x4NWOLpZQXMOhV8AMwX04s5L7GBf3BoFAAAAAg",
+   "signature": "MEUCIByrmDx_QnVPcDO_ypwW2Jty431QBYpWcTTiqSLMuFvnAiEA9vFIkaxdgEcxSveuJxQlWkViNBZFLIFXLMpN6X2NEi0",
+   "userHandle": "sZuAfFpOGd6foGiUtVDSZAHIuUQd7S4h-8gBj-KupQU"
+  }
+ }
+}

@@ -2,6 +2,7 @@
 #
 # tests/test_wireguard_hook_validation.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """PostUp/PostDown hook validation (size, charset) and the applied-config snapshot wg-quick tears down against."""
@@ -64,6 +65,41 @@ def test_file_and_batch_modes_are_rejected(hook):
 	],
 )
 def test_normal_ip_nft_commands_still_pass(hook):
+	assert _validate_hook(hook, "PostUp") == hook
+
+
+@pytest.mark.parametrize(
+	"hook",
+	[
+		"ip net ex ns /bin/sh",
+		"ip n e ns /bin/sh",
+		"ip -n ns link show",
+		"ip netns exec ns /bin/sh",
+		"sysctl -p /etc/sysctl.conf",
+		"sysctl --load /etc/sysctl.conf",
+		"sysctl -w kernel.core_pattern=/tmp/x",
+		"sysctl -w kernel.modprobe=/tmp/x",
+		"sysctl -w net.ipv4.ip_forward=2",
+		"sysctl -w net.ipv4.ip_forward=1 kernel.modprobe=/tmp/x",
+	],
+)
+def test_abbreviated_ip_subcommands_and_unsafe_sysctl_are_rejected(hook):
+	with pytest.raises(ValueError):
+		_validate_hook(hook, "PostUp")
+
+
+@pytest.mark.parametrize(
+	"hook",
+	[
+		"ip route add 10.0.0.0/24 dev wg0",
+		"ip -6 rule add fwmark 1 table 100",
+		"ip address add 10.0.0.1/24 dev wg0",
+		"sysctl -w net.ipv4.ip_forward=1",
+		"sysctl -q -w net.ipv6.conf.all.forwarding=1",
+		"sysctl -w net.ipv4.conf.%i.rp_filter=0",
+	],
+)
+def test_allowed_ip_and_sysctl_forms_pass(hook):
 	assert _validate_hook(hook, "PostUp") == hook
 
 
@@ -660,3 +696,41 @@ def test_startup_failed_up_that_took_effect_is_reported_started_for_shutdown(wg_
 	(conf_dir / "wg0.conf").write_text(_conf("NEW"))
 	assert asyncio.run(main._start_wg_interface("wg0")) == "wg0"
 	assert wu.applied_snapshot_path("wg0", conf_dir).read_text() == _conf("NEW")
+
+
+def test_interface_address_cannot_smuggle_config_lines():
+	from fastapi import HTTPException
+
+	from app.api.wireguard_interfaces_crud import _validate_interface_addresses
+
+	with pytest.raises(HTTPException):
+		_validate_interface_addresses("10.0.0.1/24", "fd00::1%x\nPostUp = id\n#/64")
+
+
+def test_zone_id_line_breaks_are_rejected_in_peer_values():
+	from pydantic import ValidationError
+
+	from app.models.peers import PeerUpdate
+
+	injected = "fe80::%x\nPostUp = id/64"
+	for field, value in (("allowed_ips", injected), ("endpoint", "[fe80::1%x\nPostUp = id]:51820")):
+		with pytest.raises(ValidationError):
+			PeerUpdate(**{field: value})
+
+
+def test_config_writer_rejects_a_stored_value_with_a_line_break(tmp_path):
+	import sqlite3
+
+	from app.api import wireguard_config as wc
+	from app.utils.vault import encrypt
+
+	conn = sqlite3.connect(":memory:")
+	conn.row_factory = sqlite3.Row
+	conn.execute("CREATE TABLE peers (id, public_key, preshared_key, peer_address, allowed_ips, allowed_ips_mode, client_isolation, is_enabled, interface)")
+	conn.execute("INSERT INTO peers VALUES (1, 'pub', NULL, '10.0.0.2/32\nPostUp = id', '', 'full', 0, 1, 'wg0')")
+	with pytest.MonkeyPatch.context() as patcher:
+		patcher.setattr(wc, "get_all_tunnel_peer_ids", lambda _conn: set())
+		with pytest.raises(wc.ConfigWriteError):
+			wc.write_interface_config(tmp_path, "wg0", encrypt("key", "p" * 32), "10.0.0.1/24", 51820, None, None, None, conn, pepper="p" * 32)
+	conn.close()
+	assert not (tmp_path / "wg0.conf").exists()

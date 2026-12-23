@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/design-tokens/parser/variable-parser.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 const THEME_SELECTOR_RE = /data-(?:bs-)?theme\s*=\s*["']?([a-zA-Z0-9-_]+)["']?/i;

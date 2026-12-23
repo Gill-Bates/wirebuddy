@@ -1,6 +1,7 @@
 //
 // app/static/js/passkeys.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 /**
@@ -136,7 +137,7 @@ async function startPasskeyLogin() {
         conditionalAbortController = null;
     }
 
-    hideError();
+    WBLoginUI.hideError();
     const originalHtml = passkeyBtn.innerHTML;
     passkeyBtn.disabled = true;
     passkeyBtn.innerHTML = '<span class="spinner-border spinner-border-sm align-middle me-2"></span>Authenticating...';
@@ -148,7 +149,7 @@ async function startPasskeyLogin() {
         if (error.name === 'NotAllowedError') {
             return;
         }
-        showError(error.message || 'Passkey authentication failed');
+        WBLoginUI.showError(error.message || 'Passkey authentication failed');
     } finally {
         passkeyBtn.disabled = false;
         passkeyBtn.innerHTML = originalHtml;

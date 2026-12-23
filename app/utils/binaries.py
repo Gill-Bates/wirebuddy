@@ -2,6 +2,7 @@
 #
 # app/utils/binaries.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Resolve trusted executables from fixed candidate lists (stdlib only)."""

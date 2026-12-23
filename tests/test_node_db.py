@@ -2,6 +2,7 @@
 #
 # tests/test_node_db.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Unit tests for node/auth DB-helper boundaries.
@@ -14,6 +15,7 @@ token-refresh helpers reject non-positive durations.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import re
 import sqlite3
@@ -601,6 +603,15 @@ def test_node_reload_tears_down_with_the_hooks_that_were_applied(wg_host, monkey
 	assert _phy_of((conf_dir / ".applied" / "wg0.conf").read_text()) == "eth1"
 
 
+@pytest.mark.parametrize("separator", ["\n", "\r", "\x0c", "\u2028"])
+def test_node_config_writer_refuses_a_value_containing_a_line_break(wg_host, separator):
+	wg, conf_dir, _ = wg_host
+	address6 = f"fd00::1%x{separator}PostUp = id"
+	with pytest.raises(ValueError, match="line break"):
+		wg._write_interface_config("wg0", wg.InterfaceConfig("wg0", _wg_key(1), "10.1.0.1/24", address6, 51820))
+	assert not (conf_dir / "wg0.conf").exists()
+
+
 def test_node_snapshot_is_dropped_by_down_and_follows_failed_up_by_real_state(wg_host):
 	wg, conf_dir, make = wg_host
 	host = make(fail_up={"wg0": 1})
@@ -875,3 +886,186 @@ def test_fresh_schema_has_hooks_auto_and_db_layer_round_trips_it(conn):
 	assert get_interface(conn, "wg0")["hooks_auto"] == 1
 	update_interface(conn, "wg0", "10.13.13.1/24", None, 51820, None, "u2", "d", hooks_auto=False)
 	assert get_interface(conn, "wg0")["hooks_auto"] == 0
+
+
+# ─── Config poll, SSE liveness stamp, metrics queue gaps ──────────────────────
+def test_unchanged_config_poll_is_not_applied_again(conn, monkeypatch):
+	import asyncio
+	import json
+
+	_import_wg_manager()
+	from app.api.nodes_sync import get_config_endpoint
+	from app.db.sqlite_nodes import get_node
+	from app.node import daemon
+
+	create_node(conn, "n1", "N1", "example.com", 51820, "hash")
+	enroll_node(conn, "n1", "f" * 64)
+	conn.execute("UPDATE nodes SET config_version = 'v1' WHERE id = 'n1'")
+	conn.commit()
+	applied: list[dict] = []
+	monkeypatch.setattr(daemon, "apply_config", lambda cfg: applied.append(cfg) or cfg["config_version"])
+
+	class _Response:
+		def __init__(self, body: bytes):
+			self.headers = {}
+			self._body = body
+
+		def raise_for_status(self):
+			return None
+
+		async def aiter_bytes(self):
+			yield self._body
+
+		async def __aenter__(self):
+			return self
+
+		async def __aexit__(self, *exc):
+			return False
+
+	class _Client:
+		def stream(self, method, url, headers=None, params=None):
+			node = get_node(conn, "n1")
+			body = get_config_endpoint(version=(params or {}).get("version"), node=node, conn=conn)
+			return _Response(json.dumps(body).encode())
+
+	def pull(version):
+		return asyncio.run(daemon._pull_config(_Client(), "https://master.example", version, "secret", "fp"))
+
+	first = pull(None)
+	assert first is not None
+	assert len(applied) == 1
+	assert pull(first) is None
+	assert len(applied) == 1
+
+
+def test_pull_config_refuses_payload_without_interfaces_or_peers(monkeypatch):
+	import asyncio
+	import json
+
+	_import_wg_manager()
+	from app.node import daemon
+
+	monkeypatch.setattr(daemon, "apply_config", lambda cfg: pytest.fail("apply_config must not run"))
+
+	class _Response:
+		headers = {}
+
+		def raise_for_status(self):
+			return None
+
+		async def aiter_bytes(self):
+			yield json.dumps({"status": "ok", "data": {"config_version": "v1"}}).encode()
+
+		async def __aenter__(self):
+			return self
+
+		async def __aexit__(self, *exc):
+			return False
+
+	class _Client:
+		def stream(self, *args, **kwargs):
+			return _Response()
+
+	with pytest.raises(RuntimeError, match="interfaces and peers must be lists"):
+		asyncio.run(daemon._pull_config(_Client(), "https://master.example", "v0", "secret", "fp"))
+
+
+def test_sse_stamp_stays_fresh_across_keepalives(conn, monkeypatch):
+	import asyncio
+	from datetime import timedelta
+
+	from app.api import nodes_sync
+	from app.db import sqlite_nodes
+	from app.db.sqlite_nodes import is_node_sse_connected
+
+	create_node(conn, "n1", "N1", "example.com", 51820, "hash")
+	enroll_node(conn, "n1", "f" * 64)
+	clock = {"t": 0.0}
+	base = utcnow()
+	monkeypatch.setattr(nodes_sync.time, "monotonic", lambda: clock["t"])
+	monkeypatch.setattr(sqlite_nodes, "utcnow", lambda: base + timedelta(seconds=clock["t"]))
+
+	async def _run_db(_db_path, fn, *args):
+		return fn(conn, *args)
+
+	async def _no_commands(_db_path, _node_id):
+		return []
+
+	async def _valid(*_args):
+		return True
+
+	async def _subscribe(_node_id, shutdown_event=None):
+		for tick in (25.0, 50.0, 75.0):
+			clock["t"] = tick
+			yield ": keepalive\n\n"
+			assert is_node_sse_connected(conn, "n1"), f"flapped offline at t={tick}"
+
+	class _Request:
+		app = type("A", (), {"state": type("S", (), {"db_path": "x", "shutdown_signal_event": None})()})()
+
+		async def is_disconnected(self):
+			return False
+
+	monkeypatch.setattr(nodes_sync, "_run_with_short_lived_conn", _run_db)
+	monkeypatch.setattr(nodes_sync, "_claim_pending_command_events", _no_commands)
+	monkeypatch.setattr(nodes_sync, "node_session_is_current", lambda *a: True)
+	monkeypatch.setattr(nodes_sync.node_notifier, "subscribe", _subscribe)
+	node = conn.execute("SELECT * FROM nodes WHERE id = 'n1'").fetchone()
+
+	async def _drive():
+		response = await nodes_sync.node_events(_Request(), node)
+		async for _ in response.body_iterator:
+			pass
+
+	asyncio.run(_drive())
+
+
+def test_pending_batch_stops_at_a_corrupt_row_instead_of_leaving_a_gap(tmp_path):
+	from app.node import metrics_queue
+
+	queue = metrics_queue.init_queue(tmp_path)
+	try:
+		for seq in range(1, 6):
+			data = "not-json" if seq == 3 else '{"public_key": "k"}'
+			queue.execute("INSERT INTO metrics_queue (seq, ts, metric_type, data) VALUES (?, 't', 'peer_traffic', ?)", (seq, data))
+		queue.execute("UPDATE metrics_queue_meta SET pending_count = 5 WHERE id = 1")
+		queue.commit()
+		assert [m.seq for m in metrics_queue.get_pending_batch(queue)] == [1, 2]
+		metrics_queue.ack_up_to_seq(queue, 2)
+		assert [m.seq for m in metrics_queue.get_pending_batch(queue)] == [4, 5]
+	finally:
+		metrics_queue.close_queue(queue)
+
+
+def test_event_stream_routes_keep_no_database_connection():
+	"""A dependency connection lives as long as the stream and would block a backup restore."""
+	from app.api import nodes, nodes_sync, speedtest
+	from app.utils.deps import get_conn
+
+	def calls(dependant):
+		for child in dependant.dependencies:
+			yield child.call
+			yield from calls(child)
+
+	streams = {nodes_sync.node_events, nodes.stream_node_speedtest_progress, speedtest.trigger_speedtest_stream}
+	routes = [r for m in (nodes, nodes_sync, speedtest) for r in m.router.routes if getattr(r, "endpoint", None) in streams]
+	assert len(routes) == len(streams)
+	for route in routes:
+		assert get_conn not in set(calls(route.dependant)), route.path
+
+
+def test_short_lived_node_connection_does_not_open_the_database_during_a_restore(tmp_path):
+	from fastapi import HTTPException
+
+	from app.api import nodes_sync
+	from app.utils.backup_lock import acquire_restore_guard
+
+	db_path = tmp_path / "wirebuddy.db"
+
+	async def _call():
+		await nodes_sync._run_with_short_lived_conn(db_path, lambda conn: None)
+
+	with acquire_restore_guard(tmp_path), pytest.raises(HTTPException) as exc:
+		asyncio.run(_call())
+	assert exc.value.status_code == 503
+	assert not db_path.exists()

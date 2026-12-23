@@ -2,6 +2,7 @@
 #
 # tests/e2e/run_server.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Start WireBuddy for browser E2E runs against a throwaway data directory.

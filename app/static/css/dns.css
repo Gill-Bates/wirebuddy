@@ -147,16 +147,6 @@
     line-height: 1.1;
 }
 
-.dns-stat-icon {
-    font-size: 1.05rem;
-    color: currentcolor;
-    opacity: 0.85;
-}
-
-.dns-stat-icon.wb-kpi-icon {
-    font-size: 2.2rem;
-}
-
 .dns-card-title {
     display: inline-flex;
     align-items: center;
@@ -414,10 +404,7 @@
 
     /* -------------------------------------------------------------------------
        Query Log Card Container (tablet + mobile)
-       BUG: Below lg breakpoint, columns stack as col-12. h-100 on the card
-            creates a circular height dependency (100% of auto = undefined).
-            iOS Safari / WebKit collapses the card-body to 0 and clips it.
-       FIX: Use auto height with min-height; ensure flex children can shrink.
+       Stacked columns below lg: h-100 is circular there and iOS Safari clips the card body.
        ------------------------------------------------------------------------- */
     .dns-log-card {
         height: auto;
@@ -604,10 +591,6 @@
     .adblocker-dropdown .btn {
         width: 100%;
         min-width: 0;
-    }
-
-    .dns-stat-icon.wb-kpi-icon {
-        font-size: 2rem;
     }
 
     .log-table {

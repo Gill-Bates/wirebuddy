@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/deps.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // The one place that decides where a third-party package is loaded from: the shared toolset in

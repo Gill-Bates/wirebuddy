@@ -2,6 +2,7 @@
 #
 # tests/test_sqlite_passkeys.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Passkey storage: only a credential-ID conflict is reported as "already registered"."""

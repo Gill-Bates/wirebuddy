@@ -2,6 +2,7 @@
 #
 # app/utils/deps.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """FastAPI dependency helpers."""
@@ -9,7 +10,8 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from sqlite3 import Connection
 from typing import Protocol, cast
@@ -59,12 +61,9 @@ def _restore_in_progress(state: AppState) -> bool:
 	return is_restore_in_progress(data_dir)
 
 
-def get_conn(request: Request) -> Generator[Connection]:
-	"""Yield a per-request SQLite connection.
-
-	This dependency exposes a synchronous sqlite3 connection and is intended for
-	synchronous handlers or narrowly scoped request work. It does not make raw
-	SQLite access async-safe by itself.
+@contextmanager
+def request_connection(request: Request) -> Iterator[Connection]:
+	"""Open a SQLite connection under the shared restore guard and release both on exit.
 
 	Returns *503 Service Unavailable* while a backup restore is in progress
 	(``app.state.maintenance`` flag) to prevent queries against a database
@@ -100,6 +99,18 @@ def get_conn(request: Request) -> Generator[Connection]:
 			detail="Service restarting — backup restore in progress",
 			headers={"Retry-After": "30"},
 		) from exc
+
+
+def get_conn(request: Request) -> Generator[Connection]:
+	"""Yield a per-request SQLite connection.
+
+	This dependency exposes a synchronous sqlite3 connection and is intended for
+	synchronous handlers or narrowly scoped request work. It does not make raw
+	SQLite access async-safe by itself.  See :func:`request_connection` for the
+	restore-guard behaviour.
+	"""
+	with request_connection(request) as conn:
+		yield conn
 
 
 def get_tsdb_dir(request: Request) -> Path:

@@ -2,6 +2,7 @@
 #
 # app/api/wireguard_interfaces_crud.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """WireGuard interface create/update/delete endpoints."""
@@ -66,9 +67,11 @@ from ..utils.wireguard_hooks import (
 from .auth import require_admin
 from .response import ok_response
 from .wireguard_config import _validate_hook, write_interface_config
+from .wireguard_isolation import cleanup_client_isolation
 from .wireguard_utils import (
 	discard_applied_snapshot,
 	generate_keypair,
+	has_applied_snapshot,
 	run_wg_command,
 	validate_interface_name,
 	wg_quick_down,
@@ -252,6 +255,9 @@ def _validate_interface_addresses(
 		)
 
 	if address6:
+		# A zone id may hold any text, including newlines that would add config lines such as PostUp.
+		if "%" in address6:
+			raise HTTPException(status_code=422, detail="address6 must not contain a zone id")
 		try:
 			v6_obj = ipaddress.ip_interface(address6)
 		except ValueError:
@@ -1034,7 +1040,8 @@ async def delete_interface(
 	# otherwise the interface keeps running in the kernel with no DB row left
 	# to identify it, which then hampers stale-interface cleanup.
 	if is_active:
-		if file_exists:
+		# An applied snapshot lets wg-quick tear down even when the live .conf is gone.
+		if file_exists or has_applied_snapshot(name):
 			# Normal case: config file exists, use wg-quick
 			code, _, stderr = await wg_quick_down(name)
 			if code != 0:
@@ -1064,6 +1071,9 @@ async def delete_interface(
 					detail=f"Failed to remove active interface '{name}'; delete aborted: {stderr}",
 				)
 
+	# Down now: dropping the isolation chains earlier would leave a running interface unisolated.
+	await cleanup_client_isolation(name)
+
 	# The interface is not running any more: its applied-config snapshot is obsolete.
 	await run_in_threadpool(discard_applied_snapshot, name)
 
@@ -1080,7 +1090,7 @@ async def delete_interface(
 	# Remove TSDB data only after successful database deletion.
 	for public_key in peer_public_keys:
 		try:
-			await run_in_threadpool(tsdb.delete_peer_data, tsdb_dir, public_key, force=True)
+			await run_in_threadpool(tsdb.delete_series_prefix, tsdb_dir, tsdb.Store.METRICS, tsdb.peer_series_prefix(public_key))
 		except Exception:
 			_log.exception("Failed to delete TSDB data for peer %s...", public_key[:8])
 

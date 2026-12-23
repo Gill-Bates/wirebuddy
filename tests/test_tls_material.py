@@ -2,6 +2,7 @@
 #
 # tests/test_tls_material.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Tests for TLS material selection for the built-in HTTPS listener.
@@ -14,6 +15,7 @@ the configured FQDN must not be able to point the lookup outside ``certs_dir``.
 from __future__ import annotations
 
 import datetime as dt
+import ssl
 from pathlib import Path
 
 import pytest
@@ -22,6 +24,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
+from app.api import acme
 from app.utils.tls import (
 	describe_gui_certificate,
 	ensure_self_signed_cert,
@@ -106,6 +109,69 @@ def test_valid_letsencrypt_material_is_preferred(tmp_path):
 		not_after=dt.datetime.now(dt.UTC) + dt.timedelta(days=60),
 	)
 	assert resolve_gui_certificate(tmp_path, "vpn.example.com").source == "letsencrypt"
+
+
+@pytest.mark.parametrize("failure", ["key-write", "mismatched-key"])
+def test_failed_acme_renewal_preserves_the_active_pair(tmp_path, monkeypatch, failure):
+	domain = "vpn.example.com"
+	certs = tmp_path / "certs"
+	end = dt.datetime.now(dt.UTC) + dt.timedelta(days=60)
+	issued = tmp_path / "issued"
+	_write_cert_pair(issued, domain, not_after=end)
+	client = acme.ACMEClient(acme.ACME_DIRECTORY_PROD, certs)
+	client.save_certificate(domain, (issued / "fullchain.pem").read_bytes(), (issued / "privkey.pem").read_bytes())
+	before = resolve_gui_certificate(certs, domain)
+	old_cert, old_key = before.certfile.read_bytes(), before.keyfile.read_bytes()
+	_write_cert_pair(issued, domain, not_after=end)
+	new_cert = (issued / "fullchain.pem").read_bytes()
+
+	if failure == "key-write":
+		original_write = acme._atomic_write_bytes
+
+		def fail_on_key(path, data, mode):
+			if path.name == "privkey.pem":
+				raise OSError("private key write failed")
+			original_write(path, data, mode)
+
+		monkeypatch.setattr(acme, "_atomic_write_bytes", fail_on_key)
+		with pytest.raises(OSError, match="private key write failed"):
+			client.save_certificate(domain, new_cert, (issued / "privkey.pem").read_bytes())
+	else:
+		with pytest.raises(ssl.SSLError):
+			client.save_certificate(domain, new_cert, old_key)
+
+	after = resolve_gui_certificate(certs, domain)
+	assert after == before
+	assert (certs / domain / "fullchain.pem").read_bytes() == old_cert
+	assert (certs / domain / "privkey.pem").read_bytes() == old_key
+
+
+def test_acme_renewal_migrates_legacy_paths_and_keeps_staging_separate(tmp_path):
+	domain = "vpn.example.com"
+	certs = tmp_path / "certs"
+	domain_dir = certs / domain
+	end = dt.datetime.now(dt.UTC) + dt.timedelta(days=60)
+	_write_cert_pair(domain_dir, domain, not_after=end)
+	issued = tmp_path / "issued"
+	_write_cert_pair(issued, domain, not_after=end)
+	cert, key = (issued / "fullchain.pem").read_bytes(), (issued / "privkey.pem").read_bytes()
+	client = acme.ACMEClient(acme.ACME_DIRECTORY_PROD, certs)
+
+	assert client.save_certificate(domain, cert, key) == domain_dir
+	production = resolve_gui_certificate(certs, domain)
+	assert production.certfile.parent == production.keyfile.parent != domain_dir
+	assert (domain_dir / "fullchain.pem").read_bytes() == production.certfile.read_bytes() == cert
+	assert (domain_dir / "privkey.pem").read_bytes() == production.keyfile.read_bytes() == key
+	assert production.keyfile.stat().st_mode & 0o777 == 0o600
+	ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(domain_dir / "fullchain.pem", domain_dir / "privkey.pem")
+
+	_write_cert_pair(issued, domain, not_after=end)
+	client.save_certificate(domain, (issued / "fullchain.pem").read_bytes(), (issued / "privkey.pem").read_bytes(), is_staging=True)
+	assert resolve_gui_certificate(certs, domain) == production
+	assert {entry.is_staging for entry in acme._list_certificates_internal(certs)} == {True, False}
+	assert acme._delete_certificate_files(domain_dir, "_staging")
+	assert {entry.is_staging for entry in acme._list_certificates_internal(certs)} == {False}
+	assert resolve_gui_certificate(certs, domain) == production
 
 
 def test_unparseable_letsencrypt_cert_falls_back(tmp_path):

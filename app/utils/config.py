@@ -2,6 +2,7 @@
 #
 # app/utils/config.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Configuration loading and app-level defaults."""
@@ -16,6 +17,8 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
+
+from .access_settings import read_stored_access_settings, resolve_access_settings
 
 _log = logging.getLogger(__name__)
 
@@ -110,10 +113,6 @@ class Config:
 	# bearer/enrollment auth) outright instead of only warning. Loopback stays
 	# exempt so local development over HTTP keeps working.
 	require_https_auth: bool = False
-	# Enrollment-token migration (I-016): master accepts legacy v1 (HMAC) tokens
-	# at /api/nodes/enroll, and the protocol version of newly issued tokens.
-	enrollment_accept_v1: bool = True
-	enrollment_token_version: int = 2
 
 	@property
 	def public_origin_hostname(self) -> str | None:
@@ -274,7 +273,7 @@ def load_config() -> Config:
 	raw_data_dir = os.getenv("WIREBUDDY_DATA_DIR", "").strip()
 	data_dir = _unresolved_dir(Path(raw_data_dir).expanduser() if raw_data_dir else project_root / "data")
 	db_path = data_dir / "wirebuddy.db"
-	tsdb_dir = data_dir / "tsdb"
+	tsdb_dir = data_dir / "metrics"
 	dns_dir = data_dir / "dns"
 	# Self-healing: Ensure core directories exist
 	# Note: dns_dir is created on-demand only when Unbound is installed
@@ -314,20 +313,11 @@ def load_config() -> Config:
 			_log.critical(str(exc))
 			raise SystemExit(1) from exc
 
-	public_origin = os.getenv("WIREBUDDY_PUBLIC_ORIGIN", "").strip()
 	trusted_proxies_raw = os.getenv("WIREBUDDY_TRUSTED_PROXIES", "").strip()
 	trusted_proxies = parse_proxy_cidrs(trusted_proxies_raw) if trusted_proxies_raw else parse_proxy_cidrs(_DEFAULT_TRUSTED_PROXY_CIDRS)
 
-	require_https_auth = os.getenv("WIREBUDDY_REQUIRE_HTTPS_AUTH", "").strip().lower() in ("true", "1", "yes")
-
-	try:
-		enrollment_accept_v1 = parse_strict_bool("WIREBUDDY_ENROLLMENT_ACCEPT_V1", True)
-		enrollment_token_version = int(os.getenv("WIREBUDDY_ENROLLMENT_TOKEN_VERSION", "").strip() or "2")
-		if enrollment_token_version not in (1, 2):
-			raise ValueError("WIREBUDDY_ENROLLMENT_TOKEN_VERSION must be 1 or 2")
-	except ValueError as exc:
-		_log.critical(str(exc))
-		raise SystemExit(1) from exc
+	# Nodes serve no web interface and have no settings database.
+	public_origin, require_https_auth = resolve_access_settings({} if server_mode == "node" else read_stored_access_settings(db_path))
 
 	return Config(
 		base_dir=base_dir,
@@ -340,8 +330,6 @@ def load_config() -> Config:
 		public_origin=public_origin,
 		trusted_proxies=trusted_proxies,
 		require_https_auth=require_https_auth,
-		enrollment_accept_v1=enrollment_accept_v1,
-		enrollment_token_version=enrollment_token_version,
 	)
 
 

@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/rules/mobile/scroll-traps.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Rule: Detect scroll traps and nested scroll containers (iOS/Safari issues).

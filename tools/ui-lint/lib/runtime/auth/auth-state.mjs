@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/runtime/auth/auth-state.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Seeding the theme needs a settled, same-origin document, because the theme

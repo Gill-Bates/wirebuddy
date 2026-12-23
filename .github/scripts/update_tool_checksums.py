@@ -50,13 +50,6 @@ TOOLS = (
 		"https://github.com/rhysd/actionlint/releases/download/v{version}/actionlint_{version}_checksums.txt",
 		"actionlint_{version}_linux_amd64.tar.gz",
 	),
-	Tool(
-		"trivy",
-		"TRIVY_VERSION",
-		"TRIVY_SHA256",
-		"https://github.com/aquasecurity/trivy/releases/download/v{version}/trivy_{version}_checksums.txt",
-		"trivy_{version}_Linux-64bit.tar.gz",
-	),
 )
 
 

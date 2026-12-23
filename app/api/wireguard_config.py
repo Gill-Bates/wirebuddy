@@ -2,6 +2,7 @@
 #
 # app/api/wireguard_config.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """WireGuard configuration file generation.
@@ -64,6 +65,12 @@ _COMMAND_PIVOT = re.compile(r"(?:^|\s)(?:netns\s+exec|-f|--file|-c|--command|xar
 # File/batch modes load further commands from a file and escape per-command validation.
 # ip abbreviates -batch (-b, -ba, ...), nft takes --file=PATH and clustered -nf.
 _FILE_MODE_OPTION = re.compile(r"(?:^|\s)(?:--?b(?:a(?:t(?:c(?:h)?)?)?)?|--f[a-z]*|-[A-Za-z]*f[A-Za-z]*)(?:=\S*)?(?=\s|$)")
+
+
+# iproute2 accepts abbreviated objects ("ip net ex" == "ip netns exec"), so only these full names pass.
+_IP_OBJECTS = frozenset({"addr", "address", "link", "route", "rule"})
+# Only boolean net.ipv4/net.ipv6 switches; %i is wg-quick's interface placeholder. -p/--load would read a file.
+_SYSCTL_WRITE = re.compile(r"sysctl(?: -q)? -w(?: -q)?(?: net\.(?:ipv4|ipv6)\.(?:[a-z0-9_.]|%i)+=[01])+")
 
 
 class InterfaceNotFoundError(Exception):
@@ -135,6 +142,13 @@ def _validate_hook(value: str, label: str) -> str:
 		# Block sub-commands that turn an allowed binary into a launcher.
 		if _COMMAND_PIVOT.search(cmd) or (cmd.startswith(("ip ", "nft ")) and _FILE_MODE_OPTION.search(cmd)):
 			raise ValueError(f"Unsafe {label} command: {cmd!r} uses a sub-command that can execute arbitrary programs.")
+		if cmd.startswith("ip "):
+			# Skip global options; ip options that take an argument fail closed here.
+			obj = next((token for token in cmd.split()[1:] if not token.startswith("-")), "")
+			if obj not in _IP_OBJECTS:
+				raise ValueError(f"Unsafe {label} command: {cmd!r}. Only ip addr/link/route/rule are allowed.")
+		elif cmd.startswith("sysctl ") and not _SYSCTL_WRITE.fullmatch(cmd):
+			raise ValueError(f"Unsafe {label} command: {cmd!r}. Only sysctl -w net.ipv4/net.ipv6 settings with value 0 or 1 are allowed.")
 
 	return value
 
@@ -276,6 +290,10 @@ def write_interface_config(
 		config_lines.insert(peer_start, f"PostDown = {'; '.join(post_down_parts)}")
 	if post_up_parts:
 		config_lines.insert(peer_start, f"PostUp = {'; '.join(post_up_parts)}")
+
+	# Stored values may bypass request validation (restore, older rows); one value must stay one line.
+	if any(line.splitlines() not in ([], [line]) for line in config_lines):
+		raise ConfigWriteError(f"Refusing to write config with a line break in a value: {name!r}")
 
 	config_content = "\n".join(config_lines) + "\n"
 

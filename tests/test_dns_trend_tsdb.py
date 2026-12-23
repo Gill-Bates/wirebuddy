@@ -2,14 +2,13 @@
 #
 # tests/test_dns_trend_tsdb.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
-"""DNS trend from the TSDB must cover the whole requested window.
+"""DNS trend from the TSDB covers the whole requested window.
 
-The per-minute DNS counters used to be read with ``tsdb.query()``, which
-clamps to ``MAX_QUERY_POINTS`` and silently dropped the oldest minutes of a
-long window. The trend now streams through ``tsdb.query_bucketed()``; short
-ranges must keep producing exactly the same buckets.
+The per-minute counts live in the DNS store as one point per minute and
+series; the trend sums them into epoch-aligned buckets without a point cap.
 """
 
 from __future__ import annotations
@@ -18,58 +17,60 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
-from app.api.dns import _blocklist_mtime, _compute_trend_data_tsdb_sync, _format_tsdb_timestamp, _make_bucket_start
+from app.api import dns
+from app.api.auth import require_admin
+from app.api.dns import _blocklist_mtime, _compute_trend_data_tsdb_sync, _format_tsdb_timestamp
 from app.db import tsdb
-from app.dns.ingestion_writer import DNS_METRIC_BLOCKED, DNS_METRIC_TOTAL, DNS_STATS_PEER_KEY
+from app.dns.ingestion_writer import DNS_SERIES_BLOCKED, DNS_SERIES_TOTAL
+from app.utils.deps import get_dns_dir, get_tsdb_dir
 
 
-def _seed(tmp_path: Path, minutes: int) -> None:
-	"""Write one total (2) and, every third minute, one blocked (1) counter per minute."""
+@pytest.fixture
+def metrics_dir(tmp_path: Path):
+	path = tmp_path / "metrics"
+	path.mkdir(mode=0o700)
+	tsdb.open_all(path)
+	yield path
+	tsdb.close_all(path)
+
+
+def _seed(path: Path, minutes: int) -> None:
+	"""Write a total of 2 per minute and, every third minute, a blocked count of 1."""
 	base = datetime.now(UTC).replace(second=0, microsecond=0)
-	for i in range(minutes):
-		at = base - timedelta(minutes=i)
-		tsdb.append_point(tmp_path, peer_key=DNS_STATS_PEER_KEY, metric=DNS_METRIC_TOTAL, value=2, at=at)
-		if i % 3 == 0:
-			tsdb.append_point(tmp_path, peer_key=DNS_STATS_PEER_KEY, metric=DNS_METRIC_BLOCKED, value=1, at=at)
+	total = [(base - timedelta(minutes=i), 2) for i in range(minutes)]
+	blocked = [(base - timedelta(minutes=i), 1) for i in range(0, minutes, 3)]
+	tsdb.write_many(
+		path,
+		tsdb.Store.DNS,
+		{(DNS_SERIES_TOTAL, tsdb.SeriesKind.GAUGE): total, (DNS_SERIES_BLOCKED, tsdb.SeriesKind.GAUGE): blocked},
+	)
 
 
-def _reference_trend(tmp_path: Path, hours: int, bucket_minutes: int) -> dict[datetime, tuple[int, int]]:
-	"""Bucket the raw points the straightforward way (valid while under the query cap)."""
-	now = datetime.now(UTC)
-	since = now - timedelta(hours=hours)
-	bucket_start = _make_bucket_start(bucket_minutes)
-	out: dict[datetime, list[int]] = {}
-	for idx, metric in enumerate((DNS_METRIC_TOTAL, DNS_METRIC_BLOCKED)):
-		for pt in tsdb.query(tmp_path, peer_key=DNS_STATS_PEER_KEY, metric=metric, since=since, until=now, limit=tsdb.MAX_QUERY_POINTS):
-			out.setdefault(bucket_start(pt.ts), [0, 0])[idx] += int(pt.value)
-	return {k: (v[0], v[1]) for k, v in out.items()}
-
-
-def test_short_range_matches_raw_bucketing(tmp_path: Path):
-	_seed(tmp_path, 180)
-
-	data = _compute_trend_data_tsdb_sync(tmp_path, 4, 15)
-
-	reference = _reference_trend(tmp_path, 4, 15)
-	by_label = {datetime.fromisoformat(lbl): (t, b) for lbl, t, b in zip(data["labels"], data["total"], data["blocked"], strict=True)}
-	for ts, counts in reference.items():
-		assert by_label[ts] == counts
+def test_short_range_sums_the_minute_counts(metrics_dir: Path):
+	_seed(metrics_dir, 180)
+	data = _compute_trend_data_tsdb_sync(metrics_dir, 4, 15)
 	assert sum(data["total"]) == 2 * 180
 	assert sum(data["blocked"]) == 60
 	assert data["hours"] == 4
 	assert data["bucket_minutes"] == 15
+	assert all(b <= t for b, t in zip(data["blocked"], data["total"], strict=True))
 
 
-def test_long_range_is_not_capped_at_query_limit(tmp_path: Path):
-	# More one-minute points than MAX_QUERY_POINTS, over ~7.3 days, queried as 10 days.
-	minutes = tsdb.MAX_QUERY_POINTS + 500
-	_seed(tmp_path, minutes)
-
-	data = _compute_trend_data_tsdb_sync(tmp_path, 240, 1440)
-
+def test_long_range_is_not_capped(metrics_dir: Path):
+	minutes = 10_500  # about 7.3 days of one-minute points
+	_seed(metrics_dir, minutes)
+	data = _compute_trend_data_tsdb_sync(metrics_dir, 240, 1440)
 	assert sum(data["total"]) == 2 * minutes
 	assert sum(data["blocked"]) == len(range(0, minutes, 3))
+
+
+def test_empty_store_gives_an_all_zero_trend(metrics_dir: Path):
+	data = _compute_trend_data_tsdb_sync(metrics_dir, 2, 5)
+	assert sum(data["total"]) == 0
+	assert len(data["labels"]) == len(data["total"]) > 0
 
 
 @pytest.mark.parametrize(
@@ -92,3 +93,21 @@ def test_blocklist_updated_at_is_a_z_instant(tmp_path, monkeypatch):
 	value = _blocklist_mtime()
 	assert value is not None and value.endswith("Z")
 	assert datetime.fromisoformat(value).utcoffset() == timedelta(0)
+
+
+def test_deleting_query_logs_clears_the_trend(metrics_dir: Path, tmp_path: Path):
+	_seed(metrics_dir, 60)
+	dns_dir = tmp_path / "dns"
+	dns_dir.mkdir()
+	app = FastAPI()
+	app.include_router(dns.router, prefix="/api/dns")
+	app.dependency_overrides[get_dns_dir] = lambda: dns_dir
+	app.dependency_overrides[get_tsdb_dir] = lambda: metrics_dir
+	app.dependency_overrides[require_admin] = lambda: {"is_admin": 1}
+	with TestClient(app) as http:
+		before = http.get("/api/dns/trend", params={"hours": 2, "bucket_minutes": 15}).json()["data"]
+		assert sum(before["total"]) == 120
+		assert http.delete("/api/dns/logs").status_code == 200
+		after = http.get("/api/dns/trend", params={"hours": 2, "bucket_minutes": 15}).json()["data"]
+	assert sum(after["total"]) == 0
+	assert sum(after["blocked"]) == 0

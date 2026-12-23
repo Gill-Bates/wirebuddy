@@ -1,5 +1,5 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-21 | Updated: 2026-11-22 -->
+<!-- Generated: 2026-09-21 | Updated: 2026-12-22 -->
 # support
 
 ## Purpose
@@ -16,7 +16,7 @@ Shared fixture module for specs.
 
 ### Testing Requirements
 
-- Contains no specs; verify changes by running the specs that import it (`accessibility/touch-targets`, `entity-layout`, `mobile`, `overflow`).
+- Contains no specs; verify changes by running the specs that import it (`accessibility/touch-targets`, `entity-layout`, `mobile`, `overflow`, `runtime/dashboard-grid`, `runtime/modal-keyboard`).
 
 ## Dependencies
 

@@ -1,5 +1,5 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-21 | Updated: 2026-11-22 -->
+<!-- Generated: 2026-09-21 | Updated: 2026-12-22 -->
 # tools
 
 ## Purpose
@@ -11,6 +11,7 @@ Developer tooling outside the WireBuddy application runtime: two Python helpers 
 | File | Purpose |
 |---|---|
 | `ci-seed-admin.py` | Creates a ready-to-use admin in a **fresh** database so a local UI audit can log in. Run it *before* the server starts: a pre-existing user makes `ensure_default_admin()` a no-op, which is what keeps the first-boot bootstrap gate closed. Refuses, before any write, to run against a database that already has any user (active or not) or a mismatched secret key. Local audit helper only |
+| `private_wheels.py` | Ties the private `gillbates-*` wheels to `uv.lock` for the wheel artifact and the image build (`docker/Dockerfile.wheels`, `docker/Dockerfile`); the file is identical in every repository that uses those wheels. Commands are described in its module docstring |
 
 The `host-updater/` directory holds the host-side digest updater for enrolled hosts (script, systemd units, enrolment example); documented in `docs/getting-started/host-updater.md`, tested by `tests/test_host_updater.py` with a faked container engine.
 
@@ -33,7 +34,7 @@ The `host-updater/` directory holds the host-side digest updater for enrolled ho
 ### Testing Requirements
 
 - Each Node tool documents its own test command; see `ui-lint/AGENTS.md`. Python tests live in `/opt/wirebuddy/tests`, not here.
-- The Python helper is covered by `ruff check .`; `ci-seed-admin.py` runs only locally (also through `tests/e2e/run_server.py`). There are no unit tests for them.
+- The Python helpers are covered by `ruff check .`; `ci-seed-admin.py` runs only locally (also through `tests/e2e/run_server.py`). `private_wheels.py` is tested by `tests/test_private_wheels.py`; `ci-seed-admin.py` has no unit tests.
 - Preferred: the isolated runner `tests/e2e/ui_lint_isolated.mjs` does all of the following in one command (see `tests/e2e/AGENTS.md`). Manual equivalent for a full UI audit:
 
   ```bash
@@ -62,6 +63,6 @@ The `host-updater/` directory holds the host-side digest updater for enrolled ho
 
 ### External
 
-- Node.js (ES modules), Playwright; Python 3.14 standard library for `ci-seed-admin.py`
+- Node.js (ES modules), Playwright; Python 3.14 standard library for the Python helpers
 
 <!-- MANUAL: Any manually added notes below this line are preserved on regeneration -->

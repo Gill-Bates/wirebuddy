@@ -65,12 +65,12 @@ source .venv/bin/activate
 dependencies, and the `dev` and `docs` dependency groups. `uv.lock` pins the resolved
 set.
 
-Six runtime dependencies are `gillbates-*` packages from the private
+Some runtime dependencies are `gillbates-*` packages from the private
 `Gill-Bates/python-libraries` repository, pinned by git tag. Installing them needs git and
 read access to that repository, for example through `gh auth setup-git`.
 
 ```bash
-# Creates .venv and installs the locked runtime and dev dependencies (pytest, pytest-asyncio, pytest-cov, httpx2, questionary, ruff)
+# Creates .venv and installs the locked runtime and dev dependencies (pytest, pytest-cov, ruff)
 uv sync
 ```
 
@@ -123,7 +123,7 @@ python -m app.server
 
 This creates `data_local/wirebuddy.db` with the schema and a default `admin` user whose
 one-time password is printed to the console. WireBuddy refuses to start when the data
-directory or its `tsdb/` subdirectory is a symlink, or is group- or world-writable and
+directory or its `metrics/` subdirectory is a symlink, or is group- or world-writable and
 cannot be restricted to `0700`.
 
 ## Running WireBuddy
@@ -218,7 +218,7 @@ wirebuddy/
 │   ├── utils/             # Utilities (crypto, vault, geoip, conntrack, ...)
 │   ├── static/            # CSS design system, vanilla JS
 │   └── templates/         # Jinja2 templates
-├── tests/                 # Flat pytest suite (test_*.py), e2e/ browser drivers
+├── tests/                 # pytest suite (test_*.py), js/, layout/, e2e/
 ├── tools/                 # UI linter, Stylelint setup, host updater, CI helpers
 ├── docker/                # Dockerfile, entrypoint, compose files
 ├── docs/                  # Zensical documentation sources
@@ -334,8 +334,9 @@ SELECT * FROM users;  # Query
 ### Schema Changes
 
 There is no Alembic or external migration tool. The baseline schema is created by
-`init_schema()` in `app/db/sqlite_schema.py`, and version-to-version upgrades are
-applied in `app/utils/migration.py` against the `schema_version` table.
+`init_schema()` in `app/db/sqlite_schema.py`. Add every schema change as an idempotent
+step to `_run_migrations()` in the same module. `app/utils/migration.py` only keeps the
+two historical upgrades of the `schema_version` table; do not add migrations there.
 
 ## Testing
 
@@ -349,11 +350,11 @@ pytest -k lockout                       # by name
 pytest -x                               # stop on first failure
 ```
 
-The browser-side formatting module `app/static/js/core/format.js` has Node tests in
-`tests/js/`, outside pytest (Node 24 needs the quoted glob):
+The browser JavaScript in `app/static/js/` has Node tests in `tests/js/`, outside
+pytest (Node 24 needs the quoted glob):
 
 ```bash
-node --test "tests/js/*.test.mjs"
+node --test "tests/js/*.test.mjs"    # or: npm run test:js
 ```
 
 ### Test Coverage
@@ -366,8 +367,9 @@ open htmlcov/index.html
 ### Fixtures
 
 The suite is hermetic: no running server, no real WireGuard or Unbound, no
-network. `tests/conftest.py` provides the one shared fixture, `conn`, a fresh
-in-memory SQLite database with the full application schema:
+network. `tests/conftest.py` provides the shared fixtures `conn` (a fresh
+in-memory SQLite database with the full application schema), `threadsafe_conn`
+(the same, usable across threads), and `totp_code`:
 
 ```python
 def test_last_admin_cannot_be_deleted(conn):
@@ -397,7 +399,8 @@ layers overriding earlier ones:
 
 Located in `app/static/js/` — vanilla JS, no build step. One script per page
 (`dashboard.js`, `peers.js`, `traffic.js`, …) plus shared modules: `api.js` for
-all backend calls, `core/` for primitives, and `components/` for reusable widgets.
+all backend calls, `core/` for primitives, and `settings/` for Settings page
+scripts.
 
 ### Templates
 
@@ -466,14 +469,20 @@ zensical serve --config-file zensical.toml
 
 The Dockerfile lives in `docker/` but its build context is the repository root:
 
-The build reads the `gillbates-*` packages with a GitHub token for `Gill-Bates/python-libraries`,
-passed as the BuildKit secret `python_libraries_token`; it stays out of the image layers:
+The image installs the private `gillbates-*` packages from prebuilt wheels, as CI does: the
+wheels are built once per run and architecture and the image takes those same wheels. Locally,
+build them first into `./wheel-artifact` (gitignored; `wheels/`, `checker/`, `SHA256SUMS`) with a GitHub token for `Gill-Bates/python-libraries`,
+passed as the BuildKit secret `python_libraries_token`, then pass the directory as build context.
+Repeat the first step after a pinned tag changes:
 
 ```bash
 export PYTHON_LIBRARIES_TOKEN="$(gh auth token)"  # or any token with read access
-docker build --secret id=python_libraries_token,env=PYTHON_LIBRARIES_TOKEN \
-  -t wirebuddy:dev -f docker/Dockerfile .
+rm -rf wheel-artifact && docker buildx build --pull -f docker/Dockerfile.wheels --target export \
+  --secret id=python_libraries_token,env=PYTHON_LIBRARIES_TOKEN --output type=local,dest=wheel-artifact .
+docker build --build-context wheels=wheel-artifact/wheels -t wirebuddy:dev -f docker/Dockerfile .
 ```
+
+A build without `--build-context wheels=<dir>` fails at the dependency install.
 
 To reproduce the CI lint gate without a full build:
 
@@ -484,10 +493,13 @@ bash -n docker/entrypoint.sh
 
 ### Multi-Platform Build
 
+Wheels are architecture-specific, so build one platform at a time: produce `./wheel-artifact` with the
+same `--platform` as the image build, as above.
+
 ```bash
 docker buildx build \
-  --platform linux/amd64,linux/arm64 \
-  --secret id=python_libraries_token,env=PYTHON_LIBRARIES_TOKEN \
+  --platform linux/arm64 \
+  --build-context wheels=wheel-artifact/wheels \
   -t wirebuddy:dev -f docker/Dockerfile .
 ```
 
@@ -519,7 +531,7 @@ uv sync
 
 ```bash
 # Close all connections
-pkill -f wirebuddy
+pkill -f app.server
 
 # Or delete database (dev only)
 rm data_local/wirebuddy.db
@@ -534,6 +546,5 @@ lsof -ti:8000 | xargs kill -9
 
 ## Next Steps
 
-- [Architecture](architecture.md) - System architecture
 - [Contributing](contributing.md) - Contribution guidelines
 - [API Documentation](../api/overview.md) - API reference

@@ -34,7 +34,7 @@
                         <th>Last Login</th>
                         <th scope="col">Connection</th>
                         <th data-col="created">Created</th>
-                        <th class="user-actions-head" aria-hidden="true"></th>
+                        <th class="user-actions-head"><span class="visually-hidden">Actions</span></th>
                     </tr>
                 </thead>
                 <tbody>
@@ -70,7 +70,8 @@
                                             data-user-id="{{ u['id'] }}"
                                             data-username="{{ u['username'] }}"
                                             data-otp-enabled="{{ 'true' if u['otp_enabled'] else 'false' }}"
-                                            data-otp-secret="{{ 'true' if u['otp_secret'] else 'false' }}">
+                                            data-otp-secret="{{ 'true' if u['otp_secret'] else 'false' }}"
+                                            data-otp-recovery-legacy="{{ 'true' if u['otp_recovery_legacy'] else 'false' }}">
                                             <span class="material-icons icon-md me-2" aria-hidden="true">security</span>
                                             2FA Settings
                                         </button>
@@ -176,6 +177,7 @@
                                     data-username="{{ u['username'] }}"
                                     data-otp-enabled="{{ 'true' if u['otp_enabled'] else 'false' }}"
                                     data-otp-secret="{{ 'true' if u['otp_secret'] else 'false' }}"
+                                            data-otp-recovery-legacy="{{ 'true' if u['otp_recovery_legacy'] else 'false' }}"
                                     aria-label="Open 2FA settings for {{ u['username'] }}"
                                     data-bs-toggle="tooltip" data-bs-title="2FA Settings">
                                     <span class="material-icons icon-md" aria-hidden="true">security</span>
@@ -303,6 +305,10 @@
                         </div>
                         <div id="otp-status-badge"></div>
                     </div>
+                </div>
+                <div id="otp-recovery-legacy-note" class="alert alert-warning small d-none" role="note">
+                    The recovery codes of this account were issued before the update to keyed storage and no longer work.
+                    To get new codes, disable 2FA and enable it again.
                 </div>
 
                 <div>

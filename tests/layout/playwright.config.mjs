@@ -1,6 +1,7 @@
 //
 // tests/layout/playwright.config.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Environment (all validated, an unknown value fails the run):

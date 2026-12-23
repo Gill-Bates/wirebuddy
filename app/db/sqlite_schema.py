@@ -2,6 +2,7 @@
 #
 # app/db/sqlite_schema.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """SQLite schema initialization and bootstrap routines."""
@@ -151,7 +152,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
 		)
 		conn.execute("CREATE INDEX IF NOT EXISTS idx_passkeys_user_id ON passkeys(user_id)")
 
-		# Passkey challenges (ephemeral, supports multi-worker deployments)
+		# Passkey challenges (ephemeral)
 		conn.execute(
 			"""
 			CREATE TABLE IF NOT EXISTS passkey_challenges (

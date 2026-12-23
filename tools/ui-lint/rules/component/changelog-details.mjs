@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/rules/component/changelog-details.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Rule: The About page changelog keeps its disclosure semantics intact.

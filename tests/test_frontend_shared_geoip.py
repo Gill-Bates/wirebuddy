@@ -2,6 +2,7 @@
 #
 # tests/test_frontend_shared_geoip.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """GeoIP frontend adapters must tolerate addresses without a GeoIP record."""

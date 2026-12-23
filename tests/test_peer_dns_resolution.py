@@ -2,6 +2,7 @@
 #
 # tests/test_peer_dns_resolution.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Per-interface DNS precedence when building peer client configs.

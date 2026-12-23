@@ -2,6 +2,7 @@
 #
 # tests/test_mtls_proxies.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """The node mTLS fingerprint header is trusted only from WIREBUDDY_MTLS_PROXIES.

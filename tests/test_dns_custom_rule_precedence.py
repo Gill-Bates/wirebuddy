@@ -2,6 +2,7 @@
 #
 # tests/test_dns_custom_rule_precedence.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """One precedence rule for custom DNS rules, shared by config and parser.
@@ -25,15 +26,42 @@ from __future__ import annotations
 import time
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from app.api import dns
+from app.api.auth import require_admin
+from app.db.sqlite_settings import get_dns_custom_rules
 from app.dns import unbound_config
 from app.dns.custom_rules import RuleAction, parse_rules, resolve_effective_action
+from app.utils.deps import get_conn
 
 
 def _rules(text: str):
 	parsed, errors = parse_rules(text)
 	assert errors == [], errors
 	return parsed
+
+
+@pytest.mark.parametrize(
+	("scope", "client", "expected"),
+	[("global", None, "||example.com^"), ("client", "10.0.0.5", "||example.com^$client=10.0.0.5/32")],
+)
+def test_custom_rule_action_persists_rule(threadsafe_conn, monkeypatch, scope, client, expected):
+	async def no_operation(*args):
+		pass
+
+	monkeypatch.setattr(dns, "_require_unbound_installed", no_operation)
+	monkeypatch.setattr(dns, "_queue_rebuild_from_db", no_operation)
+	app = FastAPI()
+	app.include_router(dns.router, prefix="/api/dns")
+	app.dependency_overrides[get_conn] = lambda: threadsafe_conn
+	app.dependency_overrides[require_admin] = lambda: {"is_admin": 1}
+	with TestClient(app) as http:
+		response = http.post("/api/dns/custom-rules/actions", json={"action": "block", "scope": scope, "domain": "example.com", "client": client})
+	assert response.status_code == 200
+	assert response.json()["data"]["rule"] == expected
+	assert expected in get_dns_custom_rules(threadsafe_conn).splitlines()
 
 
 # ---------------------------------------------------------------------------
@@ -143,3 +171,17 @@ def test_simple_regex_rule_still_accepted():
 	parsed, errors = parse_rules("/metrics/")
 	assert errors == []
 	assert len(parsed) == 1
+
+
+def test_ipv6_zone_id_is_rejected_before_it_reaches_the_unbound_config():
+	from app.dns import unbound_config
+	from app.dns.custom_rules import normalize_client_scope
+
+	hostile = 'fe80::1%x y" always_nxdomain'
+	for value in (hostile, "fe80::1%eth 0", "fe80::1%eth0"):
+		with pytest.raises(ValueError):
+			normalize_client_scope(value)
+		with pytest.raises(ValueError):
+			unbound_config._normalize_client_scope(value)
+		with pytest.raises(ValueError):
+			unbound_config._normalize_peer_host_network(value)

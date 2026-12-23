@@ -1,6 +1,7 @@
 //
 // tests/layout/a11y.spec.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // axe-core once per page on one canonical viewport (1280x720, light), Chromium only (the config

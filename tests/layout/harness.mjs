@@ -1,6 +1,7 @@
 //
 // tests/layout/harness.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Shared pieces of the Playwright layout suite: the isolated app instance, the page catalogue,
@@ -292,7 +293,9 @@ const WEBKIT_RECONNECT_LINE = /^Network stats error: ApiError: Trying to reconne
 
 // A request still in flight when the test navigates away is cancelled by the browser, which is not an
 // app error. Only that case is tolerated: the abort text of the engine and a main-frame navigation
-// that started after the request. Any other failure, or an abort without such a navigation, counts.
+// that started after the request, is still loading, or (WebKit only) arrives within NAVIGATION_GRACE_MS.
+// Any other failure, or an abort without such a navigation, counts.
+export const NAVIGATION_GRACE_MS = 300;
 const NAVIGATION_ABORT = /^(net::ERR_ABORTED|NS_BINDING_ABORTED|cancelled|Load request cancelled)$/;
 
 // Records page errors, console errors, failed same-origin requests, 429/5xx responses and CSP
@@ -309,7 +312,11 @@ export async function collectPageErrors(page, sink, pageId, origin, browserName 
         });
     });
     const webkitStyleConsole = [];
+    // The app logs the reconnect line for a poll the navigation cancelled, and WebKit does not always
+    // report that cancellation as an abort, so the line is judged once the collector is read.
+    const webkitReconnect = [];
     let abortedRequests = 0;
+    let excusedAborts = 0;
     page.on("pageerror", (error) => {
         if (browserName === "webkit" && WEBKIT_ABORTED_REQUEST.test(error.message)) abortedRequests += 1;
         else sink.push(`pageerror: ${error.message}`);
@@ -317,28 +324,62 @@ export async function collectPageErrors(page, sink, pageId, origin, browserName 
     page.on("console", (message) => {
         if (message.type() !== "error") return;
         const text = message.text();
-        if (browserName === "webkit" && WEBKIT_RECONNECT_LINE.test(text) && abortedRequests > 0) return;
+        if (browserName === "webkit" && WEBKIT_RECONNECT_LINE.test(text)) return void webkitReconnect.push({ text, at: Date.now() });
         if (browserName === "webkit" && WEBKIT_CSP_CONSOLE.test(text)) webkitStyleConsole.push(text);
         else if (!isExpected(pageId, text)) sink.push(`console.error: ${text}`);
     });
     let navigations = 0;
+    const navigationTimes = [];
     const navigationsAtStart = new WeakMap();
+    // Main-frame navigation requests that have not finished yet: the old document's requests are
+    // cancelled when such a navigation commits, also those the old page started after it began.
+    const navigationsInFlight = new Set();
+    // Only WebKit reports the abort before the navigation request that caused it, so there an abort is
+    // held back for a short grace period and dropped if a main-frame navigation request arrives in it.
+    const pendingAborts = new Set();
+    const reportFailure = (request, errorText) => sink.push(`requestfailed: ${request.method()} ${request.url()} ${errorText}`);
     page.on("request", (request) => {
         navigationsAtStart.set(request, navigations);
-        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigations += 1;
+        if (!request.isNavigationRequest() || request.frame() !== page.mainFrame()) return;
+        navigations += 1;
+        navigationsInFlight.add(request);
+        navigationTimes.push(Date.now());
+        for (const pending of pendingAborts) {
+            clearTimeout(pending.timer);
+            pendingAborts.delete(pending);
+            excusedAborts += 1;
+        }
     });
+    page.on("requestfinished", (request) => navigationsInFlight.delete(request));
     page.on("requestfailed", (request) => {
+        const navigationActive = navigationsInFlight.size > 0;
+        navigationsInFlight.delete(request);
         if (!request.url().startsWith(origin)) return;
         const errorText = request.failure()?.errorText ?? "";
-        const navigatedAway = navigations > (navigationsAtStart.get(request) ?? navigations);
-        if (NAVIGATION_ABORT.test(errorText) && navigatedAway && !request.isNavigationRequest()) return;
-        sink.push(`requestfailed: ${request.method()} ${request.url()} ${errorText}`);
+        if (!NAVIGATION_ABORT.test(errorText) || request.isNavigationRequest()) return reportFailure(request, errorText);
+        if (navigationActive || navigations > (navigationsAtStart.get(request) ?? navigations)) return void (excusedAborts += 1);
+        if (browserName !== "webkit") return reportFailure(request, errorText);
+        const pending = { request, errorText };
+        pending.timer = setTimeout(() => {
+            pendingAborts.delete(pending);
+            reportFailure(request, errorText);
+        }, NAVIGATION_GRACE_MS);
+        pendingAborts.add(pending);
     });
     page.on("response", (response) => {
         const status = response.status();
         if (status === 429 || status >= 500) sink.push(`HTTP ${status}: ${response.request().method()} ${response.url()}`);
     });
     return async () => {
+        for (const pending of pendingAborts) {
+            clearTimeout(pending.timer);
+            reportFailure(pending.request, pending.errorText);
+        }
+        pendingAborts.clear();
+        for (const { text, at } of webkitReconnect) {
+            const cancelledByNavigation = navigationTimes.some((time) => Math.abs(time - at) <= NAVIGATION_GRACE_MS);
+            if (abortedRequests + excusedAborts === 0 && !cancelledByNavigation) sink.push(`console.error: ${text}`);
+        }
         let tolerated = 0;
         for (const violation of violations) {
             if (browserName === "webkit" && violation.directive === "style-src-attr" && violation.target === "SELECT") tolerated += 1;

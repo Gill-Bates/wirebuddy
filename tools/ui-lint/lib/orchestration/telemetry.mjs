@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/orchestration/telemetry.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 export function createAuditTelemetry({ browser = null, scope = null, ruleId = null, category = null } = {}) {

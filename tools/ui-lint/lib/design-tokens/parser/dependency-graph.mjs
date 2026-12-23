@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/design-tokens/parser/dependency-graph.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 const VAR_REFERENCE_RE = /var\(\s*(--[a-zA-Z0-9-_]+)\s*(?:,([^()]+|\((?:[^()]+|\([^()]*\))*\))*)?\)/g;

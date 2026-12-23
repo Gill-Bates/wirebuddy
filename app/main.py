@@ -2,6 +2,7 @@
 #
 # app/main.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """FastAPI application factory and startup lifecycle wiring."""
@@ -15,7 +16,6 @@ import logging
 import os
 import random
 import re
-import sqlite3
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager, suppress
@@ -25,8 +25,10 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from gillbates_shutdown_handler import chain_signal_handlers
+from gillbates_sqlite_toolkit.migrations.session import check_runtime
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from .api import access_settings as access_settings_api
 from .api import acme as acme_api
 from .api import auth as auth_api
 from .api import backup as backup_api
@@ -67,6 +69,7 @@ from .db.sqlite_runtime import (
 from .db.sqlite_schema import ensure_default_admin, init_schema, insert_default_settings
 from .db.sqlite_settings import (
 	DEFAULT_DNS_LOG_RETENTION_DAYS,
+	get_bool_setting,
 	get_dns_blocklist_enabled,
 	get_dns_log_retention_days,
 	get_dns_query_logging_enabled,
@@ -89,7 +92,6 @@ from .tasks.db_inputs import (
 from .utils import migration
 from .utils.banner import print_banner_once
 from .utils.binaries import first_executable
-from .utils.coerce import BOOL_TRUE_VALUES
 from .utils.config import WG_CONFIG_PATH, Config, load_config
 from .utils.flags import FLAG_BASE_URL, local_flag_svg
 from .utils.logging_setup import setup_logging
@@ -133,7 +135,7 @@ class LifespanContext:
 # Strict validation for interface names (prevents injection)
 _IFACE_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]{0,14}$")
 
-_DOCKER_ENV_FILE = Path("/.dockerenv")
+_CONTAINER_MARKER_FILES = (Path("/.dockerenv"), Path("/run/.containerenv"))  # Docker, Podman
 _WG_CHECK_TIMEOUT_SECONDS = 5.0
 _WG_UP_TIMEOUT_SECONDS = 15.0
 _WG_DOWN_TIMEOUT_SECONDS = 15.0
@@ -258,14 +260,16 @@ def _resolve_allowed_hosts(raw_allowed_hosts: str, public_origin_hostname: str |
 	"""Resolve the Host-header allowlist.
 
 	Returns ``(hosts, derived)`` where ``derived`` is True when the list came
-	from ``public_origin_hostname`` rather than an explicit
+	from ``public_origin_hostname`` (plus loopback) rather than an explicit
 	``WIREBUDDY_ALLOWED_HOSTS`` value.
 	"""
 	explicit_hosts = [host.strip() for host in raw_allowed_hosts.split(",") if host.strip()]
 	if explicit_hosts:
 		return explicit_hosts, False
 	if public_origin_hostname:
-		return [public_origin_hostname], True
+		# TrustedHostMiddleware compares IPv6 literals with their brackets.
+		host = f"[{public_origin_hostname}]" if ":" in public_origin_hostname else public_origin_hostname
+		return list(dict.fromkeys([host, "localhost", "127.0.0.1", "[::1]"])), True
 	return [], False
 
 
@@ -396,7 +400,7 @@ async def _verify_host_network_mode() -> None:
 	# Not in Docker container - OK (local development / bare-metal).
 	# Off the loop like every other filesystem probe in the lifespan: this runs
 	# during startup, where the loop is also serving the health endpoint.
-	if not await asyncio.to_thread(_DOCKER_ENV_FILE.exists):
+	if not await asyncio.to_thread(lambda: any(p.exists() for p in _CONTAINER_MARKER_FILES)):
 		return
 
 	# Allow bypassing for CI/CD smoke tests
@@ -838,18 +842,15 @@ async def _do_shutdown(ctx: LifespanContext) -> None:
 				wg_stop_budget,
 			)
 
-	# 6. TSDB fsync. Runs rotation/compression + fsync (blocking file I/O), so
-	# keep it off the event loop: a blocked loop cannot honour the surrounding
-	# shutdown timeout.
+	# 6. TSDB flush, checkpoint and close. Blocking file I/O stays off the
+	# event loop: a blocked loop cannot honour the surrounding shutdown timeout.
 	try:
-		tsdb_stats = await asyncio.to_thread(tsdb.finalize_shutdown, ctx.cfg.tsdb_dir)
+		tsdb_stats = await asyncio.to_thread(tsdb.close_all, ctx.cfg.tsdb_dir)
 		_log.info(
-			"TSDB_SHUTDOWN series=%d rotated=%d pruned=%d synced_files=%d synced_dirs=%d",
-			tsdb_stats.get("series", 0),
-			tsdb_stats.get("rotated", 0),
-			tsdb_stats.get("pruned", 0),
-			tsdb_stats.get("synced_files", 0),
-			tsdb_stats.get("synced_dirs", 0),
+			"TSDB_SHUTDOWN stores=%d flushed_points=%d errors=%d",
+			tsdb_stats["stores"],
+			tsdb_stats["flushed_points"],
+			tsdb_stats["errors"],
 		)
 	except Exception as exc:
 		_log.warning("TSDB_SHUTDOWN failed: %s", exc)
@@ -867,8 +868,9 @@ async def _phase_bootstrap(ctx: LifespanContext) -> None:
 		_log.critical("Aborting startup: WIREBUDDY_SECRET_KEY does not match database encryption key")
 		# Clean exit via StartupFatalError to allow cleanup/logging
 		raise StartupFatalError("WIREBUDDY_SECRET_KEY mismatch")
-	await asyncio.to_thread(tsdb.init_tsdb, cfg.tsdb_dir)
-	_log.info("GeoIP init scheduled in background (startup is non-blocking)")
+	degraded = await asyncio.to_thread(tsdb.open_all, cfg.tsdb_dir)
+	app.state.tsdb_degraded = [store.value for store in degraded]
+	_log.debug("GeoIP init scheduled in background (startup is non-blocking)")
 
 
 async def _continue_operational_startup(ctx: LifespanContext) -> None:
@@ -939,8 +941,8 @@ async def _phase_dns_config(ctx: LifespanContext) -> None:
 				_log.info("Blocklist reset due to tag migration - triggering immediate update")
 				try:
 					bl_urls, bl_custom_rules = await asyncio.to_thread(load_blocklist_update_inputs_sync, ctx.cfg.db_path)
-					_, msg = await unbound.update_blocklists(bl_urls, custom_rules_text=bl_custom_rules)
-					_log.info("BLOCKLIST_MIGRATION %s", msg)
+					result = await unbound.update_blocklists(bl_urls, custom_rules_text=bl_custom_rules)
+					_log.info("BLOCKLIST_MIGRATION %s", result.message)
 				except Exception as exc:
 					_log.warning("BLOCKLIST_MIGRATION update failed: %s", exc)
 			ctx.dns_config_ready = True
@@ -1145,6 +1147,7 @@ async def _phase_dns_ingestion(ctx: LifespanContext) -> None:
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
 	"""Application lifespan manager."""
+	check_runtime()
 	_require_trusted_binaries()
 	await _verify_host_network_mode()
 	cfg = app.state.cfg
@@ -1300,15 +1303,15 @@ def create_app() -> FastAPI:
 	allowed_hosts, allowed_hosts_derived = _resolve_allowed_hosts(os.getenv("WIREBUDDY_ALLOWED_HOSTS", ""), cfg.public_origin_hostname)
 	if allowed_hosts and allowed_hosts_derived:
 		_log.info(
-			"WIREBUDDY_ALLOWED_HOSTS derived from WIREBUDDY_PUBLIC_ORIGIN: %s",
-			allowed_hosts[0],
+			"Allowed hosts derived from the public URL: %s",
+			", ".join(allowed_hosts),
 		)
 	if allowed_hosts:
 		app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
 	elif _bind_is_loopback(os.getenv("WIREBUDDY_BIND_HOST")):
-		_log.info("Host header is not validated (loopback-only listener, no WIREBUDDY_ALLOWED_HOSTS or WIREBUDDY_PUBLIC_ORIGIN)")
+		_log.info("Host header is not validated (loopback-only listener, no WIREBUDDY_ALLOWED_HOSTS or public URL)")
 	else:
-		_log.warning("Host header not validated: set WIREBUDDY_ALLOWED_HOSTS or WIREBUDDY_PUBLIC_ORIGIN")
+		_log.warning("Host header not validated: set the public URL or WIREBUDDY_ALLOWED_HOSTS")
 
 	app.add_middleware(RequestIDMiddleware)
 
@@ -1372,10 +1375,12 @@ def create_app() -> FastAPI:
 	app.add_exception_handler(frontend_ui.RedirectTo, frontend_ui.redirect_to_handler)
 
 	@app.get("/health", include_in_schema=False)
-	async def healthcheck() -> JSONResponse:
+	async def healthcheck(request: Request) -> JSONResponse:
 		"""Lightweight unauthenticated health endpoint for container probes."""
 		# Intentionally unrate-limited: container probes may hit this frequently.
-		return JSONResponse(content={"status": "ok", "version": VERSION})
+		# Still 200: a degraded metric store must not make the container unhealthy.
+		status = "degraded" if getattr(request.app.state, "tsdb_degraded", None) else "ok"
+		return JSONResponse(content={"status": status, "version": VERSION})
 
 	def _check_db_readiness(conn) -> bool:
 		"""Return true if database connection is functional."""
@@ -1498,6 +1503,7 @@ def create_app() -> FastAPI:
 
 	# ─── API ROUTES ──────────────────────────────────────────
 	app.include_router(auth_api.router, prefix="/api")
+	app.include_router(access_settings_api.router, prefix="/api/settings")
 	app.include_router(passkeys_api.router, prefix="/api/passkeys")
 	app.include_router(users_api.router, prefix="/api/users")
 	app.include_router(wireguard_api.router, prefix="/api/wireguard")
@@ -1523,14 +1529,9 @@ def _register_swagger_routes(app: FastAPI) -> None:
 	"""Register admin-protected Swagger UI at /swagger."""
 	from .api.auth import require_admin
 
-	def _is_swagger_enabled(conn: sqlite3.Connection) -> bool:
-		"""Return whether Swagger UI is enabled."""
-		value = get_setting(conn, _SWAGGER_ENABLE_KEY, "0")
-		return str(value or "").strip().lower() in BOOL_TRUE_VALUES
-
 	def _is_swagger_enabled_sync(db_path: Path) -> bool:
 		"""Read the Swagger-enabled setting off the event loop."""
-		return db_call(db_path, _is_swagger_enabled)
+		return db_call(db_path, get_bool_setting, _SWAGGER_ENABLE_KEY)
 
 	@app.get("/swagger/openapi.json", include_in_schema=False, dependencies=[Depends(rate_limit("60/minute"))])
 	async def swagger_openapi_json(_=Depends(require_admin)):

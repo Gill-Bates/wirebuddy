@@ -2,6 +2,7 @@
 #
 # app/tasks/maintenance.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Periodic maintenance tasks for database health and cleanup."""
@@ -10,11 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import time
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-import aiosqlite
+from gillbates_sqlite_toolkit import check_connection, connect
 
 from ..utils.config import get_config
 
@@ -27,11 +30,10 @@ __all__ = [
 	"cleanup_stale_sessions",
 	"sqlite_integrity_check",
 	"sqlite_maintenance",
-	"tsdb_retention_cleanup",
 ]
 
-# SQLite busy timeout in seconds
-_SQLITE_BUSY_TIMEOUT_SECONDS = 10.0
+# SQLite busy timeout of the maintenance connections in milliseconds
+_SQLITE_BUSY_TIMEOUT_MS = 10_000
 # Rows per delete batch, so a large backlog never holds one long write lock.
 _CLEANUP_BATCH_SIZE = 1000
 
@@ -46,40 +48,55 @@ def _ensure_db_exists(label: str) -> str | None:
 	return db_path
 
 
+def _open(db_path: str) -> sqlite3.Connection:
+	"""Open an autocommit maintenance connection; "warn" keeps databases with looser modes working, as before."""
+	return connect(db_path, busy_timeout_ms=_SQLITE_BUSY_TIMEOUT_MS, journal_mode=None, foreign_keys=False, path_policy="warn")
+
+
+def _delete_in_batches(db_path: str, sql: str, params: tuple[object, ...], batch_size: int) -> int:
+	"""Run a batched DELETE (``sql`` takes ``params`` plus the batch size) until a short batch."""
+	total_deleted = 0
+	with closing(_open(db_path)) as db:
+		while True:
+			deleted = db.execute(sql, (*params, batch_size)).rowcount
+			total_deleted += deleted
+			if deleted < batch_size:
+				return total_deleted
+
+
+def _sqlite_maintenance_sync(db_path: str) -> None:
+	with closing(_open(db_path)) as db:
+		# RESTART is less aggressive than TRUNCATE and lets concurrent readers continue from the old WAL file.
+		checkpoint = db.execute("PRAGMA wal_checkpoint(RESTART)").fetchone()
+		if checkpoint is not None:
+			busy, log_frames, checkpointed_frames = checkpoint
+			if busy:
+				_log.warning(
+					"MAINTENANCE SQLite checkpoint incomplete busy=%s log_frames=%s checkpointed_frames=%s",
+					busy,
+					log_frames,
+					checkpointed_frames,
+				)
+		db.execute("ANALYZE")
+		db.execute("PRAGMA optimize")
+
+
 async def sqlite_maintenance() -> None:
 	"""Periodic SQLite maintenance: WAL checkpoint, analyze, optimize."""
 	db_path = _ensure_db_exists("maintenance")
 	if db_path is None:
 		return
-
 	try:
-		async with aiosqlite.connect(db_path, timeout=_SQLITE_BUSY_TIMEOUT_SECONDS) as db:
-			# WAL checkpoint: RESTART mode is less aggressive than TRUNCATE.
-			# It allows concurrent readers to continue from the old WAL file.
-			checkpoint_cursor = await db.execute("PRAGMA wal_checkpoint(RESTART)")
-			try:
-				checkpoint = await checkpoint_cursor.fetchone()
-			finally:
-				await checkpoint_cursor.close()
-
-			if checkpoint is not None:
-				busy, log_frames, checkpointed_frames = checkpoint
-				if busy:
-					_log.warning(
-						"MAINTENANCE SQLite checkpoint incomplete busy=%s log_frames=%s checkpointed_frames=%s",
-						busy,
-						log_frames,
-						checkpointed_frames,
-					)
-
-			await db.execute("ANALYZE")
-			await db.execute("PRAGMA optimize")
-			await db.commit()
-
-			_log.info("MAINTENANCE SQLite maintenance completed (RESTART checkpoint)")
+		await asyncio.to_thread(_sqlite_maintenance_sync, db_path)
+		_log.info("MAINTENANCE SQLite maintenance completed (RESTART checkpoint)")
 	except Exception:
 		_log.exception("MAINTENANCE SQLite maintenance failed")
 		raise
+
+
+def _sqlite_integrity_check_sync(db_path: str) -> tuple[str, ...]:
+	with closing(_open(db_path)) as db:
+		return check_connection(db, max_errors=1).integrity_errors
 
 
 async def sqlite_integrity_check() -> None:
@@ -87,48 +104,20 @@ async def sqlite_integrity_check() -> None:
 	db_path = _ensure_db_exists("integrity_check")
 	if db_path is None:
 		return
-
 	try:
-		async with aiosqlite.connect(db_path, timeout=_SQLITE_BUSY_TIMEOUT_SECONDS) as db:
-			cursor = await db.execute("PRAGMA integrity_check")
-			try:
-				result = await cursor.fetchone()
-			finally:
-				await cursor.close()
-
-			if result and result[0] == "ok":
-				_log.info("MAINTENANCE SQLite integrity check passed")
-			else:
-				failure_msg = result[0] if result else "unknown error"
-				_log.critical("MAINTENANCE SQLite integrity check FAILED: %s", failure_msg)
-				raise RuntimeError(f"SQLite integrity check failed: {failure_msg}")
+		errors = await asyncio.to_thread(_sqlite_integrity_check_sync, db_path)
+		if errors:
+			_log.critical("MAINTENANCE SQLite integrity check FAILED: %s", errors[0])
+			raise RuntimeError(f"SQLite integrity check failed: {errors[0]}")
+		_log.info("MAINTENANCE SQLite integrity check passed")
 	except Exception:
 		_log.exception("MAINTENANCE SQLite integrity check error")
 		raise
 
 
-async def tsdb_retention_cleanup() -> None:
-	"""Purge expired time-series data with the same retention plan as ``maintain_tsdb``.
-
-	A failed retention read aborts the run without deleting anything.
-	"""
-	from ..db import tsdb
-	from .db_inputs import read_tsdb_retention_plan_sync
-
-	cfg = get_config()
-	tsdb_dir = Path(cfg.tsdb_dir)
-	if not await asyncio.to_thread(tsdb_dir.exists):
-		return
-	try:
-		retention_days, synthetic_retention = await asyncio.to_thread(read_tsdb_retention_plan_sync, cfg.db_path)
-		stats = await asyncio.to_thread(tsdb.run_maintenance, tsdb_dir, retention_days, synthetic_retention)
-		if stats.get("pruned", 0) > 0:
-			_log.info("MAINTENANCE TSDB retention cleanup: pruned %d series (total series: %d)", stats["pruned"], stats["series"])
-		else:
-			_log.debug("MAINTENANCE TSDB retention cleanup: no expired data")
-	except Exception:
-		_log.exception("MAINTENANCE TSDB retention cleanup failed")
-		raise
+def _cleanup_stale_sessions_sync(db_path: str, now_iso: str) -> int:
+	with closing(_open(db_path)) as db:
+		return db.execute("DELETE FROM auth_tokens WHERE expires_at < ?", (now_iso,)).rowcount
 
 
 async def cleanup_stale_sessions() -> None:
@@ -136,19 +125,11 @@ async def cleanup_stale_sessions() -> None:
 	db_path = _ensure_db_exists("session_cleanup")
 	if db_path is None:
 		return
-
 	try:
-		async with aiosqlite.connect(db_path, timeout=_SQLITE_BUSY_TIMEOUT_SECONDS) as db:
-			now_iso = datetime.now(UTC).isoformat()
-			cursor = await db.execute("DELETE FROM auth_tokens WHERE expires_at < ?", (now_iso,))
-			try:
-				deleted = cursor.rowcount
-			finally:
-				await cursor.close()
-			await db.commit()
-
-			if deleted > 0:
-				_log.info("MAINTENANCE cleaned up %d expired auth tokens", deleted)
+		now_iso = datetime.now(UTC).isoformat()
+		deleted = await asyncio.to_thread(_cleanup_stale_sessions_sync, db_path, now_iso)
+		if deleted > 0:
+			_log.info("MAINTENANCE cleaned up %d expired auth tokens", deleted)
 	except Exception:
 		_log.exception("MAINTENANCE auth token cleanup failed")
 		raise
@@ -169,34 +150,24 @@ async def cleanup_expired_passkey_challenges() -> None:
 	db_path = _ensure_db_exists("passkey_challenge_cleanup")
 	if db_path is None:
 		return
-
 	cutoff = time.time()
 	try:
-		async with aiosqlite.connect(db_path, timeout=_SQLITE_BUSY_TIMEOUT_SECONDS) as db:
-			total_deleted = 0
-			while True:
-				cursor = await db.execute(
-					"""
-                    DELETE FROM passkey_challenges
-                    WHERE challenge IN (
-                        SELECT challenge FROM passkey_challenges
-                        WHERE expires_at <= ?
-                        LIMIT ?
-                    )
-                    """,
-					(cutoff, _CLEANUP_BATCH_SIZE),
-				)
-				try:
-					deleted = cursor.rowcount
-				finally:
-					await cursor.close()
-				await db.commit()
-				total_deleted += deleted
-				if deleted < _CLEANUP_BATCH_SIZE:
-					break
-
-			if total_deleted > 0:
-				_log.info("MAINTENANCE cleaned up %d expired passkey challenges", total_deleted)
+		total_deleted = await asyncio.to_thread(
+			_delete_in_batches,
+			db_path,
+			"""
+			DELETE FROM passkey_challenges
+			WHERE challenge IN (
+				SELECT challenge FROM passkey_challenges
+				WHERE expires_at <= ?
+				LIMIT ?
+			)
+			""",
+			(cutoff,),
+			_CLEANUP_BATCH_SIZE,
+		)
+		if total_deleted > 0:
+			_log.info("MAINTENANCE cleaned up %d expired passkey challenges", total_deleted)
 	except Exception:
 		_log.exception("MAINTENANCE passkey challenge cleanup failed")
 		raise
@@ -215,34 +186,24 @@ async def cleanup_login_attempts() -> None:
 	db_path = _ensure_db_exists("login_attempts_cleanup")
 	if db_path is None:
 		return
-
 	cutoff_iso = (datetime.now(UTC) - timedelta(days=2)).isoformat()
 	try:
-		async with aiosqlite.connect(db_path, timeout=_SQLITE_BUSY_TIMEOUT_SECONDS) as db:
-			total_deleted = 0
-			while True:
-				cursor = await db.execute(
-					"""
-                    DELETE FROM login_attempts
-                    WHERE id IN (
-                        SELECT id FROM login_attempts
-                        WHERE last_attempt_at < ?
-                        LIMIT 1000
-                    )
-                    """,
-					(cutoff_iso,),
-				)
-				try:
-					deleted = cursor.rowcount
-				finally:
-					await cursor.close()
-				await db.commit()
-				total_deleted += deleted
-				if deleted < 1000:
-					break
-
-			if total_deleted > 0:
-				_log.info("MAINTENANCE cleaned up %d stale login-attempt rows", total_deleted)
+		total_deleted = await asyncio.to_thread(
+			_delete_in_batches,
+			db_path,
+			"""
+			DELETE FROM login_attempts
+			WHERE id IN (
+				SELECT id FROM login_attempts
+				WHERE last_attempt_at < ?
+				LIMIT ?
+			)
+			""",
+			(cutoff_iso,),
+			_CLEANUP_BATCH_SIZE,
+		)
+		if total_deleted > 0:
+			_log.info("MAINTENANCE cleaned up %d stale login-attempt rows", total_deleted)
 	except Exception:
 		_log.exception("MAINTENANCE login attempt cleanup failed")
 		raise
@@ -257,34 +218,24 @@ async def cleanup_acked_node_commands() -> None:
 	db_path = _ensure_db_exists("node_commands_cleanup")
 	if db_path is None:
 		return
-
 	cutoff_iso = (datetime.now(UTC) - timedelta(days=30)).isoformat()
 	try:
-		async with aiosqlite.connect(db_path, timeout=_SQLITE_BUSY_TIMEOUT_SECONDS) as db:
-			total_deleted = 0
-			while True:
-				cursor = await db.execute(
-					"""
-                    DELETE FROM node_commands
-                    WHERE id IN (
-                        SELECT id FROM node_commands
-                        WHERE acked_at IS NOT NULL AND acked_at < ?
-                        LIMIT 1000
-                    )
-                    """,
-					(cutoff_iso,),
-				)
-				try:
-					deleted = cursor.rowcount
-				finally:
-					await cursor.close()
-				await db.commit()
-				total_deleted += deleted
-				if deleted < 1000:
-					break
-
-			if total_deleted > 0:
-				_log.info("MAINTENANCE cleaned up %d acknowledged node commands", total_deleted)
+		total_deleted = await asyncio.to_thread(
+			_delete_in_batches,
+			db_path,
+			"""
+			DELETE FROM node_commands
+			WHERE id IN (
+				SELECT id FROM node_commands
+				WHERE acked_at IS NOT NULL AND acked_at < ?
+				LIMIT ?
+			)
+			""",
+			(cutoff_iso,),
+			_CLEANUP_BATCH_SIZE,
+		)
+		if total_deleted > 0:
+			_log.info("MAINTENANCE cleaned up %d acknowledged node commands", total_deleted)
 	except Exception:
 		_log.exception("MAINTENANCE node command cleanup failed")
 		raise

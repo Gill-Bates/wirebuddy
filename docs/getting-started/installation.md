@@ -85,6 +85,7 @@ For development or non-Docker deployments.
 ### Prerequisites
 
 - Python 3.14+
+- SQLite 3.46.1 or newer (WireBuddy refuses to start on an older version)
 - pip and venv
 - System dependencies:
   - WireGuard tools (`wg`, `wg-quick`)
@@ -148,7 +149,7 @@ source .venv/bin/activate
 pip install .
 ```
 
-Six dependencies are private `gillbates-*` packages from
+Some dependencies are private `gillbates-*` packages from
 `Gill-Bates/python-libraries`, pinned by git tag. The install needs git and read
 access to that repository (see [Development Setup](../development/setup.md#install-dependencies));
 without it, use the Docker image.
@@ -346,6 +347,7 @@ If you're running a firewall, you need to allow:
 - **Port 8000/tcp** - Web interface (or your custom port)
 - **Port 51820/udp** - WireGuard (default, adjust per interface)
 - **Port 53/udp** - DNS (if using WireBuddy as DNS server)
+- **Port 80/tcp** - Let's Encrypt validation (only if you request certificates)
 
 === "UFW"
     ```bash

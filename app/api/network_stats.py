@@ -2,6 +2,7 @@
 #
 # app/api/network_stats.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Network interface statistics API for real-time bandwidth monitoring.
@@ -32,11 +33,9 @@ _log = logging.getLogger(__name__)
 
 router = APIRouter(tags=["network"])
 
-__all__ = ["NETWORK_STATS_KEY", "router", "sample_network_stats"]
+__all__ = ["router", "sample_network_stats"]
 
 # TSDB synthetic key for network stats
-NETWORK_STATS_KEY = "__network_stats__"
-NETWORK_STATS_RETENTION_DAYS = 7  # 7 days default retention
 
 # Time range mapping for history queries
 NETWORK_RANGE_TO_HOURS = {
@@ -298,42 +297,37 @@ async def get_network_stats(
 
 
 def sample_network_stats(tsdb_dir: Path) -> int:
-	"""Sample current network stats and persist to TSDB.
+	"""Sample current network stats and persist them to the network store.
 
-	Called by scheduled task every 30 seconds. Stores combined rate
-	(rx_rate + tx_rate) per interface as metric: `iface_{name}`.
+	Called by the scheduled task every 30 seconds. Writes the ``rx``, ``tx``
+	and combined ``total`` rate of every interface as gauge series
+	``net/<interface>/<metric>``.
 
 	Returns:
-	    Number of points written.
+	    Number of interfaces written.
 	"""
 	from ..db import tsdb
 
 	# Get raw stats without visibility filter for persistence
-	data = _get_all_interface_stats(wg_visibility=None)
-	interfaces = data.get("interfaces", [])
-
-	points = 0
+	interfaces = _get_all_interface_stats(wg_visibility=None).get("interfaces", [])
+	sampled_at = datetime.now(UTC)
+	batch: dict[tuple[str, tsdb.SeriesKind], list[tuple[datetime, float]]] = {}
+	written = 0
 	for iface in interfaces:
-		name = iface["name"]
 		rx_rate = iface.get("rx_rate", 0)
 		tx_rate = iface.get("tx_rate", 0)
-		total_rate = rx_rate + tx_rate
+		values = {"rx": rx_rate, "tx": tx_rate, "total": rx_rate + tx_rate}
+		try:
+			names = {metric: tsdb.net_series_name(iface["name"], metric) for metric in values}
+		except ValueError:
+			_log.warning("NETWORK_STATS_SAMPLE skipped interface with an unusable name")
+			continue
+		for metric, value in values.items():
+			batch[(names[metric], tsdb.SeriesKind.GAUGE)] = [(sampled_at, round(value, 1))]
+		written += 1
 
-		metric_name = f"iface_{name}"
-		tsdb.append_point(
-			tsdb_dir,
-			peer_key=NETWORK_STATS_KEY,
-			metric=metric_name,
-			value={
-				"rx": round(rx_rate, 1),
-				"tx": round(tx_rate, 1),
-				"total": round(total_rate, 1),
-			},
-			retention_days=NETWORK_STATS_RETENTION_DAYS,
-		)
-		points += 1
-
-	return points
+	tsdb.write_many(tsdb_dir, tsdb.Store.NETWORK, batch)
+	return written
 
 
 @router.get("/network/stats/history")
@@ -374,30 +368,37 @@ async def get_network_stats_history(
 	# plus headroom. A fixed 7200 silently truncated 7d to ~2.5 days.
 	point_limit = min(hours * 120 + 120, 21_000)
 
-	# Query TSDB
-	metric_name = f"iface_{interface}"
+	end = datetime.now(UTC) + timedelta(seconds=1)
 
 	def query_history():
 		try:
-			points = tsdb.query(
-				cfg.tsdb_dir,
-				peer_key=NETWORK_STATS_KEY,
-				metric=metric_name,
-				since=since,
-				limit=point_limit,
-			)
-			return [
-				{
-					"ts": pt.ts.isoformat(),
-					"rx": pt.value.get("rx", 0) if isinstance(pt.value, dict) else 0,
-					"tx": pt.value.get("tx", 0) if isinstance(pt.value, dict) else 0,
-					"total": pt.value.get("total", 0) if isinstance(pt.value, dict) else pt.value,
-				}
-				for pt in points
-			]
+			series = {
+				metric: tsdb.read_points(
+					cfg.tsdb_dir,
+					tsdb.Store.NETWORK,
+					tsdb.net_series_name(interface, metric),
+					since,
+					end,
+					limit=point_limit,
+				)
+				for metric in ("rx", "tx", "total")
+			}
 		except Exception as e:
 			_log.warning("Failed to query network stats history: %s", e)
 			return []
+		by_ts: dict[int, dict[str, float]] = {}
+		for metric, pts in series.items():
+			for pt in pts:
+				by_ts.setdefault(pt.ts, {})[metric] = pt.value
+		return [
+			{
+				"ts": tsdb.from_us(ts_us).isoformat(),
+				"rx": values.get("rx", 0),
+				"tx": values.get("tx", 0),
+				"total": values.get("total", 0),
+			}
+			for ts_us, values in sorted(by_ts.items())
+		]
 
 	points = await run_in_threadpool(query_history)
 

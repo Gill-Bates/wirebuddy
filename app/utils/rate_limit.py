@@ -2,6 +2,7 @@
 #
 # app/utils/rate_limit.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Dependency-free in-memory rate limiting for FastAPI routes.

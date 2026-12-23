@@ -2,6 +2,7 @@
 #
 # tests/test_geo_inflight_cleanup.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Cancelled GeoIP lookups must not pin an IP in the in-flight dedup map.
@@ -24,7 +25,6 @@ _IP = "198.51.100.7"
 
 def _clear_state() -> None:
 	geo._geo_inflight.clear()
-	geo._geo_cache.clear()
 
 
 def test_cancelled_lookup_clears_inflight_and_does_not_deadlock():
@@ -64,7 +64,7 @@ def test_cancelled_lookup_clears_inflight_and_does_not_deadlock():
 	asyncio.run(_run())
 
 
-def test_successful_lookup_caches_and_clears_inflight():
+def test_successful_lookup_clears_inflight():
 	async def _run() -> None:
 		_clear_state()
 		geo.lookup_ip = lambda ip: {"country": "DE"}  # type: ignore[assignment]
@@ -73,6 +73,5 @@ def test_successful_lookup_caches_and_clears_inflight():
 		assert result_ip == _IP
 		assert info == {"country": "DE"}
 		assert _IP not in geo._geo_inflight
-		assert _IP in geo._geo_cache
 
 	asyncio.run(_run())

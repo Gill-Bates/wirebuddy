@@ -1,5 +1,5 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-21 | Updated: 2026-11-22 -->
+<!-- Generated: 2026-09-21 | Updated: 2026-12-22 -->
 
 # dns
 
@@ -19,7 +19,7 @@ Integrated Unbound DNS ad-blocker: Unbound configuration and process supervision
 | `ingestion_daemon.py` | `run_dns_ingestion` orchestrator with queue-pressure monitoring |
 | `ingestion_tailer.py` | `UnboundLogTailer` with offset tracking and crash recovery |
 | `ingestion_parser.py` | `parse_unbound_line` into `DnsQueryPoint` |
-| `ingestion_writer.py` | `DnsTsdbWriter` batching to TSDB and `read_recent_queries` |
+| `ingestion_writer.py` | `DnsTsdbWriter`: query-log day files plus per-minute counts (`dns/queries_total`, `dns/queries_blocked`) in the DNS store; `read_recent_queries` |
 | `ingestion_retention.py` | DNS log retention normalization and enforcement |
 
 ## For AI Agents
@@ -42,9 +42,9 @@ Integrated Unbound DNS ad-blocker: Unbound configuration and process supervision
 ## Dependencies
 
 ### Internal
-- `app/db` (settings, tsdb), `app/utils` (binaries, config, network, subprocess); consumed by `app/api/dns.py`.
+- `app/db` (tsdb), `app/utils` (binaries, config, network, subprocess); consumed by `app/api/dns.py`.
 
 ### External
-- Unbound, httpx for downloads, stdlib asyncio.
+- Unbound, httpx2 for downloads, stdlib asyncio.
 
 <!-- MANUAL: Any manually added notes below this line are preserved on regeneration -->

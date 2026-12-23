@@ -2,6 +2,7 @@
 #
 # app/api/nodes_sync.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Node synchronisation API — endpoints called by remote nodes.
@@ -28,21 +29,20 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from gillbates_country_flags import normalize_country_code
-from pydantic import BaseModel, Field, JsonValue
+from pydantic import BaseModel, Field, JsonValue, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from ..api.auth import _is_https, _is_loopback_peer
 from ..api.response import ok_response
-from ..api.speedtest import SPEEDTEST_TSDB_KEY, SPEEDTEST_TSDB_METRIC
 from ..api.sse import format_sse_close, format_sse_event, format_sse_keepalive
 from ..api.wireguard_utils import generate_keypair, run_wg_command
-from ..db import tsdb
+from ..db import speedtest_series, tsdb
 from ..db.sqlite_interfaces import list_interfaces
 from ..db.sqlite_nodes import (
 	ack_node_command as db_ack_node_command,
@@ -76,10 +76,11 @@ from ..db.sqlite_runtime import thread_connection, transaction
 from ..db.sqlite_settings import get_gui_https_enabled, set_node_speedtest_last_result
 from ..node import notifier as node_notifier
 from ..node.events import NodeCommandPayload, NodeCommandType, SpeedtestProgressPayload
+from ..utils.backup_lock import BackupLockBusyError, acquire_restore_read_guard
 from ..utils.config import MTLS_PROXIES_ENV, get_config, get_mtls_proxy_networks
 from ..utils.crypto import hash_token, new_token
-from ..utils.deps import get_conn, get_tsdb_dir
-from ..utils.enrollment_keys import EnrollmentKeyError, record_v1_use, verify_any
+from ..utils.deps import get_conn, get_tsdb_dir, request_connection
+from ..utils.enrollment_keys import EnrollmentKeyError, verify_token
 from ..utils.node_token import get_cert_fingerprint
 from ..utils.rate_limit import rate_limit
 from ..utils.socket_peer import socket_peer_ip
@@ -89,7 +90,8 @@ _log = logging.getLogger(__name__)
 
 router = APIRouter(tags=["nodes-sync"])
 
-_SSE_CONNECTED_DB_UPDATE_INTERVAL_S = 60.0
+# Below the 25 s keepalive so every keepalive refreshes the stamp read with a 45 s window.
+_SSE_CONNECTED_DB_UPDATE_INTERVAL_S = 20.0
 _NODE_RATE_LIMIT_POLL = "600/minute"
 _NODE_RATE_LIMIT_EVENTS = "300/minute"
 _NODE_RATE_LIMIT_PROGRESS = "1800/minute"
@@ -228,11 +230,19 @@ async def _run_with_short_lived_conn[T](
 	*args: Any,
 	**kwargs: Any,
 ) -> T:
-	"""Run a DB operation in a thread using a short-lived connection."""
+	"""Run a DB operation in a thread using a short-lived connection.
+
+	Raises:
+		HTTPException: 503 while a backup restore holds the database.
+	"""
 
 	def _exec():
-		with thread_connection(db_path) as thread_conn:
-			return fn(thread_conn, *args, **kwargs)
+		try:
+			# Unguarded, connect() could recreate the database file a restore moved aside.
+			with acquire_restore_read_guard(db_path.parent), thread_connection(db_path) as thread_conn:
+				return fn(thread_conn, *args, **kwargs)
+		except BackupLockBusyError as exc:
+			raise HTTPException(status_code=503, detail="Backup restore in progress", headers={"Retry-After": "30"}) from exc
 
 	return await run_in_threadpool(_exec)
 
@@ -363,21 +373,14 @@ def _write_peer_traffic_metric(tsdb_dir: Path, data: dict[str, Any], at: datetim
 	parsed = PeerTrafficMetricData.model_validate(data)
 	if parsed.rx_bytes <= 0 and parsed.tx_bytes <= 0:
 		return 0
-	tsdb.append_point(
+	return tsdb.write_many(
 		tsdb_dir,
-		peer_key=parsed.public_key,
-		metric="rx_bytes",
-		value=parsed.rx_bytes,
-		at=at,
+		tsdb.Store.METRICS,
+		{
+			(tsdb.peer_series_name(parsed.public_key, "rx_bytes"), tsdb.SeriesKind.COUNTER): [(at, parsed.rx_bytes)],
+			(tsdb.peer_series_name(parsed.public_key, "tx_bytes"), tsdb.SeriesKind.COUNTER): [(at, parsed.tx_bytes)],
+		},
 	)
-	tsdb.append_point(
-		tsdb_dir,
-		peer_key=parsed.public_key,
-		metric="tx_bytes",
-		value=parsed.tx_bytes,
-		at=at,
-	)
-	return 2
 
 
 def _write_peer_handshake_metric(tsdb_dir: Path, data: dict[str, Any], at: datetime) -> int:
@@ -385,14 +388,13 @@ def _write_peer_handshake_metric(tsdb_dir: Path, data: dict[str, Any], at: datet
 	parsed = PeerHandshakeMetricData.model_validate(data)
 	if not parsed.latest_handshake or not is_plausible_handshake(parsed.latest_handshake):
 		return 0
-	tsdb.append_point(
+	return tsdb.write_points(
 		tsdb_dir,
-		peer_key=parsed.public_key,
-		metric="latest_handshake",
-		value=parsed.latest_handshake,
-		at=at,
+		tsdb.Store.METRICS,
+		tsdb.peer_series_name(parsed.public_key, "latest_handshake"),
+		[(at, parsed.latest_handshake)],
+		tsdb.SeriesKind.GAUGE,
 	)
-	return 1
 
 
 _METRIC_WRITERS: dict[str, Callable[[Path, dict[str, Any], datetime], int]] = {
@@ -565,6 +567,15 @@ def get_current_node(
 	return node
 
 
+def get_current_node_without_connection(
+	request: Request,
+	authorization: str = Header(..., alias="Authorization"),
+) -> sqlite3.Row:
+	"""Node auth for long-lived streams: a connection held that long would block a restore."""
+	with request_connection(request) as conn:
+		return get_current_node(request, authorization, conn)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Request Models
 # ─────────────────────────────────────────────────────────────────────────────
@@ -573,7 +584,7 @@ def get_current_node(
 class EnrollRequest(BaseModel):
 	"""Node enrollment payload."""
 
-	enrollment_token: str = Field(..., max_length=2048, description="The base64url enrollment token from master")
+	enrollment_token: str = Field(..., max_length=2048, description="The enrollment token from master")
 	cert_pem: str = Field(..., max_length=16384, description="PEM-encoded self-signed node certificate")
 
 
@@ -631,14 +642,12 @@ async def enroll_node_endpoint(
 	"""
 	cfg = get_config()
 
-	# Verify token (v1 HMAC or v2 Ed25519, decided by the token prefix)
 	try:
-		payload, token_ver = await run_in_threadpool(
-			verify_any,
+		payload = await run_in_threadpool(
+			verify_token,
 			conn,
 			body.enrollment_token,
 			cfg.secret_key,
-			accept_v1=cfg.enrollment_accept_v1,
 		)
 	except ValueError as exc:
 		raise HTTPException(status_code=401, detail=str(exc)) from exc
@@ -711,9 +720,6 @@ async def enroll_node_endpoint(
 		keypairs,
 		session_secret,
 	)
-	# Count v1 use only for an accepted enrollment, not for rejected requests.
-	if token_ver == 1:
-		await run_in_threadpool(record_v1_use, conn, node_id)
 
 	# Add tunnel peer to master's WireGuard (outside transaction)
 	warning_msg = None
@@ -974,10 +980,8 @@ def _process_heartbeat_locked(
 			# Idempotent ingestion: checkpoint after each metric so a
 			# retry after a mid-batch failure re-sends only the unconfirmed
 			# tail. The node ACK-deletes the confirmed prefix via acked_seq.
-			# Residual duplicate window: a crash strictly between the two
-			# append_point() calls of one peer_traffic metric can re-write that
-			# single metric's points on retry; the JSONL TSDB has no dedup key
-			# and adding one is out of scope for this fix.
+			# A retried metric rewrites the same (series, timestamp) points, so a
+			# repeat after a crash cannot double-count.
 			points_written = 0
 			if allowed_keys is None:
 				allowed_keys = get_node_peer_public_keys(conn, node_id)
@@ -1064,7 +1068,7 @@ def get_config_endpoint(
 			node_id,
 			version[:16] if version else "none",
 		)
-		return ok_response(data={"config_version": node["config_version"]}, message="Config unchanged")
+		return ok_response(data=None, message="Config unchanged")
 
 	config = get_node_config(conn, node["id"])
 	peer_count = len(config.get("peers", []))
@@ -1081,7 +1085,7 @@ def get_config_endpoint(
 @router.get("/events", dependencies=[Depends(rate_limit(_NODE_RATE_LIMIT_EVENTS))])
 async def node_events(
 	request: Request,
-	node: sqlite3.Row = Depends(get_current_node),
+	node: sqlite3.Row = Depends(get_current_node_without_connection),
 ):
 	"""Server-Sent Events stream for real-time node commands.
 
@@ -1151,6 +1155,9 @@ async def node_events(
 					yield event
 					break
 				yield event
+		except HTTPException:
+			# A restore owns the database; the node reconnects afterwards.
+			yield format_sse_close()
 		finally:
 			# Clear SSE connection status on disconnect (short-lived connection)
 			try:
@@ -1231,7 +1238,7 @@ async def ack_node_command_endpoint(
 class SpeedtestSubmission(BaseModel):
 	"""Speedtest result submitted by a node."""
 
-	status: str = Field(..., max_length=16, description="Result status: ok | error")
+	status: Literal["ok", "error"] = Field(..., description="Result status")
 	server: str | None = Field(None, max_length=256, description="Speedtest server name")
 	server_url: str | None = Field(
 		None,
@@ -1243,7 +1250,23 @@ class SpeedtestSubmission(BaseModel):
 	upload_mbit: float | None = Field(None, ge=0, le=100000, description="Upload speed in Mbit/s")
 	rtt_ms: float | None = Field(None, ge=0, le=10000, description="Round-trip time in ms")
 	jitter_ms: float | None = Field(None, ge=0, le=10000, description="Jitter in ms")
+	server_city: str | None = Field(None, max_length=128, description="Server city (GeoIP)")
+	server_asn: int | None = Field(None, ge=1, le=4294967295, description="Server autonomous system number")
+	server_as_org: str | None = Field(None, max_length=256, description="Server AS organization")
+	tls_version: str | None = Field(None, max_length=32, description="TLS version of the measurement connection")
+	tls_cipher: str | None = Field(None, max_length=128, description="TLS cipher of the measurement connection")
 	reason: str | None = Field(None, max_length=512, description="Error reason if status=error")
+
+	@model_validator(mode="after")
+	def validate_success_result(self) -> SpeedtestSubmission:
+		if self.status == "ok":
+			if self.download_mbit is None or self.download_mbit <= 0:
+				raise ValueError("Successful speedtests require positive download_mbit")
+			if self.upload_mbit is None or self.upload_mbit <= 0:
+				raise ValueError("Successful speedtests require positive upload_mbit")
+			if self.rtt_ms is None or self.jitter_ms is None:
+				raise ValueError("Successful speedtests require rtt_ms and jitter_ms")
+		return self
 
 
 @router.post("/speedtest", dependencies=[Depends(rate_limit(_NODE_RATE_LIMIT_POLL))])
@@ -1253,7 +1276,7 @@ def submit_node_speedtest(
 	conn: sqlite3.Connection = Depends(get_conn),
 	tsdb_dir: Path = Depends(get_tsdb_dir),
 ):
-	"""Receive speedtest result from a node and persist to TSDB.
+	"""Receive speedtest result from a node and persist its numeric fields as time series.
 
 	The result is tagged with node_id to distinguish from master speedtests.
 	"""
@@ -1288,10 +1311,14 @@ def submit_node_speedtest(
 		result["jitter_ms"] = round(body.jitter_ms, 2)
 	if body.server:
 		result["server"] = body.server
+	for key in ("server_city", "server_asn", "server_as_org", "tls_version", "tls_cipher"):
+		value = getattr(body, key)
+		if value is not None:
+			result[key] = value
 
 	# Resolve country_code: prefer submitted value, otherwise use a hostname ccTLD hint.
 	# Needed: nodes load no GeoIP data and older nodes send no code at all.
-	country_code = (body.country_code or "").strip().lower() or None
+	country_code = normalize_country_code((body.country_code or "").strip())
 	if not country_code and body.server_url:
 		country_code = _resolve_country_from_url(body.server_url)
 	if country_code:
@@ -1308,12 +1335,7 @@ def submit_node_speedtest(
 
 	# Persist to TSDB
 	try:
-		tsdb.append_point(
-			tsdb_dir,
-			peer_key=SPEEDTEST_TSDB_KEY,
-			metric=SPEEDTEST_TSDB_METRIC,
-			value=result,
-		)
+		speedtest_series.write_result(tsdb_dir, node_id, body.model_dump(), utcnow())
 	except Exception as exc:
 		_log.error("Failed to persist node speedtest: %s", exc)
 		raise HTTPException(status_code=500, detail="Failed to persist speedtest result") from exc

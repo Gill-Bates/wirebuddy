@@ -2,6 +2,7 @@
 #
 # tests/test_logging_cleanup.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Characterize logging normalization in app.utils.logging_setup."""
@@ -13,36 +14,10 @@ import pytest
 from app.utils import logging_setup
 
 
-@pytest.mark.parametrize(
-	("message", "expected"),
-	[
-		("executing built-in method commit of sqlite3.Connection", "committing SQLite transaction"),
-		("operation built-in method fetchall of sqlite3.Cursor completed", "SQLite rows fetched"),
-		("executing future_operation", "running SQLite background operation"),
-		("operation future_operation completed", "SQLite background operation completed"),
-		("returning exception database locked", "SQLite background operation failed: database locked"),
-		("unrecognized message", "unrecognized message"),
-		("", ""),
-	],
-)
-def test_humanization_preserves_known_unknown_and_error_messages(message, expected):
-	assert logging_setup._humanize_aiosqlite_message(message) == expected
-
-
-def test_aiosqlite_filter_rewrites_only_aiosqlite_once():
-	flt = logging_setup._AiosqliteFilter()
-	record = logging.LogRecord("aiosqlite", logging.DEBUG, __file__, 1, "executing %s", ("future_operation",), None)
-	assert flt.filter(record)
-	assert record.getMessage() == "running SQLite background operation"
-	assert record.levelname == "DEBUG"
-	assert flt.filter(record)
-	assert record.getMessage() == "running SQLite background operation"
-
-
 def test_setup_logging_attaches_filters_once():
 	logging_setup.setup_logging("INFO")
 	logging_setup.setup_logging("INFO")
-	filters = [f for f in logging.getLogger("aiosqlite").filters if isinstance(f, logging_setup._AiosqliteFilter)]
+	filters = [f for f in logging.getLogger("uvicorn.access").filters if isinstance(f, logging_setup._StaticFileAccessFilter)]
 	assert len(filters) == 1
 
 

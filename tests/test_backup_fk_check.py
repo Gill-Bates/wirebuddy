@@ -2,6 +2,7 @@
 #
 # tests/test_backup_fk_check.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Foreign-key validation for backup validate + restore (P3.3).
@@ -73,3 +74,48 @@ def test_restore_rejects_orphaned_reference_and_rolls_back(tmp_path: Path) -> No
 		assert conn.execute("SELECT COUNT(*) FROM child").fetchone()[0] == 0
 	finally:
 		conn.close()
+
+
+@pytest.mark.parametrize("failing_call", [1, 2])
+def test_failed_move_aside_keeps_the_live_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing_call: int) -> None:
+	real_replace = Path.replace
+	calls = 0
+
+	def flaky(source: Path, target: Path) -> None:
+		nonlocal calls
+		calls += 1
+		if calls == failing_call:
+			raise OSError("disk error")
+		real_replace(source, target)
+
+	data_dir = tmp_path / "data"
+	data_dir.mkdir()
+	live_db = data_dir / "wirebuddy.db"
+	live_db.write_bytes(b"original")
+	live_db.with_name("wirebuddy.db-wal").write_bytes(b"wal")
+	monkeypatch.setattr(Path, "replace", flaky)
+
+	with pytest.raises(HTTPException):
+		backup._apply_restored_backup(data_dir, live_db, tmp_path, _SCHEMA, _VALID_DATA)
+
+	assert live_db.read_bytes() == b"original"
+	assert live_db.with_name("wirebuddy.db-wal").read_bytes() == b"wal"
+
+
+def test_failed_metrics_move_keeps_the_live_metrics(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	real_replace = Path.replace
+	data_dir = tmp_path / "data"
+	(data_dir / "metrics").mkdir(parents=True)
+	(data_dir / "metrics" / "marker").write_bytes(b"original")
+
+	def refuse_metrics(source: Path, target: Path) -> None:
+		if source == data_dir / "metrics":
+			raise OSError("cross-device")
+		real_replace(source, target)
+
+	monkeypatch.setattr(Path, "replace", refuse_metrics)
+
+	with pytest.raises(HTTPException):
+		backup._apply_restored_backup(data_dir, data_dir / "wirebuddy.db", tmp_path, _SCHEMA, _VALID_DATA, restore_metrics=True)
+
+	assert (data_dir / "metrics" / "marker").read_bytes() == b"original"

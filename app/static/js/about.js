@@ -1,6 +1,7 @@
 //
 // app/static/js/about.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 (function () {
@@ -29,6 +30,33 @@
         return match[1].split('.').map((part) => Number.parseInt(part, 10) || 0);
     }
 
+    function parsePrerelease(version) {
+        const match = typeof version === 'string' ? version.trim().replace(/^v/i, '').match(/^\d+(?:\.\d+)*-([0-9A-Za-z.-]+)/) : null;
+        return match ? match[1].split('.') : null;
+    }
+
+    function comparePrerelease(a, b) {
+        // SemVer: a final release outranks any of its prereleases.
+        if (!a && !b) return 0;
+        if (!a) return 1;
+        if (!b) return -1;
+        for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+            if (a[i] === undefined) return -1;
+            if (b[i] === undefined) return 1;
+            const na = /^\d+$/.test(a[i]);
+            const nb = /^\d+$/.test(b[i]);
+            if (na && nb) {
+                const diff = Number.parseInt(a[i], 10) - Number.parseInt(b[i], 10);
+                if (diff) return diff > 0 ? 1 : -1;
+            } else if (na !== nb) {
+                return na ? -1 : 1;
+            } else if (a[i] !== b[i]) {
+                return a[i] > b[i] ? 1 : -1;
+            }
+        }
+        return 0;
+    }
+
     function compareVersions(a, b) {
         const pa = parseVersionParts(a);
         const pb = parseVersionParts(b);
@@ -39,7 +67,11 @@
             if (va > vb) return 1;
             if (va < vb) return -1;
         }
-        return 0;
+        return comparePrerelease(parsePrerelease(a), parsePrerelease(b));
+    }
+
+    function isReleaseVersion(version) {
+        return typeof version === 'string' && /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(version);
     }
 
     async function checkForUpdates(force = false, isManualCheck = false) {
@@ -86,15 +118,26 @@
             // Status badge
             const currentVersion = res.current_version || '';
             const latestVersion = res.latest_version || '';
-            const currentIsHigher = latestVersion && compareVersions(currentVersion, latestVersion) > 0;
+            const latestVersionIsValid = isReleaseVersion(latestVersion);
+            const currentIsHigher = latestVersionIsValid && isReleaseVersion(currentVersion) &&
+                compareVersions(currentVersion, latestVersion) > 0;
 
-            if (currentIsHigher) {
+            if (res.error || !latestVersionIsValid || !isReleaseVersion(currentVersion)) {
+                setUpdateStatusBadge(
+                    statusBadge,
+                    'warning',
+                    'error_outline',
+                    null,
+                    'Could not verify the latest version.'
+                );
+                availableSectionEl.classList.add('d-none');
+            } else if (currentIsHigher) {
                 setUpdateStatusBadge(
                     statusBadge,
                     'warning',
                     'warning_amber',
                     null,
-                    'You are currently using a pre-release. This is not recommended for production!'
+                    'This version is newer than the latest published release.'
                 );
                 availableSectionEl.classList.add('d-none');
             } else if (res.update_available) {
@@ -132,7 +175,7 @@
                     res.error.includes('Connection timeout') ||
                     res.error.includes('No address associated');
 
-                if (isManualCheck || !isNetworkError) {
+                if (isManualCheck || !isNetworkError || !latestVersion) {
                     errorEl.classList.remove('d-none');
                     errorTextEl.textContent = res.error;
                 } else {
@@ -146,6 +189,10 @@
             loadingEl.classList.add('d-none');
             resultEl.classList.remove('d-none');
             statusBadge.replaceChildren();
+            availableSectionEl.classList.add('d-none');
+            publishedRow.classList.add('d-none');
+            currentVersionEl.textContent = '–';
+            latestVersionEl.textContent = '–';
 
             // Only show fetch errors on manual check
             if (isManualCheck) {

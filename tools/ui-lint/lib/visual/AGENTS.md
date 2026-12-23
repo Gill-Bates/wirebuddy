@@ -1,16 +1,16 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-21 | Updated: 2026-11-22 -->
+<!-- Generated: 2026-09-21 | Updated: 2026-12-22 -->
 # visual
 
 ## Purpose
 
-Standalone SSIM (structural similarity) image comparison.
+SSIM (structural similarity) image comparison via `ssim.js`.
 
 ## Key Files
 
 | File | Description |
 |---|---|
-| `ssim.mjs` | `computeSSIM` on PNG data (uses `pngjs`) |
+| `ssim.mjs` | `computeSSIM` on PNG data; returns `ssim: null` with an `error` for differing dimensions or a failed load |
 
 ## For AI Agents
 
@@ -26,6 +26,6 @@ Standalone SSIM (structural similarity) image comparison.
 
 ### External
 
-- `pngjs`
+- `pngjs`, `ssim.js`
 
 <!-- MANUAL: Any manually added notes below this line are preserved on regeneration -->

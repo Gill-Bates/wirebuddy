@@ -2,6 +2,7 @@
 #
 # tests/test_peer_runtime_consistency.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """A peer runtime mutation that fails must not be reported as success.
@@ -24,7 +25,7 @@ from fastapi import HTTPException
 
 from app.api import wireguard_peers as wp
 from app.api.wireguard_config import ConfigWriteError
-from app.api.wireguard_isolation import IsolationResult
+from app.api.wireguard_isolation import IsolationResult, apply_client_isolation_runtime
 from app.db.sqlite_interfaces import create_interface
 from app.db.sqlite_peers_mutations import PeerPoolExhaustedError, create_peer
 from app.db.sqlite_settings import set_setting
@@ -136,7 +137,7 @@ def test_create_peer_rolls_back_when_config_write_fails(monkeypatch, threadsafe_
 
 	payload = PeerCreate(name="p1", allowed_ips="10.0.0.0/8", allowed_ips_mode="split", interface="wg0")
 	with pytest.raises(HTTPException) as exc:
-		asyncio.run(wp.create_peer(None, payload, threadsafe_conn, Path("/nonexistent-tsdb"), None))
+		asyncio.run(wp.create_peer(None, payload, threadsafe_conn, Path("/proc/nonexistent-tsdb"), None))
 
 	assert exc.value.status_code == 500
 	assert threadsafe_conn.execute("SELECT COUNT(*) FROM peers").fetchone()[0] == 0
@@ -170,7 +171,7 @@ def test_create_peer_aborts_when_global_psk_cannot_be_decrypted(monkeypatch, thr
 	monkeypatch.setattr(wp, "get_config", lambda request: SimpleNamespace(secret_key="s" * 40))
 	payload = PeerCreate(name="p1", allowed_ips="10.0.0.0/8", allowed_ips_mode="split", interface="wg0")
 	with pytest.raises(HTTPException) as exc:
-		asyncio.run(wp.create_peer(None, payload, threadsafe_conn, Path("/nonexistent-tsdb"), None))
+		asyncio.run(wp.create_peer(None, payload, threadsafe_conn, Path("/proc/nonexistent-tsdb"), None))
 	assert exc.value.status_code == 500
 	assert not any("set" in call for call in wg_calls)
 	assert threadsafe_conn.execute("SELECT COUNT(*) FROM peers").fetchone()[0] == 0
@@ -219,8 +220,8 @@ def test_concurrent_create_with_same_key_keeps_stored_peer_in_runtime(monkeypatc
 
 	async def _both():
 		return await asyncio.gather(
-			wp.create_peer(None, payload, threadsafe_conn, Path("/nonexistent-tsdb"), None),
-			wp.create_peer(None, payload, threadsafe_conn, Path("/nonexistent-tsdb"), None),
+			wp.create_peer(None, payload, threadsafe_conn, Path("/proc/nonexistent-tsdb"), None),
+			wp.create_peer(None, payload, threadsafe_conn, Path("/proc/nonexistent-tsdb"), None),
 			return_exceptions=True,
 		)
 
@@ -360,7 +361,7 @@ def test_concurrent_creates_get_distinct_addresses_and_runtime_matches_db(monkey
 	payload = PeerCreate(name="p", allowed_ips="10.0.0.0/8", allowed_ips_mode="split", interface="wg0")
 
 	async def _many():
-		return await asyncio.gather(*(wp.create_peer(None, payload, threadsafe_conn, Path("/nonexistent-tsdb"), None) for _ in range(5)))
+		return await asyncio.gather(*(wp.create_peer(None, payload, threadsafe_conn, Path("/proc/nonexistent-tsdb"), None) for _ in range(5)))
 
 	asyncio.run(_many())
 	rows = threadsafe_conn.execute("SELECT public_key, peer_address FROM peers").fetchall()
@@ -380,7 +381,7 @@ def test_failed_wg_set_removes_reserved_row(monkeypatch, threadsafe_conn):
 	_patch_create_env(monkeypatch, threadsafe_conn, runtime, wg_fail=True)
 	payload = PeerCreate(name="p", allowed_ips="10.0.0.0/8", allowed_ips_mode="split", interface="wg0")
 	with pytest.raises(HTTPException) as exc:
-		asyncio.run(wp.create_peer(None, payload, threadsafe_conn, Path("/nonexistent-tsdb"), None))
+		asyncio.run(wp.create_peer(None, payload, threadsafe_conn, Path("/proc/nonexistent-tsdb"), None))
 	assert exc.value.status_code == 500
 	assert threadsafe_conn.execute("SELECT COUNT(*) FROM peers").fetchone()[0] == 0
 	assert not runtime
@@ -397,9 +398,9 @@ def test_create_peer_exhausted_pool_returns_409(monkeypatch, threadsafe_conn):
 	runtime: set[str] = set()
 	_patch_create_env(monkeypatch, threadsafe_conn, runtime)
 	payload = PeerCreate(name="p", allowed_ips="10.0.0.0/8", allowed_ips_mode="split", interface="wg0")
-	asyncio.run(wp.create_peer(None, payload, threadsafe_conn, Path("/nonexistent-tsdb"), None))
+	asyncio.run(wp.create_peer(None, payload, threadsafe_conn, Path("/proc/nonexistent-tsdb"), None))
 	with pytest.raises(HTTPException) as exc:
-		asyncio.run(wp.create_peer(None, payload, threadsafe_conn, Path("/nonexistent-tsdb"), None))
+		asyncio.run(wp.create_peer(None, payload, threadsafe_conn, Path("/proc/nonexistent-tsdb"), None))
 	assert exc.value.status_code == 409
 	assert exc.value.detail == "No free peer address available on this interface"
 	assert threadsafe_conn.execute("SELECT COUNT(*) FROM peers").fetchone()[0] == 1
@@ -416,7 +417,7 @@ def test_failed_wg_set_does_not_leak_wg_stderr(monkeypatch, threadsafe_conn):
 	_patch_create_env(monkeypatch, threadsafe_conn, set(), wg_fail=True)
 	payload = PeerCreate(name="p", allowed_ips="10.0.0.0/8", allowed_ips_mode="split", interface="wg0")
 	with pytest.raises(HTTPException) as exc:
-		asyncio.run(wp.create_peer(None, payload, threadsafe_conn, Path("/nonexistent-tsdb"), None))
+		asyncio.run(wp.create_peer(None, payload, threadsafe_conn, Path("/proc/nonexistent-tsdb"), None))
 	assert exc.value.status_code == 500
 	assert exc.value.detail == "Failed to add peer to WireGuard; see server log"
 
@@ -461,7 +462,7 @@ def test_failed_rollback_remove_keeps_row_only_when_runtime_not_provably_clean(m
 		monkeypatch.setattr(wp, "sync_interface_config", _boom)
 	payload = PeerCreate(name="p", allowed_ips="10.0.0.0/8", allowed_ips_mode="split", interface="wg0")
 	with pytest.raises(HTTPException) as exc:
-		asyncio.run(wp.create_peer(None, payload, threadsafe_conn, Path("/nonexistent-tsdb"), None))
+		asyncio.run(wp.create_peer(None, payload, threadsafe_conn, Path("/proc/nonexistent-tsdb"), None))
 	assert exc.value.status_code == 500
 	assert "secret-internal-stderr" not in str(exc.value.detail)
 	clean = runtime_state.startswith("absent")
@@ -472,3 +473,201 @@ def test_failed_rollback_remove_keeps_row_only_when_runtime_not_provably_clean(m
 	else:
 		assert exc.value.detail == "Peer creation failed; cleanup incomplete, see server log"
 	assert threadsafe_conn.execute("SELECT COUNT(*) FROM peers").fetchone()[0] == (0 if clean else 1)
+
+
+def _roaming_env(monkeypatch, conn, *, isolation_ok: bool = True):
+	create_interface(conn, name="wg0", private_key="a" * 44, public_key="b" * 44, address="10.13.13.1/24")
+	runtime: set[str] = set()
+	_patch_create_env(monkeypatch, conn, runtime)
+	calls: dict[str, int] = {"sync": 0, "isolation": 0, "notify": 0}
+
+	async def _isolation(*args, **kwargs):
+		calls["isolation"] += 1
+		return IsolationResult(applied=isolation_ok)
+
+	async def _notify(*args, **kwargs):
+		calls["notify"] += 1
+
+	def _sync(*args, **kwargs):
+		calls["sync"] += 1
+
+	monkeypatch.setattr(wp, "apply_client_isolation_runtime", _isolation)
+	monkeypatch.setattr(wp, "_notify_all_nodes", _notify)
+	monkeypatch.setattr(wp, "sync_interface_config", _sync)
+	return runtime, calls
+
+
+def test_roaming_peer_create_syncs_master_and_notifies_all_nodes(monkeypatch, threadsafe_conn):
+	runtime, calls = _roaming_env(monkeypatch, threadsafe_conn)
+	payload = PeerCreate(name="p", allowed_ips="10.0.0.0/8", allowed_ips_mode="split", interface="wg0", allow_all_nodes=True)
+	asyncio.run(wp.create_peer(None, payload, threadsafe_conn, Path("/proc/nonexistent-tsdb"), None))
+	assert calls == {"sync": 1, "isolation": 1, "notify": 1}
+	assert len(runtime) == 1
+
+
+def test_roaming_peer_create_fails_closed_when_isolation_cannot_be_applied(monkeypatch, threadsafe_conn):
+	runtime, calls = _roaming_env(monkeypatch, threadsafe_conn, isolation_ok=False)
+	payload = PeerCreate(name="p", allowed_ips="10.0.0.0/8", allowed_ips_mode="split", interface="wg0", allow_all_nodes=True)
+	with pytest.raises(HTTPException) as exc:
+		asyncio.run(wp.create_peer(None, payload, threadsafe_conn, Path("/proc/nonexistent-tsdb"), None))
+	assert exc.value.status_code == 500
+	assert threadsafe_conn.execute("SELECT COUNT(*) FROM peers").fetchone()[0] == 0
+	assert not runtime
+	assert calls["notify"] == 0
+
+
+@pytest.mark.parametrize("roaming", [True, False])
+def test_peer_delete_notifies_all_nodes_only_for_roaming_peers(monkeypatch, threadsafe_conn, roaming):
+	runtime, calls = _roaming_env(monkeypatch, threadsafe_conn)
+	payload = PeerCreate(name="p", allowed_ips="10.0.0.0/8", allowed_ips_mode="split", interface="wg0", allow_all_nodes=roaming)
+	created = asyncio.run(wp.create_peer(None, payload, threadsafe_conn, Path("/proc/nonexistent-tsdb"), None))
+	calls["notify"] = 0
+
+	async def _no_dns_cleanup(*args, **kwargs):
+		return 0
+
+	monkeypatch.setattr(wp, "_cleanup_peer_custom_dns_rules", _no_dns_cleanup)
+	monkeypatch.setattr(wp.tsdb, "delete_series_prefix", lambda *a, **k: None)
+	asyncio.run(wp.delete_peer(None, created.data.id, threadsafe_conn, Path("/proc/nonexistent-tsdb"), None))
+	assert threadsafe_conn.execute("SELECT COUNT(*) FROM peers").fetchone()[0] == 0
+	assert not runtime
+	assert calls["notify"] == (1 if roaming else 0)
+
+
+@pytest.mark.parametrize("interfaces, removed", [("", True), ("wg0", False)])
+def test_peer_removal_succeeds_only_when_the_peer_is_absent_from_a_failed_runtime(monkeypatch, interfaces, removed):
+	from app.api import wireguard_peers as wp
+
+	async def run(*args):
+		if args[1] == "set":
+			return 1, "", "No such device"
+		return 0, interfaces if args[2] == "interfaces" else "pub", ""
+
+	monkeypatch.setattr(wp, "run_wg_command", run)
+	assert asyncio.run(wp._remove_peer_from_runtime("wg0", "pub"))[0] is removed
+
+
+def test_unreadable_wg_dump_is_not_booked_as_a_counter_reset(monkeypatch):
+	from app.api import wireguard_stats_geo as geo
+
+	row = dict.fromkeys(("name", "allowed_ips", "peer_address", "interface", "last_client_ip", "last_handshake_at"))
+	row.update(id=1, public_key="pub", is_enabled=1)
+	updates = []
+
+	async def load(_conn):
+		return [row], set()
+
+	async def no_dump():
+		return None
+
+	monkeypatch.setattr(geo, "_load_peers_with_tunnel_ids", load)
+	monkeypatch.setattr(geo, "_get_wg_dump_cached", no_dump)
+	monkeypatch.setattr(geo, "get_cumulative_transfer", lambda _c: {"pub": {"cumulative_rx": 5, "cumulative_tx": 6, "last_wg_rx": 10, "last_wg_tx": 20}})
+	monkeypatch.setattr(geo, "update_cumulative_transfer_batch", lambda _c, rows: updates.extend(rows))
+	monkeypatch.setattr(geo, "get_peer_stale_months", lambda _c: 6)
+
+	peers = asyncio.run(geo._build_peers_enriched(None))
+	assert (peers[0]["transfer_rx"], peers[0]["transfer_tx"]) == (15, 26)
+	assert not updates
+
+
+def _interface_absent_env(monkeypatch, conn, *, state_readable: bool = True) -> list[str]:
+	"""Real isolation code against a WireGuard runtime without the interface; returns notified nodes."""
+	from app.api import wireguard_utils
+
+	create_interface(conn, name="wg0", private_key="a" * 44, public_key="b" * 44, address="10.13.13.1/24")
+	_patch_create_env(monkeypatch, conn, set())
+	monkeypatch.setattr(wp, "apply_client_isolation_runtime", apply_client_isolation_runtime)
+
+	async def _wg(*args, **kwargs):
+		if args[1:] == ("show", "interfaces") and state_readable:
+			return 0, "", ""
+		return 1, "", "No such device"
+
+	notified: list[str] = []
+
+	async def _notify(*args, **kwargs):
+		notified.append("all")
+
+	async def _no_dns_cleanup(*args, **kwargs):
+		return 0
+
+	monkeypatch.setattr(wp, "run_wg_command", _wg)
+	monkeypatch.setattr(wireguard_utils, "run_wg_command", _wg)
+	monkeypatch.setattr(wp, "_notify_all_nodes", _notify)
+	monkeypatch.setattr(wp, "_cleanup_peer_custom_dns_rules", _no_dns_cleanup)
+	monkeypatch.setattr(wp.tsdb, "delete_series_prefix", lambda *a, **k: None)
+	return notified
+
+
+def _stored_peer(conn: sqlite3.Connection, *, roaming: bool) -> int:
+	return create_peer(
+		conn,
+		public_key=_pubkey(1),
+		allowed_ips="10.0.0.0/8",
+		allowed_ips_mode="split",
+		peer_address="10.13.13.2/32",
+		interface="wg0",
+		allow_all_nodes=roaming,
+	)
+
+
+@pytest.mark.parametrize("roaming", [False, True])
+def test_disable_peer_succeeds_with_the_interface_down(monkeypatch, threadsafe_conn, roaming):
+	notified = _interface_absent_env(monkeypatch, threadsafe_conn)
+	peer_id = _stored_peer(threadsafe_conn, roaming=roaming)
+	asyncio.run(wp.update_peer(None, peer_id, PeerUpdate(is_enabled=False), threadsafe_conn, None))
+	assert threadsafe_conn.execute("SELECT is_enabled FROM peers").fetchone()[0] == 0
+	assert notified == (["all"] if roaming else [])
+
+
+@pytest.mark.parametrize("roaming", [False, True])
+def test_delete_peer_succeeds_with_the_interface_down(monkeypatch, threadsafe_conn, roaming):
+	notified = _interface_absent_env(monkeypatch, threadsafe_conn)
+	peer_id = _stored_peer(threadsafe_conn, roaming=roaming)
+	asyncio.run(wp.delete_peer(None, peer_id, threadsafe_conn, Path("/proc/nonexistent-tsdb"), None))
+	assert threadsafe_conn.execute("SELECT COUNT(*) FROM peers").fetchone()[0] == 0
+	assert notified == (["all"] if roaming else [])
+
+
+def test_isolation_failure_still_notifies_nodes_of_a_disabled_roaming_peer(monkeypatch, threadsafe_conn):
+	notified = _interface_absent_env(monkeypatch, threadsafe_conn)
+	peer_id = _stored_peer(threadsafe_conn, roaming=True)
+
+	async def _broken(*args, **kwargs):
+		raise OSError("iptables unavailable")
+
+	monkeypatch.setattr(wp, "apply_client_isolation_runtime", _broken)
+	with pytest.raises(HTTPException) as exc:
+		asyncio.run(wp.update_peer(None, peer_id, PeerUpdate(is_enabled=False), threadsafe_conn, None))
+	assert exc.value.status_code == 503
+	assert notified == ["all"]
+
+
+@pytest.mark.parametrize("operation", ["disable", "delete"])
+def test_config_write_failure_still_revokes_a_roaming_peer_on_nodes(monkeypatch, threadsafe_conn, operation):
+	notified = _interface_absent_env(monkeypatch, threadsafe_conn)
+	peer_id = _stored_peer(threadsafe_conn, roaming=True)
+
+	def _unwritable(*args, **kwargs):
+		raise ConfigWriteError("disk full")
+
+	monkeypatch.setattr(wp, "sync_interface_config", _unwritable)
+	if operation == "disable":
+		call = wp.update_peer(None, peer_id, PeerUpdate(is_enabled=False), threadsafe_conn, None)
+	else:
+		call = wp.delete_peer(None, peer_id, threadsafe_conn, Path("/proc/nonexistent-tsdb"), None)
+	with pytest.raises(HTTPException) as exc:
+		asyncio.run(call)
+	assert exc.value.status_code == 500
+	assert notified == ["all"]
+
+
+def test_failed_disable_keeps_the_roaming_flag_the_nodes_still_serve(monkeypatch, threadsafe_conn):
+	_interface_absent_env(monkeypatch, threadsafe_conn, state_readable=False)
+	peer_id = _stored_peer(threadsafe_conn, roaming=True)
+	with pytest.raises(HTTPException) as exc:
+		asyncio.run(wp.update_peer(None, peer_id, PeerUpdate(is_enabled=False, allow_all_nodes=False, client_isolation=True), threadsafe_conn, None))
+	assert exc.value.status_code == 503
+	row = threadsafe_conn.execute("SELECT is_enabled, allow_all_nodes, client_isolation FROM peers").fetchone()
+	assert tuple(row) == (1, 1, 0)

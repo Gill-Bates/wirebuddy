@@ -1,6 +1,7 @@
 //
 // app/static/js/modal.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 window._wbModal = null;
@@ -90,22 +91,20 @@ function _showModal({ title, message, type, showCancel, showInput, inputDefault,
         return Promise.resolve(dismissValue);
     }
 
-    // Ensure previous modal promise settles before wiring a new modal lifecycle.
-    const previousModalController = _activeModalController;
-    if (previousModalController) {
-        previousModalController.finish?.();
-        previousModalController.abort?.();
-        if (_activeModalController === previousModalController) {
-            _activeModalController = null;
-        }
+    // Bootstrap ignores show() while hiding, so wait until the previous dialog has closed.
+    const previous = _activeModalController;
+    if (previous) {
+        previous.finish();
+        return previous.done.then(() => _showModal({ title, message, type, showCancel, showInput, inputDefault, inputPlaceholder, inputType }));
     }
 
     return new Promise(resolve => {
         const controller = new AbortController();
         const signal = controller.signal;
+        let markDone;
         const modalControl = {
             finish: () => { },
-            abort: () => controller.abort(),
+            done: new Promise(done => { markDone = done; }),
         };
         _wbModalPendingAbort = controller;
         _activeModalController = modalControl;
@@ -133,10 +132,11 @@ function _showModal({ title, message, type, showCancel, showInput, inputDefault,
             }
             controller.abort();
             resolve(val);
+            markDone();
         }
 
         function finish(val = dismissValue) {
-            if (settled) return;
+            if (settled || fallbackTimer) return;
             closeValue = val;
             if (!modalEl.classList.contains('show')) {
                 safeResolve(closeValue);

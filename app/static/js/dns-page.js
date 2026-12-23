@@ -1,6 +1,7 @@
 //
 // app/static/js/dns-page.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 (function () {
@@ -62,6 +63,11 @@
     let _pollCount = 0;
     let _pollInProgress = false;
     let _logsLoadInProgress = false;  // Guard against concurrent loadLogsOnly calls
+    let _logsReloadQueued = null;  // showLoading of a call that arrived during a load
+    // Latest request per section; a slow response for an older filter is dropped.
+    let _trendSeq = 0;
+    let _statsSeq = 0;
+    let _topDomainsSeq = 0;
     let _searchTimer = null;  // Debounce timer for search
     let _scrollRaf = null;  // RAF handle for scroll throttle
     let _logAutoFillQueued = false;  // Prevent stacked auto-fill checks
@@ -353,6 +359,7 @@
         // Skip trend loading if ad-blocker is disabled (shows disabled state instead)
         if (!_adblockerEnabled) return;
 
+        const seq = ++_trendSeq;
         try {
             const rangeHours = getSelectedRangeHours();
             // Bucket size adapts to viewport and range
@@ -369,6 +376,7 @@
 
             if (!t) {
                 t = await api('GET', `/api/dns/trend?hours=${rangeHours}&bucket_minutes=${bucketMinutes}${clientIpsParam}`);
+                if (seq !== _trendSeq) return;
                 setTrendCache(cacheKey, t);
             }
             const labels = (t.labels || []).map(_fmtTrendLabel);
@@ -404,6 +412,9 @@
                 clearNode(trendWrap);
                 const canvas = document.createElement('canvas');
                 canvas.id = 'dnsTrendChart';
+                canvas.setAttribute('role', 'img');
+                canvas.setAttribute('aria-label', 'Blockrate trend');
+                canvas.setAttribute('aria-describedby', 'trend-meta');
                 trendWrap.appendChild(canvas);
                 _trendChart = null;
             }
@@ -524,15 +535,20 @@
                     `maximum ${WBFormat.percent(Math.max(...rate.map(Number)), 1)}.`
                 : 'No blockrate data available.';
         } catch (e) {
+            if (seq !== _trendSeq) return;
             document.getElementById('trend-meta').textContent = 'Trend unavailable';
         }
     }
 
+    let _adblockerUpdating = false;
+
     async function loadStats() {
+        const seq = ++_statsSeq;
         try {
             const rangeHours = getSelectedRangeHours();
             const clientIpsParam = getClientIpsQueryParam();
             const s = await api('GET', `/api/dns/status?hours=${rangeHours}${clientIpsParam}`);
+            if (seq !== _statsSeq) return;
 
             // Update status using DOM APIs (safe from XSS)
             const statusEl = document.getElementById('stat-status');
@@ -552,9 +568,9 @@
             // Only update the enabled state from config; status endpoint handles timer
             const btn = document.getElementById('adblocker-btn');
             const btnText = document.getElementById('adblocker-btn-text');
-            if (btn && isAdmin) {
-                // Disable button if Unbound is not installed
-                if (s.unavailable) {
+            if (s.unavailable) {
+                if (btn && isAdmin) {
+                    // Disable button if Unbound is not installed
                     btn.disabled = true;
                     btn.title = s.reason || 'DNS unavailable';
                     // Visual state: show as disabled (red)
@@ -562,16 +578,20 @@
                     btn.classList.add('btn-adblocker-disabled');
                     // Update button text to reflect unavailable state
                     if (btnText) btnText.textContent = 'DNS ad-blocking: Unavailable';
-                    // Show unavailable state for all DNS sections
-                    updateDnsUnavailable(true);
-                } else {
+                }
+                // Every role sees the unavailable state, not only admins.
+                updateDnsUnavailable(true);
+            } else {
+                // A pending mode change keeps the button disabled until its request ends.
+                if (btn && isAdmin && !_adblockerUpdating) {
                     btn.disabled = false;
                     btn.title = '';
-                    // Clear unavailable state if DNS becomes available
-                    updateDnsUnavailable(false);
                 }
+                // Clear unavailable state if DNS becomes available
+                updateDnsUnavailable(false);
             }
         } catch (e) {
+            if (seq !== _statsSeq) return;
             // Update status for error state using DOM APIs
             const statusEl = document.getElementById('stat-status');
             if (statusEl) {
@@ -586,12 +606,14 @@
         // Skip if DNS is unavailable; preserve unavailable state.
         if (_dnsUnavailable) return;
 
+        const seq = ++_topDomainsSeq;
         try {
             const rangeHours = getSelectedRangeHours();
             const clientIpsParam = getClientIpsQueryParam();
             setBusyState(_stateEls.queriedContent, true);
             setBusyState(_stateEls.blockedContent, true);
             const data = await api('GET', `/api/dns/top-domains?limit=15&hours=${rangeHours}${clientIpsParam}`);
+            if (seq !== _topDomainsSeq) return;
             const topQueried = data.top_queried || [];
             const topBlocked = data.top_blocked || [];
 
@@ -634,6 +656,7 @@
                 setBusyState(blockedContent, false);
             }
         } catch (e) {
+            if (seq !== _topDomainsSeq) return;
             setBusyState(_stateEls.queriedContent, false);
             setBusyState(_stateEls.blockedContent, false);
             console.error('Top domains error:', e);
@@ -779,12 +802,6 @@
         if (!tbody) return;
 
         clearNode(tbody);
-        const tr = document.createElement('tr');
-        tr.className = 'log-empty-row';
-        const td = document.createElement('td');
-        td.colSpan = 3;
-        td.className = 'py-5';
-
         const wrap = document.createElement('div');
         wrap.className = 'd-flex justify-content-center align-items-center';
 
@@ -803,7 +820,10 @@
         // Skip if DNS is unavailable; preserve unavailable state.
         if (_dnsUnavailable) return;
 
-        if (_logsLoadInProgress) return;
+        if (_logsLoadInProgress) {
+            _logsReloadQueued = _logsReloadQueued || showLoading;
+            return;
+        }
         _logsLoadInProgress = true;
         try {
             setBusyState(document.getElementById('log-table-wrap'), true);
@@ -813,8 +833,10 @@
             const clientIpsParam = getClientIpsQueryParam();
             const data = await api('GET', `/api/dns/logs?lines=${LOG_FETCH_LIMIT}${clientIpsParam}`);
             _logData = data.queries || [];
-            _renderedCount = 0;  // Reset for fresh render
+            // A background refresh keeps as many rows as the user had scrolled to.
+            const keep = showLoading ? 0 : _renderedCount;
             renderLogs();
+            while (_renderedCount < Math.min(keep, _filteredData.length)) renderLogs(true);
         } catch (e) {
             if (showLoading) {
                 const tbody = document.getElementById('log-body');
@@ -825,6 +847,11 @@
         } finally {
             setBusyState(document.getElementById('log-table-wrap'), false);
             _logsLoadInProgress = false;
+            if (_logsReloadQueued !== null) {
+                const queued = _logsReloadQueued;
+                _logsReloadQueued = null;
+                void loadLogsOnly(queued);
+            }
         }
     }
 
@@ -941,7 +968,6 @@
             }
             tr.dataset.logIndex = startIdx + i;
 
-            const tdTime = tr.querySelector('.log-col-time');
             const timeDate = tr.querySelector('.log-time-date');
             const timeClock = tr.querySelector('.log-time-clock');
             // The API sends an ISO 8601 UTC instant; show it in the browser locale and zone.
@@ -1211,6 +1237,8 @@
             return;
         }
 
+        if (_adblockerUpdating) return;
+        _adblockerUpdating = true;
         const btn = document.getElementById('adblocker-btn');
         if (btn) btn.disabled = true;
 
@@ -1232,7 +1260,8 @@
         } catch (e) {
             wbToast('Failed to update DNS ad-blocking: ' + e.message, 'danger');
         } finally {
-            if (btn && isAdmin) btn.disabled = false;
+            _adblockerUpdating = false;
+            if (btn && isAdmin && !_dnsUnavailable) btn.disabled = false;
         }
     }
 
@@ -1286,7 +1315,7 @@
                 loadPeers(), loadStats(), loadTopDomains(),
                 loadTrend(), loadLogsOnly(), loadAdblockerStatus()
             ]);
-            startPolling();
+            if (!document.hidden) startPolling();
         }
     });
 

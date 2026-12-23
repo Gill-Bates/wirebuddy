@@ -49,6 +49,7 @@ data/
 docs/
 site/
 tools/
+!tools/private_wheels.py
 
 # Build artifacts
 dist/
@@ -78,3 +79,4 @@ setup.conf
 # Build context files not copied into the runtime image
 Caddyfile
 node_modules/
+wheel-artifact/

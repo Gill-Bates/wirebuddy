@@ -9,7 +9,7 @@
   <a href="https://github.com/Gill-Bates/wirebuddy/releases"><img src="https://img.shields.io/github/v/release/Gill-Bates/wirebuddy?logo=github&logoColor=white" alt="GitHub Release"></a>
   <a href="https://hub.docker.com/r/giiibates/wirebuddy"><img src="https://img.shields.io/docker/pulls/giiibates/wirebuddy?logo=docker&logoColor=white" alt="Docker Pulls"></a>
   <a href="https://hub.docker.com/r/giiibates/wirebuddy"><img src="https://img.shields.io/badge/Platform-linux%2Famd64%20%7C%20linux%2Farm64-lightgrey?logo=linux&logoColor=white" alt="Supported Platforms"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MPL%202.0-green.svg" alt="License"></a>
 </p>
 <p align="center">
   <a href="https://gill-bates.github.io/wirebuddy/getting-started/quick-start/"><img src="https://img.shields.io/badge/Quick%20Start-168B75?style=for-the-badge&logo=docker&logoColor=white" alt="Quick Start"></a>
@@ -17,6 +17,9 @@
   <a href="https://gill-bates.github.io/wirebuddy/changelog/"><img src="https://img.shields.io/badge/Changelog-34495E?style=for-the-badge&logo=keepachangelog&logoColor=white" alt="Changelog"></a>
 </p>
 
+> **Why another GUI?** It's simple: I didn't like any of the GUIs that existed so far. They were either missing features, too basic, or no longer maintained.
+>
+> WireBuddy sets out to get everything right from the start: a modern platform, plenty of features, accurate metric tracking, and features you won't find anywhere else. Try WireBuddy and see for yourself!
 
 ## Screenshots
 
@@ -62,7 +65,7 @@
 |  **Monitoring** | Built-in time-series database, per-peer traffic charts, traffic analysis by country & ASN |
 |  **GeoIP** | MaxMind GeoLite2 integration, interactive heatmap, country flags & ASN badges |
 |  **HTTPS & Certificates** | Built-in HTTPS with self-signed or Let's Encrypt certificates, HTTP-01 validation, and certificate management |
-|  **User Management** | Multi-user roles, Passkeys (WebAuthn) & two-factor authentication (2FA, TOTP), login tracking |
+|  **User Management** | Multi-user roles, Passkeys (WebAuthn) & two-factor authentication (2FA, TOTP), login tracking, container-shell administrator recovery |
 |  **Web UI** | Customizable drag-and-drop dashboard, responsive Bootstrap 5, dark/light/auto theme, Material Icons |
 
 ---
@@ -83,11 +86,15 @@ certificate is expired, not yet valid, or does not cover the host name.
 
 For installation, configuration, and security setup, see the **[Documentation](https://gill-bates.github.io/wirebuddy/)**.
 
+Upgrading to 2.1.0 resets pre-2.1.0 metrics history and requires new 2FA recovery codes; existing passkeys remain valid. Read the [upgrade notes](CHANGELOG.md) before updating.
+
 ---
 
 ## License
 
-Released under the [MIT License](LICENSE).
+WireBuddy is released under the [Mozilla Public License 2.0](LICENSE). The Docker image also contains
+proprietary `gillbates-*` libraries as compiled modules: personal, non-commercial use as part of the
+image is allowed, any commercial use needs prior written permission from the copyright holder.
 
 <p align="center">
   <a href="https://www.buymeacoffee.com/tnsteinerx">

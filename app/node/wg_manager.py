@@ -2,6 +2,7 @@
 #
 # app/node/wg_manager.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """WireGuard configuration management for remote nodes.
@@ -152,7 +153,7 @@ def _redact_keys(text: str) -> str:
 
 
 def _run(cmd: list[str], timeout: int = 30) -> tuple[int, str, str]:
-	"""Run a shell command and return (returncode, stdout, stderr)."""
+	"""Run a command without a shell and return (returncode, stdout, stderr)."""
 	try:
 		result = subprocess.run(
 			cmd,
@@ -472,6 +473,9 @@ def _render_interface_config(name: str, config: InterfaceConfig, cached_phy: str
 	post_down = _build_node_post_down(name, cached_phy)
 	lines.append(f"PostUp = {post_up}")
 	lines.append(f"PostDown = {post_down}")
+	# Same guard as the master writer: an IPv6 zone id may carry separators; one value must stay one line.
+	if any(line.splitlines() != [line] for line in lines):
+		raise ValueError(f"Refusing to write config with a line break in a value: {name!r}")
 	lines.append("")
 
 	return "\n".join(lines) + "\n"

@@ -1,6 +1,7 @@
 //
 // app/static/js/onboarding.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 /* ── Onboarding Modal (Lazy-Loaded Fragment) ── */
@@ -276,6 +277,11 @@
                 if (onboardingEl.classList.contains('show')) {
                     isTearingDown = true;
                     onboardingModal.hide();
+                } else {
+                    // Bootstrap's show() is a no-op while the first one is pending, so drop the instance.
+                    const stuck = bootstrap.Modal.getInstance(onboardingEl);
+                    if (stuck) stuck.dispose();
+                    modalState = ModalState.IDLE;
                 }
                 scheduleShow(ACTIVE_DELAYS.safetyNetMs, { skipIfPending: true });
             }

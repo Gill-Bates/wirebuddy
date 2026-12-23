@@ -2,6 +2,7 @@
 #
 # app/api/speedtest.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Speedtest settings and trigger endpoints."""
@@ -30,11 +31,12 @@ from gillbates_speedtest import (
 from pydantic import BaseModel, field_validator
 from starlette.concurrency import run_in_threadpool
 
-from ..db import tsdb
+from ..db import speedtest_series, tsdb
 from ..db.sqlite_nodes import get_all_nodes
 from ..db.sqlite_runtime import close_connection, connect, transaction
 from ..db.sqlite_settings import (
 	SPEEDTEST_RETENTION_OPTIONS,
+	clear_speedtest_last_results,
 	get_node_speedtest_last_results,
 	get_speedtest_enabled,
 	get_speedtest_last_result,
@@ -44,13 +46,13 @@ from ..db.sqlite_settings import (
 	set_speedtest_last_run_at,
 	set_speedtest_retention_days,
 )
+from ..utils.coerce import coerce_db_bool
 from ..utils.config import Config
 from ..utils.deps import get_config, get_conn
 from ..utils.geoip import resolve_speedtest_server_country
 from ..utils.rate_limit import RATE_LIMIT_CRITICAL, RATE_LIMIT_HEAVY, RATE_LIMIT_UI_HEAVY, rate_limit
 from ..utils.time import utcnow
-from ..utils.tsdb_helpers import build_latest_by_node
-from .auth import get_current_user, require_admin
+from .auth import get_current_user, require_admin, require_admin_without_connection
 from .response import ok_response
 from .sse import broadcast_event_to_queues, format_sse_event, format_sse_keepalive
 
@@ -58,13 +60,10 @@ _log = logging.getLogger(__name__)
 
 router = APIRouter(tags=["speedtest"])
 
-# TSDB synthetic key for speedtest results
-SPEEDTEST_TSDB_KEY = "__speedtest__"
-SPEEDTEST_TSDB_METRIC = "speedtest_result"
 SPEEDTEST_RUN_TIMEOUT_SECONDS = 120
 SPEEDTEST_HISTORY_DEFAULT_LIMIT = 500
 SPEEDTEST_HISTORY_MAX_LIMIT = 5000
-SPEEDTEST_TSDB_FETCH_CAP = 10_000
+SPEEDTEST_LATEST_LOOKBACK = timedelta(days=90)
 SPEEDTEST_PROGRESS_QUEUE_SIZE = 32  # SSE progress event queue capacity
 SPEEDTEST_SQLITE_TIMEOUT_SECONDS = 5.0
 SPEEDTEST_TSDB_TIMEOUT_SECONDS = 10.0
@@ -151,7 +150,6 @@ async def _run_speedtest_stream_session(
 			result, stored = await _run_speedtest_core(
 				cfg,
 				progress_callback=_on_progress,
-				persist_last_run_on_failure=False,
 			)
 			if result.get("status") == "ok":
 				# Records the cooldown on release, so the documented 429 cooldown also covers manual runs.
@@ -255,6 +253,15 @@ def _persist_speedtest_state_sync(
 		close_connection(db_conn)
 
 
+def _clear_speedtest_results_sync(db_path: Path) -> None:
+	"""Remove the stored last results of the master and all nodes from SQLite."""
+	db_conn = connect(db_path)
+	try:
+		clear_speedtest_last_results(db_conn)
+	finally:
+		close_connection(db_conn)
+
+
 async def _persist_speedtest_state(
 	db_path: Path,
 	*,
@@ -282,46 +289,50 @@ def _get_latest_speedtest_result_sync(
 	tsdb_dir: Path,
 	conn: sqlite3.Connection,
 ) -> dict[str, Any] | None:
-	"""Return the latest recorded speedtest result from TSDB, falling back to SQLite."""
+	"""Return the master's latest speedtest result: the stored result, else the newest series point."""
+	stored = get_speedtest_last_result(conn)
+	if stored is not None:
+		return stored
+	now = utcnow()
 	try:
-		points = tsdb.query_latest(
-			tsdb_dir,
-			peer_key=SPEEDTEST_TSDB_KEY,
-			metric=SPEEDTEST_TSDB_METRIC,
-			count=1,
-		)
-	except (OSError, ValueError) as exc:
+		return speedtest_series.latest(tsdb_dir, speedtest_series.MASTER_SOURCE, now - SPEEDTEST_LATEST_LOOKBACK, now)
+	except (OSError, ValueError, tsdb.TsdbError) as exc:
 		_log.warning("Failed to read latest speedtest result from TSDB: %s", exc)
-		points = []
-
-	if points:
-		point = points[0]
-		data = dict(point.value) if isinstance(point.value, dict) else {}
-		data["ts"] = point.ts.isoformat()
-		return data
-
-	return get_speedtest_last_result(conn)
+		return None
 
 
-def _matches_node_filter(val: Any, node_id: str | None) -> bool:
-	"""Return whether a speedtest TSDB value matches the requested node filter."""
-	if not isinstance(val, dict):
-		return False
-	pt_node_id = val.get("node_id")
-	if node_id is None or node_id == "":
-		# Master only (no node_id in record)
-		return pt_node_id is None
-	if node_id.lower() == "all":
-		# All remote nodes — explicitly exclude master
-		return pt_node_id is not None
-	# Specific node
-	return pt_node_id == node_id
+def _node_names(conn: sqlite3.Connection) -> dict[str, str]:
+	"""Map node ids to display names."""
+	return {str(n["id"]): n["name"] for n in get_all_nodes(conn)}
+
+
+def _read_history_sync(
+	tsdb_dir: Path,
+	conn: sqlite3.Connection,
+	node_id: str | None,
+	since: datetime,
+	limit: int,
+) -> list[dict[str, Any]]:
+	"""Return the newest *limit* history entries of the selected source(s), oldest first."""
+	end = utcnow() + timedelta(days=1)
+	if not node_id:
+		return speedtest_series.read_history(tsdb_dir, speedtest_series.MASTER_SOURCE, since, end)[-limit:]
+	if node_id.lower() != "all":
+		entries = speedtest_series.read_history(tsdb_dir, node_id, since, end)
+	else:
+		sources = sorted(speedtest_series.list_sources(tsdb_dir) - {speedtest_series.MASTER_SOURCE})
+		entries = [e for source in sources for e in speedtest_series.read_history(tsdb_dir, source, since, end)]
+		entries.sort(key=lambda e: e["ts"])
+	names = _node_names(conn)
+	for entry in entries:
+		entry["node_name"] = names.get(entry["node_id"], entry["node_id"])
+	return entries[-limit:]
 
 
 @router.get("/speedtest/settings")
 async def get_speedtest_settings(
 	request: Request,
-	_: sqlite3.Row = Depends(get_current_user),
+	user: sqlite3.Row = Depends(get_current_user),
 	conn: sqlite3.Connection = Depends(get_conn),
 ):
 	"""Get speedtest configuration."""
@@ -336,10 +347,19 @@ async def get_speedtest_settings(
 	except TimeoutError:
 		_log.warning("SPEEDTEST_SETTINGS_READ_TIMEOUT")
 		raise HTTPException(status_code=504, detail="Timed out reading speedtest settings") from None
+	active_stream_id = None
+	if coerce_db_bool(user["is_admin"]):
+		# The stream endpoint is admin-only, so only admins are pointed at a running test.
+		sessions = _get_speedtest_stream_sessions(request)
+		_prune_speedtest_stream_sessions(sessions)
+		running = [s for s in sessions.values() if s.finished_at is None]
+		if running:
+			active_stream_id = max(running, key=lambda s: s.created_at).stream_id
 	return ok_response(
 		data={
 			"enabled": get_speedtest_enabled(conn),
 			"last_result": last_result,
+			"active_stream_id": active_stream_id,
 		}
 	)
 
@@ -388,18 +408,18 @@ async def _acquire_speedtest_lease(
 		raise HTTPException(status_code=429, detail=str(exc)) from None
 
 
-async def _store_speedtest_result(tsdb_dir: Path, result: dict[str, Any]) -> bool:
-	"""Persist a successful speedtest result to TSDB."""
+async def _store_speedtest_result(tsdb_dir: Path, result: dict[str, Any], *, at: datetime | None = None) -> bool:
+	"""Persist the numeric fields of a successful speedtest result as series."""
 	# Write, not read: see the note in _persist_speedtest_state. A bounded
-	# deadline here could report "not stored" while the append still lands
+	# deadline here could report "not stored" while the write still lands
 	# afterwards, which is worse than just awaiting the write.
 	try:
 		await run_in_threadpool(
-			tsdb.append_point,
+			speedtest_series.write_result,
 			tsdb_dir,
-			peer_key=SPEEDTEST_TSDB_KEY,
-			metric=SPEEDTEST_TSDB_METRIC,
-			value=result,
+			speedtest_series.MASTER_SOURCE,
+			result,
+			at or utcnow(),
 		)
 		return True
 	except Exception as exc:
@@ -411,19 +431,21 @@ async def _run_speedtest_core(
 	cfg: Config,
 	*,
 	progress_callback: ProgressCallback | None = None,
-	persist_last_run_on_failure: bool = True,
 ) -> tuple[dict[str, Any], bool]:
 	"""Run the speedtest once while the caller holds the lease."""
 	run_completed = False
 	result: dict[str, Any] | None = None
 	persisted_result: dict[str, Any] | None = None
+	measured_at: datetime | None = None
 	try:
 		result = await asyncio.wait_for(
 			run_speedtest(progress_callback=progress_callback, country_resolver=resolve_speedtest_server_country),
 			timeout=SPEEDTEST_RUN_TIMEOUT_SECONDS,
 		)
 		run_completed = True
-		if result.get("status") != "error":
+		if result.get("status") == "ok":
+			measured_at = utcnow()
+			result = {**result, "ts": measured_at.isoformat()}
 			persisted_result = result
 	except TimeoutError:
 		_log.error("SPEEDTEST_TIMEOUT: test exceeded %ss", SPEEDTEST_RUN_TIMEOUT_SECONDS)
@@ -432,13 +454,12 @@ async def _run_speedtest_core(
 		_log.exception("SPEEDTEST_RUN_FAILED")
 		raise HTTPException(status_code=500, detail="Speed test failed") from None
 	finally:
-		should_persist_last_run = persist_last_run_on_failure or run_completed
-		if should_persist_last_run:
+		if run_completed:
 			await _persist_speedtest_state(cfg.db_path, result=persisted_result)
 
 	stored = False
-	if result is not None and result.get("status") != "error":
-		stored = await _store_speedtest_result(cfg.tsdb_dir, result)
+	if result is not None and result.get("status") == "ok":
+		stored = await _store_speedtest_result(cfg.tsdb_dir, result, at=measured_at)
 
 	return result or {"status": "error", "reason": "Invalid result type"}, stored
 
@@ -468,7 +489,7 @@ async def trigger_speedtest(
 async def trigger_speedtest_stream(
 	stream_id: str,
 	request: Request,
-	_: sqlite3.Row = Depends(require_admin),
+	_: sqlite3.Row = Depends(require_admin_without_connection),
 ):
 	"""Stream progress for an already-started speed test via Server-Sent Events.
 
@@ -528,35 +549,23 @@ async def get_speedtest_history(
 		retention_days = get_speedtest_retention_days(conn)
 		since = utcnow() - timedelta(days=retention_days)
 
-	# filter_fn runs before the TSDB limit, so node results cannot push master
-	# results out of the window; limit + 1 below detects truncation.
+	# One extra entry detects truncation.
 	try:
-		points = await _run_in_threadpool_with_timeout(
+		entries = await _run_in_threadpool_with_timeout(
 			SPEEDTEST_TSDB_TIMEOUT_SECONDS,
-			tsdb.query,
+			_read_history_sync,
 			cfg.tsdb_dir,
-			peer_key=SPEEDTEST_TSDB_KEY,
-			metric=SPEEDTEST_TSDB_METRIC,
-			since=since,
-			limit=limit + 1,  # one extra to detect truncation
-			latest=True,
-			filter_fn=lambda val: _matches_node_filter(val, node_id),
+			conn,
+			node_id,
+			since,
+			limit + 1,
 		)
 	except TimeoutError:
 		_log.warning("SPEEDTEST_HISTORY_READ_TIMEOUT")
 		raise HTTPException(status_code=504, detail="Timed out reading speedtest history") from None
 
-	# Truncate to actual limit and detect if more data exists
-	truncated = len(points) > limit
-	if truncated:
-		points = points[-limit:]
-
-	history = []
-	for pt in points:
-		# Shallow copy to avoid mutating original MetricPoint.value
-		entry = dict(pt.value) if isinstance(pt.value, dict) else {}
-		entry["ts"] = pt.ts.isoformat()
-		history.append(entry)
+	truncated = len(entries) > limit
+	history = entries[-limit:]
 
 	return ok_response(
 		data={
@@ -604,22 +613,19 @@ async def get_speedtest_nodes(
 	latest_by_node: dict[str | None, dict[str, Any]] = {}
 	uncovered_ids = node_ids.difference(last_results_by_node)
 	if master_last is None or uncovered_ids:
-		since = utcnow() - timedelta(days=90)
 		try:
-			points = await _run_in_threadpool_with_timeout(
+			now = utcnow()
+			by_source = await _run_in_threadpool_with_timeout(
 				SPEEDTEST_TSDB_TIMEOUT_SECONDS,
-				tsdb.query,
+				speedtest_series.latest_by_source,
 				cfg.tsdb_dir,
-				peer_key=SPEEDTEST_TSDB_KEY,
-				metric=SPEEDTEST_TSDB_METRIC,
-				since=since,
-				limit=SPEEDTEST_TSDB_FETCH_CAP,
-				latest=True,
+				now - SPEEDTEST_LATEST_LOOKBACK,
+				now,
 			)
 		except TimeoutError:
 			_log.warning("SPEEDTEST_NODES_TSDB_TIMEOUT")
 			raise HTTPException(status_code=504, detail="Timed out reading speedtest nodes") from None
-		latest_by_node = build_latest_by_node(points)
+		latest_by_node = {None if source == speedtest_series.MASTER_SOURCE else source: entry for source, entry in by_source.items()}
 
 	# Build result list, starting with master
 	result = []
@@ -676,9 +682,9 @@ async def get_speedtest_storage_stats(
 	try:
 		stats = await _run_in_threadpool_with_timeout(
 			SPEEDTEST_TSDB_TIMEOUT_SECONDS,
-			tsdb.get_synthetic_storage_stats,
+			speedtest_series.storage_stats,
 			cfg.tsdb_dir,
-			SPEEDTEST_TSDB_KEY,
+			utcnow(),
 		)
 	except TimeoutError:
 		_log.warning("SPEEDTEST_STORAGE_STATS_TIMEOUT")
@@ -736,14 +742,15 @@ async def purge_speedtest_data(
 			# Awaited without a deadline on purpose: the timeout only abandons
 			# the await, it cannot cancel the thread. Returning 504 here would
 			# release the speedtest lease while the deletion is still running.
-			deleted_bytes = await run_in_threadpool(
-				tsdb.purge_synthetic_data,
-				cfg.tsdb_dir,
-				SPEEDTEST_TSDB_KEY,
-				force=True,
-			)
-		except OSError as exc:
+			deleted_series = await run_in_threadpool(speedtest_series.delete_all, cfg.tsdb_dir)
+		except (OSError, tsdb.TsdbError) as exc:
 			_log.warning("Failed to delete speedtest data: %s", exc)
 			raise HTTPException(status_code=500, detail="Failed to delete speedtest data") from None
 
-	return ok_response(message=f"Speedtest data deleted ({deleted_bytes} bytes)")
+		try:
+			await run_in_threadpool(_clear_speedtest_results_sync, cfg.db_path)
+		except sqlite3.Error as exc:
+			_log.warning("Failed to clear stored speedtest results: %s", exc)
+			raise HTTPException(status_code=500, detail="Failed to delete speedtest data") from None
+
+	return ok_response(message=f"Speedtest data deleted ({deleted_series} series)")

@@ -61,16 +61,22 @@ depend on the browser, operating system, and security key rather than WireBuddy.
 
 ### For Users
 
+Administrators register their own passkeys:
+
 1. Sign in with your existing method (password and optional MFA).
 2. Open **Users** and click **Passkey Settings** for your own account.
-3. Click **Add Passkey**.
-4. Complete the browser authenticator prompt (Touch ID, Face ID, Windows Hello, or a security key).
-5. Optional: enter a device name before registration.
+3. Optional: enter a device name.
+4. Click **Add Passkey**.
+5. Complete the browser authenticator prompt (Touch ID, Face ID, Windows Hello, or a security key).
+
+Read-only users cannot open the **Users** page. They register a passkey through
+admin-driven onboarding.
 
 ### Admin-driven Onboarding
 
-Admins can enable passkey onboarding per user from the user management UI.
-The user is then prompted on next login to register a passkey.
+An administrator enables passkey onboarding for a user with
+`POST /api/passkeys/enable/{user_id}`; the web UI has no control for this.
+At the next login the user is prompted to register a passkey.
 
 ### Login with Passkey
 
@@ -87,24 +93,37 @@ Passkeys are optional; password login stays available. See
 
 ### Available Actions
 
-- List registered passkeys for the current user.
-- Register additional passkeys (up to the configured per-user limit).
-- Delete individual passkeys.
-- Admin reset of all passkeys for a user.
+In **Users → Passkey Settings**, an administrator can:
+
+- list, add (up to the per-user limit), and delete their own passkeys
+- view another user's passkeys and remove all of them with **Reset All Passkeys**
+
+Deleting your last passkey, or a reset by an administrator, signs the account
+out of all sessions.
 
 ## Configuration
 
-Passkey RP behavior is controlled by environment variables:
+Passkeys need no configuration when WireBuddy is opened over HTTPS under a domain
+name: the RP ID and expected origin come from the request. `localhost` also works
+over HTTP. Plain HTTP on any other host is rejected with HTTP 400.
 
-- `PASSKEY_RP_ID`: Optional RP ID override. For non-localhost deployments,
-  configure this or `WIREBUDDY_PUBLIC_ORIGIN`; localhost can use the request
-  host fallback.
-- `PASSKEY_RP_NAME`: Optional RP display name (default: `WireBuddy`).
-- `MAX_PASSKEYS_PER_USER`: Maximum passkeys per account (default: `20`).
+Configured values take precedence:
 
-For non-localhost deployments, the expected origin comes from
-`WIREBUDDY_PUBLIC_ORIGIN`. The value must exactly match the browser-visible
-scheme, host, and port.
+- The public URL (`WIREBUDDY_PUBLIC_ORIGIN` or the saved setting) fixes the
+  origin and RP ID. It must exactly match the browser-visible scheme, host, and
+  port.
+- `PASSKEY_RP_ID` overrides only the RP ID, for example to use a parent domain.
+
+Behind a TLS-terminating reverse proxy, the proxy must be trusted and send
+`X-Forwarded-Proto: https`, unless a public URL is configured. A passkey works
+only for the RP ID it was registered under, so changing the domain requires new
+passkeys.
+
+The RP ID must be a domain name, never an IP address, and the origin host must
+equal it or be a subdomain of it. Any other combination is refused with HTTP
+500 ("relying party is misconfigured") before registration or login starts.
+Passkeys registered by earlier versions keep working and are part of backups.
+Each account holds at most 20 passkeys; registering more answers HTTP 400.
 
 ## API Endpoints
 
@@ -144,7 +163,8 @@ The passkey routes under `/api/passkeys` are listed in the
 **Solutions:**
 
 - Use the same authenticator you registered
-- Check passkey still exists in profile
+- Check that the passkey is still listed in **Passkey Settings** (ask an
+  administrator if you cannot open it)
 - Respond to prompt within 60 seconds
 - Retry biometric or enter correct PIN
 
@@ -159,8 +179,8 @@ If it works there but not here, the cause is on the WireBuddy side and is almost
 always one of:
 
 - the page was reached over plain HTTP from a non-localhost host;
-- `PASSKEY_RP_ID` or `WIREBUDDY_PUBLIC_ORIGIN` does not match the browser-visible
-  origin exactly, including port;
+- `PASSKEY_RP_ID` or the public URL does not match the browser-visible origin
+  exactly, including port;
 - a reverse proxy rewrites the Host header so the derived RP ID differs from what
   the browser sees.
 
@@ -174,9 +194,10 @@ always one of:
 
 ### For Admins
 
-- Enable onboarding per user and verify setup completion.
+- Use onboarding for users who cannot register on their own, and verify that
+  they completed it.
 - Keep a recovery procedure for lost authenticators.
-- Use reset/disable endpoints only when user recovery is needed.
+- Reset a user's passkeys only when account recovery requires it.
 
 ## Comparison: Passkeys vs Other Methods
 

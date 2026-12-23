@@ -1,6 +1,7 @@
 //
 // app/static/js/toast.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 function wbToast(message, type = 'info', duration = 4000) {

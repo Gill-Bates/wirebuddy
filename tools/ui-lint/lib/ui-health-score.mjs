@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/ui-health-score.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 import { LAYOUT_SHIFT_THRESHOLD } from './config/layout/policies.mjs';

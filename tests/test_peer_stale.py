@@ -2,6 +2,7 @@
 #
 # tests/test_peer_stale.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Stale peer marker: calendar-month cutoff, persisted threshold, derived-only state."""

@@ -1,6 +1,7 @@
 //
 // app/static/js/reconnect.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 (() => {
@@ -280,7 +281,15 @@
 
     function _onVisibilityChange() {
         _wbPageHidden = document.visibilityState === 'hidden';
-        if (_wbReconnectState.active) return;
+        if (_wbReconnectState.active) {
+            // The probe loop stops rescheduling while hidden, so restart it on return.
+            if (_wbPageHidden) {
+                _clearReconnectTimer();
+            } else {
+                void _probeReconnect();
+            }
+            return;
+        }
         if (document.visibilityState === 'visible') {
             _scheduleHeartbeat(1000);
         } else {

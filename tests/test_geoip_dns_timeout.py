@@ -2,6 +2,7 @@
 #
 # tests/test_geoip_dns_timeout.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Contract of the ``app.utils.geoip`` binding over ``gillbates-geoip``.
@@ -93,6 +94,30 @@ def test_lookup_ip_none_without_location(monkeypatch):
 	assert geoip.lookup_ip("203.0.113.1") is None
 
 
-def test_ensure_returns_false_dict_when_unavailable(monkeypatch):
+def test_refresh_returns_false_dict_when_unavailable(monkeypatch):
 	monkeypatch.setattr(geoip, "_get_db", lambda: _FakeDb(unavailable=True))
-	assert geoip.ensure_geoip_databases() == {"city": False, "asn": False}
+	assert geoip.refresh_geoip_databases() == ({"city": False, "asn": False}, False)
+
+
+def test_speedtest_server_resolver_returns_the_location_dict(monkeypatch):
+	server = {"country": "de", "city": "Frankfurt am Main", "asn": 62240, "as_org": "Clouvider Limited"}
+	seen = {}
+
+	class _Db:
+		def lookup_server_from_url(self, url, *, timeout=None):
+			seen["call"] = (url, timeout)
+			return server
+
+	monkeypatch.setattr(geoip, "_get_db", _Db)
+	assert geoip.resolve_speedtest_server_country("https://fra.example.net") == server
+	assert seen["call"][0] == "https://fra.example.net"
+	assert seen["call"][1] is not None
+
+
+def test_speedtest_server_resolver_none_without_location(monkeypatch):
+	class _Db:
+		def lookup_server_from_url(self, url, *, timeout=None):
+			return None
+
+	monkeypatch.setattr(geoip, "_get_db", _Db)
+	assert geoip.resolve_speedtest_server_country("https://x.example") is None

@@ -2,6 +2,7 @@
 #
 # app/utils/socket_peer.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Preserve the real TCP peer address before forwarded headers are applied.

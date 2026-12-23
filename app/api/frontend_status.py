@@ -2,6 +2,7 @@
 #
 # app/api/frontend_status.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Status page route and status-related helpers."""
@@ -17,7 +18,7 @@ import socket
 import sqlite3
 import time
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -25,9 +26,10 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from gillbates_public_ip import PublicIPDetector
 
-from ..db import tsdb
+from ..db import speedtest_series, tsdb
 from ..db.sqlite_interfaces import list_interfaces
-from ..db.sqlite_settings import get_setting
+from ..db.sqlite_runtime import db_call_or
+from ..db.sqlite_settings import get_setting, get_speedtest_last_result
 from ..dns import ingestion as dns_ingestion
 from ..dns import unbound
 from ..utils.coerce import BOOL_TRUE_VALUES
@@ -549,16 +551,14 @@ def _format_speedtest_server(value: object) -> str:
 
 def _latest_speedtest_check() -> dict[str, object]:
 	"""Build a health-card payload from the latest stored speedtest result."""
-	from .speedtest import SPEEDTEST_TSDB_KEY, SPEEDTEST_TSDB_METRIC
-
+	cfg = get_config()
+	now = datetime.now(UTC)
+	stored = db_call_or(cfg.db_path, get_speedtest_last_result, default=None)
+	stored = stored if isinstance(stored, dict) else {}
 	try:
-		points = tsdb.query_latest(
-			get_config().tsdb_dir,
-			peer_key=SPEEDTEST_TSDB_KEY,
-			metric=SPEEDTEST_TSDB_METRIC,
-			count=1,
-		)
-	except (OSError, ValueError) as exc:
+		# The stored last result outlives the series retention; the series covers a result without it.
+		latest = stored if stored.get("ts") else speedtest_series.latest(cfg.tsdb_dir, speedtest_series.MASTER_SOURCE, now - timedelta(days=90), now)
+	except (OSError, ValueError, tsdb.TsdbError) as exc:
 		_log.warning("Failed to read latest speedtest result: %s", exc)
 		return {
 			"title": "Last Speedtest",
@@ -567,7 +567,7 @@ def _latest_speedtest_check() -> dict[str, object]:
 			"detail": "Latest speedtest result could not be read",
 		}
 
-	if not points:
+	if latest is None:
 		return {
 			"title": "Last Speedtest",
 			"state": CheckState.INFO,
@@ -575,10 +575,10 @@ def _latest_speedtest_check() -> dict[str, object]:
 			"detail": "No speedtest result available yet",
 		}
 
-	point = points[0]
-	data = dict(point.value) if isinstance(point.value, dict) else {}
+	data = dict(latest)
+	data["server"] = stored.get("server")
 	status = str(data.get("status") or "").strip().lower()
-	age_label = _format_relative_time(point.ts)
+	age_label = _format_relative_time(datetime.fromisoformat(data["ts"]))
 	server_label = _format_speedtest_server(data.get("server"))
 
 	if status == "ok":

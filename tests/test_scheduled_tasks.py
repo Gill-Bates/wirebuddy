@@ -2,9 +2,10 @@
 #
 # tests/test_scheduled_tasks.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
-"""Contracts of the scheduled GeoIP update and the scheduled speedtest around the shared packages."""
+"""Contracts of the scheduled GeoIP update, the scheduled speedtest and the SQLite maintenance jobs."""
 
 from __future__ import annotations
 
@@ -16,7 +17,9 @@ from types import SimpleNamespace
 import gillbates_speedtest
 import pytest
 
-from app.tasks import scheduled
+from app.db import sqlite_runtime as rt
+from app.db.sqlite_schema import init_schema
+from app.tasks import maintenance, scheduled
 from app.utils import geoip
 
 
@@ -112,7 +115,7 @@ def test_refresh_reports_usable_and_confirmed(monkeypatch):
 def _patch_speedtest(monkeypatch, *, lease=None, acquire_error=None, run=None, append_error=None):
 	lease = lease or _FakeLease()
 	points: list[dict] = []
-	persisted: list[bool] = []
+	persisted: list[dict | None] = []
 
 	async def acquire(*_args, **_kwargs):
 		if acquire_error is not None:
@@ -122,15 +125,15 @@ def _patch_speedtest(monkeypatch, *, lease=None, acquire_error=None, run=None, a
 	async def default_run(**_kwargs):
 		return {"status": "ok", "download_mbit": 10.0, "upload_mbit": 5.0}
 
-	def append_point(*_args, value, **_kwargs):
+	def write_result(_dir, _source, value, _at):
 		if append_error is not None:
 			raise append_error
 		points.append(value)
 
 	monkeypatch.setattr(gillbates_speedtest, "acquire_speedtest_run_lease_async", acquire)
 	monkeypatch.setattr(gillbates_speedtest, "run_speedtest", run or default_run)
-	monkeypatch.setattr(scheduled.tsdb, "append_point", append_point)
-	monkeypatch.setattr(scheduled, "_persist_last_run_to_db", lambda _db: persisted.append(True))
+	monkeypatch.setattr(scheduled.speedtest_series, "write_result", write_result)
+	monkeypatch.setattr(scheduled, "_persist_last_run_to_db", lambda _db, result=None: persisted.append(result))
 	return lease, points, persisted
 
 
@@ -139,7 +142,8 @@ def test_scheduled_speedtest_success_persists_point_and_marks_lease(monkeypatch,
 	asyncio.run(scheduled._execute_scheduled_speedtest_run(_ctx(tmp_path)))
 	assert lease.success
 	assert [p["status"] for p in points] == ["ok"]
-	assert persisted == [True]
+	assert [r["status"] for r in persisted] == ["ok"]
+	assert persisted[0]["ts"]
 
 
 def test_scheduled_speedtest_busy_lease_is_skipped_quietly(monkeypatch, tmp_path, caplog):
@@ -172,8 +176,8 @@ def test_scheduled_speedtest_failed_run_is_logged_and_persisted(monkeypatch, tmp
 	with caplog.at_level(logging.WARNING, logger=scheduled._log.name):
 		asyncio.run(scheduled._execute_scheduled_speedtest_run(_ctx(tmp_path)))
 	assert not lease.success
-	assert points == [{"status": "error", "reason": "bad output"}]
-	assert persisted == [True]
+	assert points == []
+	assert persisted == [None]
 	assert any("run failed" in r.getMessage() for r in caplog.records)
 
 
@@ -207,12 +211,16 @@ def _run_sample(monkeypatch, tmp_path, stdout: str) -> None:
 		return scheduled.parse_wg_dump_counters(stdout)
 
 	monkeypatch.setattr(scheduled, "_get_wg_peer_counters", _counters)
-	monkeypatch.setattr(scheduled.tsdb, "append_point", lambda *a, **k: None)
+	tsdb_dir = tmp_path / "metrics"
+	tsdb_dir.mkdir(mode=0o700, exist_ok=True)
 	ctx = SimpleNamespace(
-		cfg=SimpleNamespace(tsdb_dir=tmp_path, db_path=tmp_path / "wb.db"),
+		cfg=SimpleNamespace(tsdb_dir=tsdb_dir, db_path=tmp_path / "wb.db"),
 		peer_connection_state=OrderedDict(),
 	)
-	asyncio.run(scheduled.sample_tsdb_metrics(ctx))
+	try:
+		asyncio.run(scheduled.sample_tsdb_metrics(ctx))
+	finally:
+		scheduled.tsdb.close_all(tsdb_dir)
 
 
 def _stored_last_seen(db_path):
@@ -247,3 +255,81 @@ def test_scheduled_dump_persists_newer_handshake_and_endpoint_ip(monkeypatch, tm
 	# A dump without a handshake leaves the stored values unchanged.
 	_run_sample(monkeypatch, tmp_path, _dump(0, "198.51.100.1:5000"))
 	assert _stored_last_seen(db_path) == (handshake, "203.0.113.7")
+
+
+def _maintenance_db(monkeypatch, tmp_path):
+	db_path = tmp_path / "wirebuddy.db"
+	conn = rt.connect(db_path)
+	try:
+		init_schema(conn)
+	finally:
+		rt.close_connection(conn)
+	monkeypatch.setattr(maintenance, "get_config", lambda: SimpleNamespace(db_path=db_path))
+	return db_path
+
+
+def test_login_attempt_cleanup_deletes_stale_rows_in_batches_and_keeps_fresh_ones(monkeypatch, tmp_path):
+	db_path = _maintenance_db(monkeypatch, tmp_path)
+	stale = "2000-01-01T00:00:00+00:00"
+	fresh = "2999-01-01T00:00:00+00:00"
+	rows = [(f"10.0.{i // 250}.{i % 250}", stale, stale) for i in range(maintenance._CLEANUP_BATCH_SIZE + 5)]
+	rows.append(("192.0.2.1", fresh, fresh))
+	conn = rt.connect(db_path)
+	try:
+		with conn:
+			conn.executemany("INSERT INTO login_attempts (ip_address, last_attempt_at, created_at) VALUES (?, ?, ?)", rows)
+	finally:
+		rt.close_connection(conn)
+	asyncio.run(maintenance.cleanup_login_attempts())
+	conn = rt.connect(db_path)
+	try:
+		assert [r[0] for r in conn.execute("SELECT ip_address FROM login_attempts")] == ["192.0.2.1"]
+	finally:
+		rt.close_connection(conn)
+
+
+def test_maintenance_and_integrity_check_run_on_a_healthy_database(monkeypatch, tmp_path):
+	_maintenance_db(monkeypatch, tmp_path)
+	asyncio.run(maintenance.sqlite_maintenance())
+	asyncio.run(maintenance.sqlite_integrity_check())
+
+
+def test_integrity_check_failure_raises(monkeypatch, tmp_path):
+	db_path = _maintenance_db(monkeypatch, tmp_path)
+	monkeypatch.setattr(maintenance, "_sqlite_integrity_check_sync", lambda _path: ("page 3 corrupt",))
+	with pytest.raises(RuntimeError, match="page 3 corrupt"):
+		asyncio.run(maintenance.sqlite_integrity_check())
+	assert db_path.exists()
+
+
+def test_maintenance_skips_a_missing_database(monkeypatch, tmp_path, caplog):
+	monkeypatch.setattr(maintenance, "get_config", lambda: SimpleNamespace(db_path=tmp_path / "missing.db"))
+	with caplog.at_level(logging.WARNING):
+		asyncio.run(maintenance.cleanup_stale_sessions())
+	assert "database not found" in caplog.text
+
+
+def test_peer_sampler_writes_counters_and_handshake_to_the_metrics_store(monkeypatch, tmp_path):
+	import time
+	from datetime import timedelta
+
+	from app.db import tsdb
+	from app.db.sqlite_runtime import db_call
+	from app.db.sqlite_schema import init_schema
+	from app.utils.time import utcnow
+
+	db_call(tmp_path / "wb.db", init_schema)
+	handshake = int(time.time()) - 60
+	_run_sample(monkeypatch, tmp_path, _dump(handshake, "203.0.113.7:4000"))
+	tsdb_dir = tmp_path / "metrics"
+	try:
+		start, end = utcnow() - timedelta(minutes=5), utcnow() + timedelta(minutes=1)
+
+		def read(metric):
+			return tsdb.read_points(tsdb_dir, tsdb.Store.METRICS, tsdb.peer_series_name(_PEER_KEY, metric), start, end)
+
+		assert [p.value for p in read("rx_bytes")] == [10.0]
+		assert [p.value for p in read("tx_bytes")] == [20.0]
+		assert [p.value for p in read("latest_handshake")] == [float(handshake)]
+	finally:
+		tsdb.close_all(tsdb_dir)

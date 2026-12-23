@@ -62,18 +62,10 @@ the defaults exactly. Sending `post_up` or `post_down` explicitly empty (`""` or
 `null`) counts as a custom hook: the interface is created without default rules.
 Only omitting both fields generates the defaults.
 
-An edit applies to the running interface on the next restart. `wg-quick down`
-(stop, restart, delete) runs the hooks from a copy of the configuration that was
-applied at the last start, kept in `/etc/wireguard/.applied/<name>.conf`, so
-rules from before the edit are removed. The copy is deleted after a successful
-stop. It is local to this host and not part of a backup.
-If `wg-quick up` fails or times out, WireBuddy checks whether the interface is
-running: if so, the new copy is kept so that a later stop removes the new rules;
-if not, the copy is discarded. The copy survives an app restart while the
-interface keeps running, because startup skips running interfaces and leaves
-their copy untouched. A restore replaces the database only and does not touch the
-copies. Nodes keep the same copy in their own `WG_CONFIG_DIR/.applied/` and use it
-the same way, so a changed default route cannot leave rules behind.
+An edit applies to the running interface on the next restart. Stopping,
+restarting, or deleting an interface removes the firewall rules of the
+configuration it was last started with, so rules from before an edit do not stay
+behind. This also applies on remote nodes.
 
 ### Custom hook validation
 
@@ -82,7 +74,12 @@ through a shell as root, so they are validated strictly before they are accepted
 or written to a config file. A hook must satisfy **all** of the following:
 
 - Every command starts with `iptables`, `ip6tables`, `ip`, `sysctl`, or `nft`.
+- `ip` is limited to the objects `addr`, `address`, `link`, `route`, and
+  `rule`, written in full.
+- `sysctl` only writes `net.ipv4.*` or `net.ipv6.*` switches to `0` or `1`, as in
+  `sysctl -w net.ipv4.ip_forward=1`.
 - Commands are separated only by `;`.
+- Printable ASCII only, at most 2048 bytes per hook.
 - No shell metacharacters anywhere: `` ` ``, `$`, `\`, `|`, `&`, `<`, `>`,
   `(`, `)`, `{`, `}`, `[`, `]`, `!`, `*`, `?`, quotes, tabs, or newlines.
 - No sub-commands that can launch another program: `netns exec`, `-f`,

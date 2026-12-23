@@ -75,7 +75,7 @@ Shared implementation modules for the UI linter: token-driven configuration, des
 
 ### Common Patterns
 
-- Copyright header comment on every file; `export` names are the public API, re-exported through facades.
+- Copyright and SPDX header comment on every file; `export` names are the public API, re-exported through facades.
 - Configuration objects are `Object.freeze`d (`deepFreeze` helper repeated locally in config modules).
 
 ## Dependencies

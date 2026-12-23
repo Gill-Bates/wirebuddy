@@ -2,6 +2,7 @@
 #
 # app/api/frontend_pages.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Frontend page routes and non-status endpoints."""
@@ -28,8 +29,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse,
 from gillbates_country_flags import normalize_country_code
 from pydantic import BaseModel
 
-from ..api.speedtest import SPEEDTEST_TSDB_KEY, SPEEDTEST_TSDB_METRIC
-from ..db import tsdb
+from ..db import speedtest_series
 from ..db.sqlite_interfaces import get_first_listen_port
 from ..db.sqlite_nodes import get_all_nodes, get_all_tunnel_peer_ids, get_peers_count_by_node, is_node_sse_connected
 from ..db.sqlite_peers import get_all_peers
@@ -42,14 +42,14 @@ from ..db.sqlite_settings import (
 	get_setting,
 	get_speedtest_enabled,
 )
-from ..db.sqlite_users import get_all_users
+from ..db.sqlite_users import get_all_users, get_enabled_otp_recovery_sets
 from ..dns import unbound
 from ..utils.config import get_config
 from ..utils.onboarding import ONBOARDING_STEPS
 from ..utils.rate_limit import RATE_LIMIT_DEFAULT, RATE_LIMIT_UI_HEAVY, rate_limit
+from ..utils.recovery_codes import has_unkeyed_set
 from ..utils.time import is_peer_stale, utcnow
 from ..utils.tls import describe_gui_certificate
-from ..utils.tsdb_helpers import build_latest_by_node
 from ..utils.version import BUILD_INFO, VERSION
 from .acme import ACME_TOKEN_RE, get_certs_dir, get_challenge_response
 from .auth import coerce_db_bool, get_current_user_optional
@@ -121,16 +121,16 @@ async def _resolve_geo_fields_for_fqdns(fqdns: list[str | None]) -> dict[str, di
 			return None
 		return normalize_country_code(labels[-1])
 
-	resolved_ip_by_fqdn: dict[str, str | None] = {}
-	unique_ips: list[str] = []
-	for fqdn in fqdns:
-		fqdn_key = str(fqdn or "")
-		if fqdn_key in resolved_ip_by_fqdn:
-			continue
-		resolved_ip = await asyncio.to_thread(resolve_node_geo_ip, fqdn) if fqdn else None
-		resolved_ip_by_fqdn[fqdn_key] = resolved_ip
-		if resolved_ip:
-			unique_ips.append(resolved_ip)
+	async def _resolve(fqdn_key: str) -> str | None:
+		if not fqdn_key:
+			return None
+		async with _geo_lookup_semaphore:
+			return await asyncio.to_thread(resolve_node_geo_ip, fqdn_key)
+
+	fqdn_keys = list(dict.fromkeys(str(fqdn or "") for fqdn in fqdns))
+	resolved = await asyncio.gather(*(_resolve(key) for key in fqdn_keys))
+	resolved_ip_by_fqdn: dict[str, str | None] = dict(zip(fqdn_keys, resolved, strict=True))
+	unique_ips = [ip for ip in resolved if ip]
 
 	raw_geo = await _batch_geoip_lookup(list(dict.fromkeys(unique_ips)))
 	resolved_fields: dict[str, dict] = {}
@@ -199,6 +199,7 @@ class SystemStatusResponse(BaseModel):
 # Absolute paths for system tools (avoids PATH manipulation attacks)
 _UNBOUND_PATH = "/usr/sbin/unbound"
 _WG_PATH = "/usr/bin/wg"
+_LIBRESPEED_CLI_PATH = "/usr/local/bin/librespeed-cli"
 
 # FQDN validation pattern (RFC 1123 hostname)
 _FQDN_RE = re.compile(r"^(?:[a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z]{2,63}$")
@@ -231,12 +232,11 @@ def _is_valid_hostname_or_ip(value: str) -> bool:
 # Key packages to display in about page
 _KEY_PACKAGES = [
 	"fastapi",
-	"httpx",
+	"httpx2",
 	"jinja2",
 	"markdown",
 	"Pillow",
 	"pydantic",
-	"pydantic-settings",
 	"python-multipart",
 	"qrcode",
 	"uvicorn",
@@ -430,6 +430,7 @@ def _get_about_data() -> dict:
 		"timezone": "UTC",
 		"wireguard_version": _get_system_tool_version(_WG_PATH, r"v([\d.]+)", "--version"),
 		"unbound_version": _get_system_tool_version(_UNBOUND_PATH, r"(\d+\.\d+(?:\.\d+)?)", "-V"),
+		"librespeed_cli_version": _get_system_tool_version(_LIBRESPEED_CLI_PATH, r"v(\d+\.\d+(?:\.\d+)?)", "--version"),
 		"dependencies": _resolve_dependencies(requirements_versions),
 		"license_text": _read_license(),
 		"changelog_html": _render_changelog(),
@@ -716,11 +717,11 @@ async def users_page(
 	"""
 	db_path = request.app.state.db_path
 
-	def _load_users() -> list[sqlite3.Row]:
+	def _load_users() -> tuple[list[sqlite3.Row], dict[int, str]]:
 		with thread_connection(db_path) as conn:
-			return get_all_users(conn)
+			return get_all_users(conn), get_enabled_otp_recovery_sets(conn)
 
-	user_rows = await asyncio.to_thread(_load_users)
+	user_rows, recovery_sets = await asyncio.to_thread(_load_users)
 	users = [dict(row) for row in user_rows]
 
 	unique_login_ips = list({ip for row in users if (ip := str(row.get("last_login_ip") or "").strip())})
@@ -737,10 +738,16 @@ async def users_page(
 			row["last_login_city"] = geo_fields["city"]
 			row["last_login_as_org"] = geo_fields["as_org"]
 
+	for row in users:
+		row["otp_recovery_legacy"] = has_unkeyed_set(recovery_sets.get(int(row["id"])))
 	return templates.TemplateResponse(
 		request,
 		name="users.html",
-		context=_base_context(request, user, users=users),
+		context=_base_context(
+			request,
+			user,
+			users=users,
+		),
 	)
 
 
@@ -765,16 +772,9 @@ async def nodes_page(
 			# Load TSDB history first, then let persisted SQLite results override it.
 			speedtest_by_node: dict[str, dict] = {}
 			try:
-				since = datetime.now(UTC) - timedelta(days=90)
-				points = tsdb.query(
-					cfg.tsdb_dir,
-					peer_key=SPEEDTEST_TSDB_KEY,
-					metric=SPEEDTEST_TSDB_METRIC,
-					since=since,
-					limit=2000,
-					latest=True,
-				)
-				speedtest_by_node = {str(node_id): point for node_id, point in build_latest_by_node(points).items() if node_id is not None}
+				now = datetime.now(UTC)
+				latest = speedtest_series.latest_by_source(cfg.tsdb_dir, now - timedelta(days=90), now)
+				speedtest_by_node = {source: entry for source, entry in latest.items() if source != speedtest_series.MASTER_SOURCE}
 			except Exception:
 				_log.warning("Failed to load speedtest data for nodes", exc_info=True)
 

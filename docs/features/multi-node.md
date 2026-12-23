@@ -72,32 +72,24 @@ self-signed certificate whose fingerprint is checked only behind a trusted mTLS 
 
 1. Admin creates a node in the master UI → receives a **signed enrollment token**
 2. Token is provided to the node via `WIREBUDDY_ENROLLMENT_TOKEN` environment variable
-3. Node generates a self-signed EC P-256 certificate on first boot
+3. Node generates a self-signed certificate on first boot
 4. Node enrolls with master using the token and sends its certificate fingerprint
 5. Token is single-use: it expires after successful enrollment, or 24 hours after it was issued
 
-Token formats:
+Tokens have the form `wb2.<payload>.<Ed25519 signature>`. The master signs them
+with a private key that never leaves it; the node verifies them with the public
+key `wbpk2:...`.
 
-| Version | Format | Signed with | Verified by the node with |
-|---------|--------|-------------|---------------------------|
-| v2 (default) | `wb2.<payload>.<Ed25519 signature>` | Ed25519 private key, kept on the master | Public key `wbpk2:...` |
-| v1 (deprecated) | `base64url(JSON_PAYLOAD.HMAC_SHA256_SIGNATURE)` | `WIREBUDDY_SECRET_KEY` | The same secret |
-
-The master creates the v2 signing key on first use. It is stored encrypted with
-`WIREBUDDY_SECRET_KEY` in the settings table and is included in backups. The
+The master creates the signing key on first use. It is stored encrypted with
+`WIREBUDDY_SECRET_KEY` and is included in backups. The
 node pins the public key (`wbpk2:...`) through `WIREBUDDY_ENROLLMENT_VERIFY_KEY`
-and never takes it from the token. A node that pins a `wbpk2:` key refuses v1
-tokens.
+and never takes it from the token.
 
 Read the public key from the create or regenerate response, or with
 `GET /api/nodes/enrollment-key`. The Nodes page does not show it yet.
-`POST /api/nodes/enrollment-key/rotate` replaces the signing key: unused v2
+`POST /api/nodes/enrollment-key/rotate` replaces the signing key: unused
 tokens then fail and must be regenerated, and nodes that are not yet enrolled
 need the new public key.
-
-A v1 token needs the master's `WIREBUDDY_SECRET_KEY` on the node, which would
-also let that node forge tokens. Migrate to v2, see
-[Migration from HMAC enrollment tokens](#migration-from-hmac-enrollment-tokens).
 
 !!! warning "Enrollment transport"
     Enrollment is the one time the master hands the node its long-lived
@@ -132,29 +124,6 @@ requests authenticate with the Bearer API secret:
   any host in it forge a fingerprint. Invalid entries are ignored, and a change
   needs a restart.
 - No external PKI is required.
-
-### Migration from HMAC enrollment tokens
-
-Enrolled nodes authenticate with their session secret and certificate, not with
-the token, so they keep working throughout. Defaults accept both versions;
-
-1. Upgrade the master. It creates the Ed25519 key on first use, issues v2 tokens
-   and still accepts v1. Pending v1 tokens (up to 24 hours old) keep working.
-2. Upgrade node images at any time. Set `WIREBUDDY_ENROLLMENT_TOKEN_VERSION=1` on
-   the master only while an old node image must still be enrolled.
-3. For every new enrollment or token regeneration, set the token in
-   `WIREBUDDY_ENROLLMENT_TOKEN` and the `wbpk2:` key in
-   `WIREBUDDY_ENROLLMENT_VERIFY_KEY`.
-4. On enrolled nodes, remove the legacy secret from `.env`. A restart is not
-   required.
-5. Watch the master log for `Accepted deprecated v1` and the
-   `enrollment_v1_last_used_at` setting. When no v1 use remains, set
-   `WIREBUDDY_ENROLLMENT_ACCEPT_V1=0` on the master and restart it, then set
-   `WIREBUDDY_ENROLLMENT_ALLOW_V1=0` on the nodes.
-6. Rotate `WIREBUDDY_SECRET_KEY` if node hosts are less trusted than the master:
-   a host that held it keeps that knowledge, and removing it from `.env` does not
-   undo the exposure. Rotation tooling has not been verified.
-7. `POST /api/nodes/enrollment-key/rotate` replaces the signing key when needed.
 
 ### Network Security
 
@@ -262,7 +231,7 @@ services:
 |----------|----------|-------------|
 | `SERVER_MODE` | Yes | Must be `node` |
 | `WIREBUDDY_ENROLLMENT_TOKEN` | Yes | Token from master UI (contains master URL) |
-| `WIREBUDDY_ENROLLMENT_VERIFY_KEY` | First enrollment | The master's public key `wbpk2:...`. Not needed once the node is enrolled. A value without the prefix is the deprecated v1 secret. Without a key the daemon aborts the first bootstrap |
+| `WIREBUDDY_ENROLLMENT_VERIFY_KEY` | First enrollment | The master's public key `wbpk2:...`. Not needed once the node is enrolled. Without a key the daemon aborts the first bootstrap |
 | `WIREBUDDY_DATA_DIR` | No | Data directory inside the container (default: `/app/data`) |
 | `LOG_LEVEL` | No | Logging verbosity (default: `INFO`) |
 
@@ -405,8 +374,8 @@ Nodes use **exponential backoff** on sync failures:
 Nodes create WireGuard interfaces based on master configuration:
 
 - Interface name, IP address, listen port from master
-- Keypairs are **node-specific** and stored in `node_interfaces` table
-- Private keys are Fernet-encrypted in master database
+- Keypairs are **node-specific**
+- The master stores the private keys encrypted
 
 ### DNS Resolution & Tunneling
 
@@ -428,53 +397,14 @@ This has three effects:
 
 ### Metrics & Reliable Delivery
 
-Nodes collect WireGuard peer statistics (rx/tx bytes, handshakes) and deliver them to the master using a **reliable queue** with **at-least-once delivery** guarantees.
+Nodes collect WireGuard peer statistics (transferred bytes, handshakes, endpoints)
+and send them to the master.
 
-#### Architecture
-
-```mermaid
-sequenceDiagram
-    participant WG as WireGuard
-    participant Q as Local Queue<br/>(SQLite)
-    participant N as Node Daemon
-    participant M as Master API
-
-    loop Every 30s
-        WG->>N: wg show dump
-        N->>Q: Enqueue metrics (seq 1,2,3...)
-        N->>M: POST /heartbeat + batch (seq_from=1, seq_to=3)
-        M->>M: Write to TSDB (skip duplicates via last_metric_seq)
-        M-->>N: Response: acked_seq=3
-        N->>Q: DELETE WHERE seq <= 3
-    end
-```
-
-#### Delivery Guarantees
-
-| Guarantee | How |
-|-----------|-----|
-| **At-least-once** | Metrics remain in local queue until master ACKs |
-| **Idempotency** | Master tracks `last_metric_seq` per node, skips duplicates |
-| **Restart-safe** | Committed metrics survive a crash or restart of the node or master process (SQLite WAL); the last metrics before a power loss or OS crash can be lost |
-| **Offline-tolerant** | Queue grows up to 10,000 metrics during disconnection |
-
-#### Queue Configuration
-
-| Setting | Value | Description |
-|---------|-------|-------------|
-| `MAX_QUEUE_SIZE` | 10,000 | Oldest metrics dropped on overflow |
-| `MAX_BATCH_SIZE` | 500 | Metrics per heartbeat |
-| Database | `data/metrics_queue.db` | SQLite with WAL mode |
-
-#### Metric Types
-
-- **`peer_traffic`**: `rx_bytes`, `tx_bytes` per peer (cumulative counters)
-- **`peer_handshake`**: `latest_handshake`, `endpoint` per peer
-
-!!! info "TSDB Integration"
-    Metrics from nodes are written to the master's TSDB under the peer's public key, appearing alongside local peer metrics in the dashboard traffic charts.
-    The master accepts metrics only for peers assigned to the reporting node or
-    allowed on all nodes (roaming); data for any other peer is ignored.
+- Data stays queued on the node (`data/metrics_queue.db`) until the master confirms it.
+- The queue holds up to 10,000 entries while the master is unreachable; the oldest are then dropped.
+- Queued data survives a restart. The last entries before a power loss or OS crash can be lost.
+- Data appears in the master's dashboard traffic charts together with local peers. The master
+  accepts data only for peers assigned to the reporting node or allowed on all nodes.
 
 ## Troubleshooting
 
@@ -530,20 +460,20 @@ docker logs wirebuddy-node --tail 50
 **Error: "Token signature verification failed" or "Token has expired"**
 
 - Token is older than 24 hours
-- Token signature is invalid (`WIREBUDDY_ENROLLMENT_VERIFY_KEY` does not match the master's `wbpk2:` key, or, for a v1 token, its `WIREBUDDY_SECRET_KEY`)
+- Token signature is invalid (`WIREBUDDY_ENROLLMENT_VERIFY_KEY` does not match the master's `wbpk2:` key)
 - Regenerate token in master UI
 
-**Error: "v2 token requires a wbpk2: key"**
+**Error: "Node state has no session secret" or "Master did not return a session secret"**
 
-- The node has the legacy secret or no key. Set `WIREBUDDY_ENROLLMENT_VERIFY_KEY` to the master's `wbpk2:` key.
+- Upgrade the master first. Then generate a new token in the master UI, delete `node_state.json` from the node's data directory, set the new token and restart the node.
 
-**Error: "legacy v1 token refused: v2 key pinned"**
+**Error: "requires a wbpk2: public verification key"**
 
-- The node pins a `wbpk2:` key and the token is v1. Regenerate the token on a master that issues v2.
+- Set `WIREBUDDY_ENROLLMENT_VERIFY_KEY` to the master's `wbpk2:` key.
 
-**Error: "Legacy enrollment tokens are no longer accepted"**
+**Error: "Unsupported enrollment token"**
 
-- The master runs with `WIREBUDDY_ENROLLMENT_ACCEPT_V1=0`. Regenerate the token as v2.
+- The token is truncated or has the removed v1 format. Regenerate it on the master.
 
 **Error: "Token was signed by a different master key"**
 
@@ -623,22 +553,10 @@ Expected, with `LOG_LEVEL=DEBUG`: `ACK received: deleted X metrics (up to seq Y)
 - Master endpoint may be timing out
 - Check disk space on node (`data/metrics_queue.db` grows during disconnection)
 
-**Check queue stats:**
-
-```bash
-docker exec wirebuddy-node python -c "
-from pathlib import Path
-from app.node.metrics_queue import init_queue, get_queue_stats, close_queue
-conn = init_queue(Path('/app/data'))
-print(get_queue_stats(conn))
-close_queue(conn)
-"
-```
-
 **Force flush:**
 
 - Restart node to trigger immediate heartbeat + ACK
-- Check master TSDB for peer data: `ls data/tsdb/peers/`
+- Check that the peer's traffic appears in the dashboard charts after the next heartbeat
 
 ## API Reference
 

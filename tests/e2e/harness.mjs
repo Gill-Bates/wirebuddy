@@ -1,6 +1,7 @@
 //
 // tests/e2e/harness.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Shared setup of the browser E2E drivers: Playwright from the central toolset, the artifact

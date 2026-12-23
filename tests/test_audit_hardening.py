@@ -2,6 +2,7 @@
 #
 # tests/test_audit_hardening.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from fastapi import Request, Response
+from gillbates_auth_toolkit import normalize_origin
 from starlette.types import Receive, Scope, Send
 
 from app.main import (
@@ -34,8 +36,6 @@ from app.utils.conntrack import (
 	release_sampler_leadership,
 )
 from app.utils.crypto import hash_password, verify_password
-from app.utils.node_token import _require_secret_key
-from app.utils.passkeys import _normalize_expected_origin
 from app.utils.request_id import RequestIDMiddleware
 
 
@@ -69,22 +69,35 @@ def test_request_id_is_server_generated_and_external_value_is_separate():
 	assert response.headers["x-request-id"] == request.state.request_id
 
 
-def test_password_and_node_secret_limits():
+def test_password_limits():
 	with pytest.raises(ValueError):
 		hash_password("a" * 1025)
 	assert not verify_password("a" * 1025, "not-a-hash")
 
-	with pytest.raises(ValueError):
-		_require_secret_key("short")
-	_require_secret_key("x" * 32)
-
 
 def test_expected_origin_is_canonical_and_https_outside_localhost():
-	assert _normalize_expected_origin("https://[2001:db8::1]:443/") == "https://[2001:db8::1]"
-	assert _normalize_expected_origin("http://localhost:80/") == "http://localhost"
+	assert normalize_origin("https://[2001:db8::1]:443/") == "https://[2001:db8::1]"
+	assert normalize_origin("http://localhost:80/") == "http://localhost"
 	for origin in ("https://example.test/app", "https://example.test?x=1", "http://example.test"):
 		with pytest.raises(ValueError):
-			_normalize_expected_origin(origin)
+			normalize_origin(origin)
+
+
+@pytest.mark.parametrize(
+	("host", "port", "expected"),
+	[
+		("vpn.example.com", 443, "https://vpn.example.com"),
+		("vpn.example.com", 8443, "https://vpn.example.com:8443"),
+		("2001:db8::1", 443, "https://[2001:db8::1]"),
+		("2001:db8::1", 8443, "https://[2001:db8::1]:8443"),
+	],
+)
+def test_server_fqdn_fallback_origin_is_parseable_for_ipv6(host: str, port: int, expected: str):
+	from app.server import _https_origin
+	from app.utils.acme_http import _canonical_https_origin
+
+	assert _https_origin(host, port) == expected
+	assert _canonical_https_origin(expected) == expected
 
 
 def test_lock_timeout_is_honored_and_directory_is_private(tmp_path: Path):

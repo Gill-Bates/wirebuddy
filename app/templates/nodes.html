@@ -2,11 +2,10 @@
 
 {% block title %}Nodes – WireBuddy{% endblock %}
 
-{% set flag_icon_base_url = flag_base_url %}
 {% macro country_flag(code, alt_prefix='Country flag') -%}
 {% set cc = (code or '')|lower %}
 {% if cc|length == 2 and cc[0].isalpha() and cc[1].isalpha() %}
-<img class="node-country-flag" width="16" height="12" alt="{{ alt_prefix }}: {{ cc|upper }}" decoding="async" loading="lazy" src="{{ flag_icon_base_url }}/{{ cc }}.svg">
+<img class="node-country-flag" width="16" height="12" alt="{{ alt_prefix }}: {{ cc|upper }}" decoding="async" loading="lazy" src="{{ flag_base_url }}/{{ cc }}.svg">
 {% endif %}
 {%- endmacro %}
 
@@ -15,7 +14,7 @@
 {% endblock %}
 
 {% block content %}
-<div class="container-fluid wb-page">
+<div class="container-fluid wb-page" data-speedtest-owner="{{ user['id'] }}">
 <div class="wb-page-header flex-wrap gap-2">
     <h1 class="page-title"><span class="material-icons me-2" aria-hidden="true">hub</span>Remote Nodes</h1>
     <button type="button" class="btn btn-primary nodes-primary-trigger" data-bs-toggle="modal" data-bs-target="#addNodeModal">
@@ -39,7 +38,7 @@
                         <th>Peers</th>
                         <th>Speedtest</th>
                         <th>Last Seen</th>
-                        <th class="text-end" aria-hidden="true"></th>
+                        <th class="text-end"><span class="visually-hidden">Actions</span></th>
                     </tr>
                 </thead>
                 <tbody id="nodesTableBody">

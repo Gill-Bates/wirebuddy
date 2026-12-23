@@ -2,6 +2,7 @@
 #
 # tests/test_ci_seed_admin.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Contract of tools/ci-seed-admin.py: seed only a fresh database, refuse any existing user."""

@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/dom-runtime/index.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 export { collectDOMSnapshot, querySnapshot, getByDataUi, getByClass, getByTag } from './snapshot/snapshot-engine.mjs';

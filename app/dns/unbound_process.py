@@ -2,6 +2,7 @@
 #
 # app/dns/unbound_process.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Unbound DNS process management (start, stop, restart, reload)."""
@@ -928,16 +929,12 @@ async def watchdog(should_be_running_func: Callable[[], bool | Awaitable[bool]])
 	if not is_unbound_installed():
 		return
 
-	result = should_be_running_func()
-	# Handle both sync and async callables. isawaitable (not iscoroutine) so
-	# Futures/Tasks/custom awaitables match the declared Awaitable[bool]
-	# contract too, not just plain coroutine objects.
-	if inspect.isawaitable(result):
-		should_run = await result
-	else:
-		should_run = result
+	async def _wanted() -> bool:
+		# isawaitable, not iscoroutine: Futures and custom awaitables match the contract too.
+		result = should_be_running_func()
+		return await result if inspect.isawaitable(result) else result
 
-	if not should_run:
+	if not await _wanted():
 		# User disabled DNS, don't auto-restart
 		async with _proc_lock:
 			_watchdog_failures = 0  # Reset failure counter
@@ -960,8 +957,10 @@ async def watchdog(should_be_running_func: Callable[[], bool | Awaitable[bool]])
 		_log.info("DNS_WATCHDOG backing off %ds before retry", backoff)
 		await asyncio.sleep(backoff)
 
-	# Re-acquire and re-check (state may have changed during sleep)
 	async with _proc_lock:
+		# Asked again under the lock: DNS may have been disabled and stopped meanwhile.
+		if not await _wanted():
+			return
 		if await is_running():
 			_watchdog_failures = 0  # Reset on success
 			return

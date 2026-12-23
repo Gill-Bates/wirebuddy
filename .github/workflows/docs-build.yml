@@ -37,30 +37,33 @@ on:
       - 'Docker Multi-Arch Build'
     types:
       - completed
-  schedule:
-    # Weekly rescan: new CVEs in the docs dependencies would otherwise only
-    # surface when something in the repository changes.
-    - cron: '17 4 * * 1'
 permissions:
   contents: read
-# The weekly scan gets its own group, so a starting scan cannot cancel a running
-# deploy. Only PR runs are cancellable.
+# Only PR runs are cancellable; a deploy already underway is left to finish.
 concurrency:
-  group: docs-${{ github.workflow }}-${{ github.event_name == 'schedule' && 'scan' || github.ref }}
+  group: docs-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build:
-    # workflow_run fires on every conclusion of the release workflow, including
-    # manual dispatches. Only a successful tag push (v*) publishes, so only that
-    # rebuilds the docs; other triggers are unaffected.
+    # workflow_run fires on every conclusion of the release workflow. Only a
+    # successful v* tag push or a manual dispatch (which runs from main and
+    # publishes too) rebuilds the docs; other triggers are unaffected.
     if: >-
       github.event_name != 'workflow_run' ||
       (
         github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.repository.full_name == github.repository &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
-        startsWith(github.event.workflow_run.head_branch, 'v')
+        (
+          (
+            github.event.workflow_run.event == 'push' &&
+            startsWith(github.event.workflow_run.head_branch, 'v')
+          ) ||
+          (
+            github.event.workflow_run.event == 'workflow_dispatch' &&
+            github.event.workflow_run.head_branch == 'main'
+          )
+        )
       )
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -72,6 +75,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          fetch-depth: 0  # Full history for the revision dates
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
@@ -79,8 +83,8 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
-          # Same version as ARG UV_VERSION in docker/Dockerfile; uv.lock pins the packages.
-          version: '0.12.1'
+          # Same version as ARG UV_IMAGE in docker/Dockerfile; uv.lock pins the packages.
+          version: '0.14.0'
       # Prints the agent banner and points TMPDIR, TMP and TEMP at the job temp directory.
       - name: Agent banner and job temp directory
         run: python3 .github/scripts/ci_job_setup.py
@@ -182,29 +186,30 @@ jobs:
         id: trivy
         # Pinned to an immutable commit SHA, see GHSA-69fq-xp46-6x23.
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2,public.ecr.aws/aquasecurity/trivy-db:2
+          # Trivy loads ./.trivyignore by default; the report must stay complete.
+          TRIVY_IGNOREFILE: /dev/null
         with:
           cache: 'true'
           scan-type: 'fs'
           scan-ref: '${{ runner.temp }}/docs-scan'
           # Dependency vulnerabilities only; secrets in the sources belong to ci.yml.
           scanners: 'vuln'
-          trivyignores: .trivyignore
           format: 'json'
           output: '${{ runner.temp }}/trivy-docs.json'
           # Lists every package, so a clean scan still proves it read the frozen file.
           list-all-pkgs: true
-          exit-code: '1'
-          ignore-unfixed: true
-          severity: 'CRITICAL,HIGH'
           timeout: '5m'
-      # The scan step carries the blocking exit code; this proves the report names
-      # the frozen file with packages, since a green scan of nothing is a failure.
+      # The verdict derives from the complete report; it must also name the frozen
+      # file with packages, since a green scan of nothing is a failure.
       - name: Summarize Trivy report
         if: ${{ !cancelled() && steps.trivy.conclusion != 'skipped' }}
         run: |
           set -euo pipefail
           python3 .github/scripts/trivy_report.py status "$RUNNER_TEMP/trivy-docs.json" \
             --expect-class lang-pkgs --expect-target requirements.txt \
+            --ignorefile .trivyignore --fail-on-findings \
             --summary-title "Trivy (docs dependencies)" --list 20 >> "$GITHUB_STEP_SUMMARY"
       - name: Upload Trivy report
         if: ${{ !cancelled() }}
@@ -253,29 +258,3 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
-  # One tracking issue per failure, not one per run. Only this job may write issues.
-  report-failure:
-    name: Report failed scheduled run
-    needs: [build, security-scan]
-    if: ${{ failure() && github.event_name == 'schedule' }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    permissions:
-      contents: read  # sparse checkout of the scripts
-      issues: write
-    steps:
-      - name: Checkout job helper and scripts
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/scripts
-      - name: Set up Python
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: '3.14'
-      - name: Agent banner and job temp directory
-        run: python3 .github/scripts/ci_job_setup.py
-      - name: Open or update the tracking issue
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/failure_issue.py --title "Docs build scan failed"

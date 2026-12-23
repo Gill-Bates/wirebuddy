@@ -2,6 +2,7 @@
 #
 # app/db/sqlite_passkeys.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Passkey (WebAuthn credential) database operations."""
@@ -12,6 +13,8 @@ import hashlib
 import logging
 import sqlite3
 import time
+
+from gillbates_auth_toolkit import DEFAULT_CHALLENGE_TTL_SECONDS
 
 from ..utils.time import utcnow
 from .sqlite_runtime import transaction
@@ -170,7 +173,8 @@ def delete_passkey(conn: sqlite3.Connection, passkey_id: int, user_id: int) -> b
 	Returns:
 		True if deleted, False if not found or not owned by user.
 	"""
-	with transaction(conn):
+	# Read-then-write: a deferred transaction can fail with SQLITE_BUSY_SNAPSHOT on upgrade.
+	with transaction(conn, immediate=True):
 		existing = conn.execute("SELECT user_id FROM passkeys WHERE id = ?", (passkey_id,)).fetchone()
 
 		if existing is None:
@@ -214,11 +218,11 @@ def get_credential_ids_for_user(conn: sqlite3.Connection, user_id: int) -> list[
 
 
 # ---------------------------------------------------------------------------
-# Passkey Challenge Storage (SQLite-backed for multi-worker support)
+# Passkey Challenge Storage (SQLite-backed)
 # ---------------------------------------------------------------------------
 
 # Challenge TTL in seconds
-_CHALLENGE_TTL_SECONDS = 120
+_CHALLENGE_TTL_SECONDS = DEFAULT_CHALLENGE_TTL_SECONDS
 _MAX_CHALLENGE_LENGTH = 1024
 
 

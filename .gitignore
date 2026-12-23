@@ -14,6 +14,7 @@ build/
 *BUILD_INFO*
 full_codebase_*
 *.backup
+/wheels/
 *.codex
 /.github/skills/
 
@@ -60,6 +61,7 @@ Thumbs.db
 
 # Environment (keep .env-example as template)
 .env
+.env.*
 settings.env
 
 # Documentation
@@ -72,3 +74,14 @@ docs/license.md
 /node_modules/
 /test-results/
 /playwright-report/
+
+# Build and release artifacts: wheels, checksums, image digests and scan reports
+*.whl
+SHA256SUMS
+/wheel-artifact/
+/digests/
+/trivy-*.json
+/trivy-*.status
+/trivy-*.log
+*.tar
+*.so

@@ -2,26 +2,40 @@
 #
 # app/api/passkeys.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Passkey (WebAuthn) API routes for registration and authentication."""
 
 from __future__ import annotations
 
-import base64
-import binascii
-import json
 import logging
 import os
 import sqlite3
 from typing import Any, NoReturn
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from gillbates_auth_toolkit import (
+	LOOPBACK_HOSTS,
+	PasskeyError,
+	PasskeyLimitError,
+	RelyingParty,
+	parse_transports,
+	serialize_transports,
+)
+from gillbates_auth_toolkit.passkeys import (
+	client_data_challenge,
+	credential_id_of,
+	verify_authentication,
+	verify_registration,
+)
 from pydantic import BaseModel, Field
 
 from ..db.sqlite_auth import (
 	clear_login_attempts,
 	delete_user_tokens,
+	get_user_by_token,
 	is_ip_locked,
 	record_failed_login,
 )
@@ -39,24 +53,24 @@ from ..db.sqlite_runtime import transaction
 from ..db.sqlite_users import (
 	clear_passkey_onboarding,
 	disable_user_passkeys,
+	get_user_by_id,
 	get_user_by_username,
+	is_account_unchanged,
 	set_passkey_pending,
 	update_user_auth_method,
 )
 from ..utils.config import get_config
 from ..utils.deps import get_conn
 from ..utils.passkeys import (
+	MAX_PASSKEYS_PER_USER,
 	InvalidChallengeError,
 	consume_authentication_challenge,
 	consume_registration_challenge,
 	get_authentication_options,
 	get_registration_options,
-	serialize_transports,
-	verify_authentication,
-	verify_registration,
 )
 from ..utils.rate_limit import RATE_LIMIT_AUTH, rate_limit
-from .auth import _get_client_ip, _is_https, _issue_session, get_current_user, require_admin
+from .auth import _get_client_ip, _is_https, _issue_session, get_current_user, get_session_token, require_admin
 from .response import ok_response
 from .users import _get_user_or_404
 
@@ -68,44 +82,57 @@ router = APIRouter(tags=["passkeys"])
 def _is_local_dev_host(hostname: str) -> bool:
 	"""Return True for local-development hostnames/IPs."""
 	host = (hostname or "").strip().lower().strip("[]")
-	return host in {"localhost", "127.0.0.1", "::1"}
+	return host in LOOPBACK_HOSTS
 
 
 def _get_rp_id(request: Request) -> str:
-	"""Get RP ID from explicit config or trusted local-development fallback."""
-	cfg = get_config()
+	"""Get the RP ID from configuration, falling back to the host of the request origin."""
 	if rp_id_override := os.environ.get("PASSKEY_RP_ID"):
 		return rp_id_override
-	if (origin_host := cfg.public_origin_hostname) is not None:
+	if (origin_host := get_config().public_origin_hostname) is not None:
 		return origin_host
-	hostname = (request.url.hostname or "localhost").strip()
-	if _is_local_dev_host(hostname):
-		return hostname
-	raise HTTPException(
-		status_code=500,
-		detail="PASSKEY_RP_ID or WIREBUDDY_PUBLIC_ORIGIN must be configured",
-	)
+	return (urlsplit(_get_origin(request)).hostname or "").rstrip(".")
 
 
 def _get_origin(request: Request) -> str:
-	"""Get expected origin from explicit config or local-development fallback."""
+	"""Get the configured public origin, falling back to an HTTPS or loopback request's own origin."""
 	public_origin = get_config().public_origin
 	if public_origin:
 		return public_origin.rstrip("/")
-	hostname = (request.url.hostname or "localhost").strip()
-	if not _is_local_dev_host(hostname):
+	scheme = "https" if _is_https(request) else "http"
+	hostname = (request.url.hostname or "").rstrip(".").lower()
+	if not hostname or (scheme != "https" and not _is_local_dev_host(hostname)):
+		raise HTTPException(
+			status_code=400,
+			detail="Passkeys require HTTPS. Open WireBuddy over HTTPS or set the public URL.",
+		)
+	port = request.url.port
+	if port == (443 if scheme == "https" else 80):
+		port = None
+	netloc = f"[{hostname}]" if ":" in hostname else hostname
+	return f"{scheme}://{netloc}" if port is None else f"{scheme}://{netloc}:{port}"
+
+
+def _get_relying_party(request: Request) -> RelyingParty:
+	"""Build the Relying Party every ceremony is bound to, or fail with HTTP 500 when it is unusable."""
+	rp_id = _get_rp_id(request)
+	origin = _get_origin(request)
+	try:
+		return RelyingParty(rp_id=rp_id, origin=origin, name="WireBuddy")
+	except PasskeyError as exc:
+		_log.error("PASSKEY_RELYING_PARTY invalid rp_id=%r origin=%r: %s", rp_id, origin, exc)
 		raise HTTPException(
 			status_code=500,
-			detail="WIREBUDDY_PUBLIC_ORIGIN must be configured",
-		)
-	scheme = "https" if _is_https(request) else "http"
-	host = request.headers.get("host", "localhost")
-	return f"{scheme}://{host}"
+			detail="Passkeys need a domain name and its HTTPS origin: open WireBuddy under its domain name or set the public URL",
+		) from exc
 
 
-def _get_rp_name() -> str:
-	"""Get the Relying Party name."""
-	return os.environ.get("PASSKEY_RP_NAME", "WireBuddy")
+def _secret_key() -> str:
+	"""Return the master secret the user-handle key derives from."""
+	secret = get_config().secret_key
+	if not secret:
+		raise HTTPException(status_code=500, detail="WIREBUDDY_SECRET_KEY is not configured")
+	return secret
 
 
 def _check_ip_lockout(conn: sqlite3.Connection, client_ip: str) -> None:
@@ -136,47 +163,13 @@ def _auth_fail(
 	raise HTTPException(status_code=status_code, detail=detail)
 
 
-def _parse_client_data(credential: dict[str, Any]) -> dict[str, Any]:
-	"""Decode and parse WebAuthn clientDataJSON."""
-	raw = credential.get("response", {}).get("clientDataJSON", "")
-	if not raw or not isinstance(raw, str):
-		raise ValueError("Missing clientDataJSON")
-
-	padding = (-len(raw)) % 4
-	if padding:
-		raw += "=" * padding
-
-	try:
-		decoded = base64.urlsafe_b64decode(raw.encode("ascii"))
-		client_data = json.loads(decoded)
-	except (binascii.Error, UnicodeEncodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
-		raise ValueError("Malformed clientDataJSON") from exc
-
-	if not isinstance(client_data, dict):
-		raise ValueError("Invalid clientDataJSON payload")
-	return client_data
-
-
-def _parse_transports(raw: str | None) -> list[str] | None:
-	"""Safely parse stored transports JSON."""
-	if not raw:
-		return None
-	try:
-		parsed = json.loads(raw)
-	except json.JSONDecodeError, TypeError:
-		return None
-	if not isinstance(parsed, list):
-		return None
-	return [t for t in parsed if isinstance(t, str)]
-
-
 def _serialize_passkey_row(row: sqlite3.Row) -> dict[str, Any]:
 	"""Convert passkey row to response payload."""
 	return {
 		"id": row["id"],
 		"device_name": row["device_name"],
 		"created_at": row["created_at"],
-		"transports": _parse_transports(row["transports"]),
+		"transports": list(parse_transports(row["transports"])) or None,
 	}
 
 
@@ -219,20 +212,29 @@ def passkey_register_start(
 
 	Returns PublicKeyCredentialCreationOptions for navigator.credentials.create()
 	"""
-	rp_id = _get_rp_id(request)
-	rp_name = _get_rp_name()
+	relying_party = _get_relying_party(request)
+	secret_key = _secret_key()
 
 	# Get existing credential IDs to exclude (prevent re-registration)
 	existing_creds = get_credential_ids_for_user(conn, user["id"])
 
-	options = get_registration_options(
-		conn=conn,
-		rp_id=rp_id,
-		rp_name=rp_name,
-		user_id=user["id"],
-		username=user["username"],
-		existing_credential_ids=existing_creds,
-	)
+	try:
+		options = get_registration_options(
+			conn=conn,
+			relying_party=relying_party,
+			secret_key=secret_key,
+			user_id=user["id"],
+			username=user["username"],
+			existing_credential_ids=existing_creds,
+		)
+	except PasskeyLimitError:
+		raise HTTPException(
+			status_code=400,
+			detail=f"Maximum of {MAX_PASSKEYS_PER_USER} passkeys per user. Delete unused passkeys before registering new ones.",
+		) from None
+	except PasskeyError as exc:
+		_log.error("PASSKEY_REGISTER_START options failed user_id=%s: %s", user["id"], exc)
+		raise HTTPException(status_code=500, detail="Passkey registration could not be started") from exc
 
 	_log.info(
 		"PASSKEY_REGISTER_START user_id=%s username=%s",
@@ -249,21 +251,20 @@ def passkey_register_finish(
 	payload: PasskeyRegisterFinishRequest,
 	user: sqlite3.Row = Depends(get_current_user),
 	conn: sqlite3.Connection = Depends(get_conn),
+	session_token: str = Depends(get_session_token),
 ):
 	"""Complete passkey registration.
 
 	Verifies the WebAuthn response and stores the credential.
 	"""
-	rp_id = _get_rp_id(request)
-	origin = _get_origin(request)
+	relying_party = _get_relying_party(request)
 
 	# Extract challenge from credential response
 	try:
-		client_data = _parse_client_data(payload.credential)
-		challenge = client_data.get("challenge", "")
-	except Exception as e:
+		challenge = client_data_challenge(payload.credential)
+	except PasskeyError as e:
 		_log.warning("PASSKEY_REGISTER_FINISH invalid clientDataJSON: %s", e)
-		raise HTTPException(status_code=400, detail="Invalid credential response")
+		raise HTTPException(status_code=400, detail="Invalid credential response") from None
 
 	# Verify challenge and get bound user info
 	try:
@@ -285,31 +286,39 @@ def passkey_register_finish(
 		raise HTTPException(status_code=400, detail="Challenge was not issued for this user")
 
 	try:
-		result = verify_registration(
-			credential_json=payload.credential,
-			expected_challenge=challenge,
-			expected_origin=origin,
-			expected_rp_id=rp_id,
-		)
-	except Exception as e:
+		result = verify_registration(relying_party, payload.credential, expected_challenge=challenge)
+	except PasskeyError as e:
 		_log.warning(
 			"PASSKEY_REGISTER_FINISH verification failed user_id=%s error=%s",
 			user["id"],
 			e,
 		)
-		raise HTTPException(status_code=400, detail="Passkey registration verification failed")
+		raise HTTPException(status_code=400, detail="Passkey registration verification failed") from None
 
 	# Store the credential
 	with transaction(conn, immediate=True):
-		passkey_id = create_passkey(
-			conn=conn,
-			user_id=user["id"],
-			credential_id=result.credential_id,
-			public_key=result.public_key,
-			sign_count=result.sign_count,
-			device_name=payload.device_name,
-			transports=serialize_transports(result.transports),
-		)
+		# The session may have been revoked (logout, 2FA enabled) since authentication.
+		if get_user_by_token(conn, session_token) is None or not is_account_unchanged(conn, user):
+			raise HTTPException(status_code=401, detail="Account changed during registration; please sign in again")
+		# Re-check under the write lock: /register/start only limits who may begin.
+		if count_user_passkeys(conn, user["id"]) >= MAX_PASSKEYS_PER_USER:
+			raise HTTPException(
+				status_code=400,
+				detail=f"Maximum of {MAX_PASSKEYS_PER_USER} passkeys per user. Delete unused passkeys before registering new ones.",
+			)
+		try:
+			passkey_id = create_passkey(
+				conn=conn,
+				user_id=user["id"],
+				credential_id=result.credential_id,
+				public_key=result.public_key,
+				sign_count=result.sign_count,
+				device_name=payload.device_name,
+				transports=serialize_transports(result.transports),
+			)
+		except ValueError as e:
+			_log.warning("PASSKEY_REGISTER_FINISH rejected user_id=%s: %s", user["id"], e)
+			raise HTTPException(status_code=409, detail="This passkey is already registered") from None
 
 		# Complete onboarding if passkey_pending was set (admin-initiated setup)
 		if user["passkey_pending"]:
@@ -357,7 +366,7 @@ def passkey_login_start(
 
 	_check_ip_lockout(conn, client_ip)
 
-	rp_id = _get_rp_id(request)
+	relying_party = _get_relying_party(request)
 	user_id = None
 
 	if payload and payload.username:
@@ -376,14 +385,9 @@ def passkey_login_start(
 		else:
 			_log.debug("PASSKEY_LOGIN_START unknown/inactive user=%r", payload.username)
 
-	options = get_authentication_options(
-		conn=conn,
-		rp_id=rp_id,
-		user_id=user_id,
-		credential_ids=None,
-	)
+	options = get_authentication_options(conn=conn, relying_party=relying_party, user_id=user_id)
 
-	_log.debug("PASSKEY_LOGIN_START rp_id=%s user_id=%s", rp_id, user_id)
+	_log.debug("PASSKEY_LOGIN_START rp_id=%s user_id=%s", relying_party.rp_id, user_id)
 
 	return ok_response(data=options)
 
@@ -400,17 +404,15 @@ def passkey_login_finish(
 	Verifies the WebAuthn response, creates a session, and sets auth cookie.
 	"""
 	client_ip = _get_client_ip(request)
-	rp_id = _get_rp_id(request)
-	origin = _get_origin(request)
+	relying_party = _get_relying_party(request)
 
 	_check_ip_lockout(conn, client_ip)
 
 	# Extract credential ID and challenge from response
 	try:
-		credential_id = payload.credential.get("id", "")
-		client_data = _parse_client_data(payload.credential)
-		challenge = client_data.get("challenge", "")
-	except Exception as e:
+		credential_id = credential_id_of(payload.credential)
+		challenge = client_data_challenge(payload.credential)
+	except PasskeyError as e:
 		_auth_fail(conn, client_ip, 400, "Invalid credential response", f"PASSKEY_LOGIN_FINISH invalid clientDataJSON: {e}")
 
 	# Consume challenge (validates it existed and hasn't expired)
@@ -427,6 +429,7 @@ def passkey_login_finish(
 
 	user_id = passkey_row["user_id"]
 	username = passkey_row["username"]
+	user = get_user_by_id(conn, user_id)
 
 	# If challenge was bound to a user, verify it matches
 	if challenge_user_id is not None and challenge_user_id != user_id:
@@ -453,14 +456,13 @@ def passkey_login_finish(
 	# Verify the authentication response
 	try:
 		result = verify_authentication(
-			credential_json=payload.credential,
+			relying_party,
+			payload.credential,
 			expected_challenge=challenge,
-			expected_origin=origin,
-			expected_rp_id=rp_id,
-			credential_public_key=passkey_row["public_key"],
-			credential_current_sign_count=passkey_row["sign_count"],
+			public_key=bytes(passkey_row["public_key"]),
+			sign_count=passkey_row["sign_count"],
 		)
-	except Exception as e:
+	except PasskeyError as e:
 		_auth_fail(
 			conn,
 			client_ip,
@@ -475,10 +477,14 @@ def passkey_login_finish(
 	# same HTTPS policy and set the same cookie; if it rejects plaintext transport
 	# the whole unit rolls back. transaction(), not ``with conn``: the latter opens
 	# no transaction, so each helper's own transaction() would commit on its own.
-	with transaction(conn):
-		update_passkey_sign_count(conn, passkey_row["id"], result.new_sign_count)
-		clear_login_attempts(conn, client_ip)
-		_, expires_at = _issue_session(conn, request, response, user_id, client_ip)
+	try:
+		with transaction(conn, immediate=True):
+			update_passkey_sign_count(conn, passkey_row["id"], result.new_sign_count)
+			clear_login_attempts(conn, client_ip)
+			_, expires_at = _issue_session(conn, request, response, user, client_ip)
+	except ValueError as e:
+		# Sign-count regression (possible cloned authenticator) or a vanished passkey.
+		_auth_fail(conn, client_ip, 401, "Passkey verification failed", f"PASSKEY_LOGIN_FINISH counter rejected user={username} ip={client_ip}: {e}")
 
 	_log.info("PASSKEY_LOGIN_SUCCESS ip=%s username=%s", client_ip, username)
 
@@ -582,8 +588,7 @@ def list_user_passkeys_admin(
 @router.get("/check")
 def check_passkey_support(request: Request):
 	"""Check if passkey login is available (returns RP ID for frontend)."""
-	rp_id = _get_rp_id(request)
-	return ok_response(data={"rp_id": rp_id, "enabled": True})
+	return ok_response(data={"rp_id": _get_relying_party(request).rp_id, "enabled": True})
 
 
 @router.get("/available")

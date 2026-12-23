@@ -47,12 +47,10 @@ HTTP, WireBuddy additionally starts a small plaintext listener that:
 - redirects every other request to HTTPS.
 
 No authenticated surface is served in clear text, so issuing and renewing
-certificates keeps working with HTTPS switched on. That listener defaults to
-port 80 and is controlled by the `gui_acme_http_port` setting; set it to `0` to
-disable it if something else already handles port 80. The setting lives in the
-`settings` table of the database only, has no UI or API field, and a change
-applies on the next start. An
-invalid port, or one equal to the GUI port, also disables the listener.
+certificates keeps working with HTTPS switched on. That listener uses port 80;
+you cannot change this. If another service owns port 80, free the port or let
+that service forward `/.well-known/acme-challenge/` to WireBuddy. If the GUI
+itself uses port 80, the listener does not start.
 
 Certificates issued this way are picked up automatically: a Let's Encrypt
 certificate for the configured Server FQDN replaces the self-signed fallback.
@@ -94,6 +92,10 @@ and stores the issued files under:
 Staging files use the `_staging` suffix. Certificate and chain files use mode
 `0644`; private keys use `0600`. With the supplied Compose file, the matching
 host path is `docker/data/certs/DOMAIN/`.
+
+Each renewal replaces the certificate and key together. The filenames above stay
+stable for reverse proxies. Prior generations remain in private directories until the certificate is
+deleted in WireBuddy.
 
 ## Use the certificate
 
@@ -141,8 +143,7 @@ new key and certificate.
 | GET | `/api/acme/certificates/renewal-check` | admin | List production certificates due within 30 days |
 
 The public challenge is served at
-`/.well-known/acme-challenge/{token}`. The similarly named API challenge route
-is an implementation endpoint and is not a certificate download.
+`/.well-known/acme-challenge/{token}`.
 
 ## Troubleshooting
 

@@ -150,7 +150,7 @@
                                     {% else %}
                                     <span class="d-inline-block" data-bs-toggle="tooltip"
                                           data-bs-title="Admin privileges required">
-                                        <button type="button" class="btn btn-sm btn-outline-secondary peer-inert-button" disabled>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary peer-inert-button" aria-label="Show QR code for {{ peer['name'] or 'peer' }}" disabled>
                                             <span class="material-icons" aria-hidden="true">qr_code</span>
                                         </button>
                                     </span>
@@ -168,7 +168,7 @@
                                     {% else %}
                                     <span class="d-inline-block" data-bs-toggle="tooltip"
                                           data-bs-title="Admin privileges required">
-                                        <button type="button" class="btn btn-sm btn-outline-secondary peer-inert-button" disabled>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary peer-inert-button" aria-label="Download config for {{ peer['name'] or 'peer' }}" disabled>
                                             <span class="material-icons" aria-hidden="true">download</span>
                                         </button>
                                     </span>
@@ -281,12 +281,12 @@
                         </button>
                         {% else %}
                         <span class="d-inline-block" data-bs-toggle="tooltip" data-bs-title="Admin privileges required">
-                            <button type="button" class="btn btn-sm btn-outline-secondary peer-inert-button peer-card-action-btn" disabled>
+                            <button type="button" class="btn btn-sm btn-outline-secondary peer-inert-button peer-card-action-btn" aria-label="Show QR code for {{ peer['name'] or 'peer' }}" disabled>
                                 <span class="material-icons" aria-hidden="true">qr_code</span>
                             </button>
                         </span>
                         <span class="d-inline-block" data-bs-toggle="tooltip" data-bs-title="Admin privileges required">
-                            <button type="button" class="btn btn-sm btn-outline-secondary peer-inert-button peer-card-action-btn" disabled>
+                            <button type="button" class="btn btn-sm btn-outline-secondary peer-inert-button peer-card-action-btn" aria-label="Download config for {{ peer['name'] or 'peer' }}" disabled>
                                 <span class="material-icons" aria-hidden="true">download</span>
                             </button>
                         </span>
@@ -405,7 +405,7 @@
                         <span class="visually-hidden">Loading...</span>
                     </div>
                 </div>
-                <img id="qr-image" src="" alt="QR Code" class="img-fluid d-block mx-auto d-none">
+                <img id="qr-image" alt="QR Code" class="img-fluid d-block mx-auto d-none">
                 <p class="text-muted mt-3 mb-0">Scan this QR code with the WireGuard app</p>
             </div>
         </div>

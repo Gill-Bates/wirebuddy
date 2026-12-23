@@ -2,6 +2,7 @@
 #
 # tests/test_country_flags.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Flags are served locally from gillbates-country-flags; only validated codes reach the file system."""

@@ -17,7 +17,7 @@ SCRIPT = Path(__file__).resolve()
 HELP_URL = f"{REPO_URL}/blob/main/.github/scripts/{SCRIPT.name}"
 
 # Recorded by the build job's "Record toolchain versions" step; each must be present and non-empty.
-REQUIRED_FIELDS = ("python", "wireguard_tools", "unbound", "sqlite3", "iptables", "openssl", "app_version", "build_info")
+REQUIRED_FIELDS = ("python", "wireguard_tools", "unbound", "librespeed_cli", "sqlite3", "iptables", "openssl", "app_version", "build_info")
 
 
 class ParityError(Exception):

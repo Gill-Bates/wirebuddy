@@ -2,6 +2,7 @@
 #
 # tests/test_server_startup.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Tests for the shared start path in ``app.server``.
@@ -13,10 +14,15 @@ optional plaintext ACME listener from colliding with the GUI port.
 
 from __future__ import annotations
 
+import asyncio
+import sqlite3
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
+from gillbates_sqlite_toolkit.migrations import UnsupportedRuntimeError
 
+from app.main import _lifespan
 from app.server import _record_listener_state, _resolve_acme_http_port
 
 
@@ -166,3 +172,36 @@ def test_lifespan_signal_sets_shutdown_event_and_keeps_previous_handler(monkeypa
 		asyncio.run(_run())
 	finally:
 		signal.signal(signal.SIGTERM, original)
+
+
+@pytest.mark.parametrize(("marker", "in_container"), [("docker", True), ("podman", True), (None, False)])
+def test_host_network_check_runs_for_docker_and_podman_markers(monkeypatch, tmp_path: Path, marker, in_container):
+	"""Either container marker file arms the host-network check; without one the check is skipped."""
+	import asyncio
+
+	from app import main
+
+	docker, podman = tmp_path / "dockerenv", tmp_path / "containerenv"
+	{"docker": docker, "podman": podman}.get(marker, tmp_path / "none").touch()
+	monkeypatch.setattr(main, "_CONTAINER_MARKER_FILES", (docker, podman))
+	monkeypatch.delenv("WIREBUDDY_SKIP_NETWORK_CHECK", raising=False)
+	calls: list[tuple] = []
+
+	async def _fake_run(*args, **_kwargs):
+		calls.append(args)
+		raise main.StartupFatalError("probe reached")
+
+	monkeypatch.setattr(main, "run_command", _fake_run)
+	if in_container:
+		with pytest.raises(main.StartupFatalError, match="probe reached"):
+			asyncio.run(main._verify_host_network_mode())
+	else:
+		asyncio.run(main._verify_host_network_mode())
+	assert bool(calls) is in_container
+
+
+def test_startup_refuses_an_sqlite_below_the_minimum(monkeypatch):
+	monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 46, 0))
+
+	with pytest.raises(UnsupportedRuntimeError, match=r"3\.46\.1"):
+		asyncio.run(_lifespan(FastAPI()).__aenter__())

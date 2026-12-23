@@ -1,6 +1,7 @@
 //
 // app/static/js/nodes.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 (function () {
@@ -12,7 +13,8 @@
     const POLL_INTERVAL_MS = 30000;
     const MAX_POLL_FAILURES = 3;
     const POLL_BACKOFF_MS = 60000;
-    const SPEEDTEST_STORAGE_KEY = 'wb_nodes_active_speedtests';
+    const speedtestOwner = document.querySelector('[data-speedtest-owner]')?.dataset.speedtestOwner;
+    const SPEEDTEST_STORAGE_KEY = speedtestOwner ? NODE_SPEEDTEST_STORAGE_PREFIX + speedtestOwner : null;
     const SPEEDTEST_LOCK_TIMEOUT_MS = 180000;
     const SPEEDTEST_STATUS_POLL_MS = 5000;
     const HOVER_MEDIA = window.matchMedia('(hover: hover) and (pointer: fine)');
@@ -278,9 +280,10 @@
     }
 
     function persistActiveSpeedtests() {
+        if (!SPEEDTEST_STORAGE_KEY) return;
         try {
             if (!activeSpeedtests.size) {
-                localStorage.removeItem(SPEEDTEST_STORAGE_KEY);
+                sessionStorage.removeItem(SPEEDTEST_STORAGE_KEY);
                 return;
             }
 
@@ -293,18 +296,19 @@
                     phase: entry.phase === 'starting' ? 'starting' : 'running',
                 };
             }
-            localStorage.setItem(SPEEDTEST_STORAGE_KEY, JSON.stringify(serialized));
+            sessionStorage.setItem(SPEEDTEST_STORAGE_KEY, JSON.stringify(serialized));
         } catch (err) {
-            console.warn('[nodes] localStorage write failed:', err);
+            console.warn('[nodes] sessionStorage write failed:', err);
         }
     }
 
     function loadActiveSpeedtests() {
+        if (!SPEEDTEST_STORAGE_KEY) return;
         let raw = '';
         try {
-            raw = localStorage.getItem(SPEEDTEST_STORAGE_KEY) || '';
+            raw = sessionStorage.getItem(SPEEDTEST_STORAGE_KEY) || '';
         } catch (err) {
-            console.warn('[nodes] localStorage read failed:', err);
+            console.warn('[nodes] sessionStorage read failed:', err);
             return;
         }
 
@@ -327,11 +331,11 @@
             }
             persistActiveSpeedtests();
         } catch (parseErr) {
-            console.warn('[nodes] Failed to parse speedtest state from localStorage:', parseErr);
+            console.warn('[nodes] Failed to parse speedtest state from sessionStorage:', parseErr);
             try {
-                localStorage.removeItem(SPEEDTEST_STORAGE_KEY);
+                sessionStorage.removeItem(SPEEDTEST_STORAGE_KEY);
             } catch (cleanupErr) {
-                console.warn('[nodes] localStorage cleanup failed:', cleanupErr);
+                console.warn('[nodes] sessionStorage cleanup failed:', cleanupErr);
             }
         }
     }
@@ -877,7 +881,7 @@
 
     /**
      * Programmatically build a node table row mirroring the Jinja structure,
-     * including the hidden mobile-meta cell between Last Seen and Actions.
+     * including the hidden mobile summary block.
      * Used when adding new nodes without full page reload.
      */
     function buildNodeRow(node) {
@@ -894,8 +898,7 @@
         tdName.appendChild(strong);
         if (node.show_on_dashboard === false) {
             const hiddenBadge = document.createElement('span');
-            hiddenBadge.className = 'badge bg-secondary ms-1';
-            hiddenBadge.style.fontSize = '0.65rem';
+            hiddenBadge.className = 'badge bg-secondary ms-1 nodes-hidden-badge';
             hiddenBadge.title = 'Hidden from dashboard';
             hiddenBadge.setAttribute('data-bs-toggle', 'tooltip');
             hiddenBadge.textContent = 'Hidden';
@@ -1030,6 +1033,7 @@
             icon: 'vpn_key',
             ariaLabel: `Regenerate token for ${node.name}`,
             title: 'Regenerate Token',
+            className: 'btn btn-sm btn-outline-secondary node-action-btn node-action-secondary d-none d-md-inline-flex',
         });
 
         const editBtn = createActionButton({
@@ -1039,6 +1043,7 @@
             icon: 'edit',
             ariaLabel: `Edit ${node.name}`,
             title: 'Edit Node',
+            className: 'btn btn-sm btn-outline-secondary node-action-btn node-action-secondary d-none d-md-inline-flex',
             extraData: {
                 nodeFqdn: node.fqdn,
                 nodePort: node.wg_port,
@@ -1282,7 +1287,7 @@
                 renderEnrollmentToken(enrollmentTokenDisplay, data.enrollment_token);
             }
             if (addNodeSubmitBtn) {
-                addNodeSubmitBtn.style.display = 'none';
+                addNodeSubmitBtn.classList.add('d-none');
             }
 
         } catch (err) {
@@ -1342,6 +1347,8 @@
             if (remainingRows === 0) {
                 toggleEmptyState(false);
             }
+            // Supersede a poll that may still carry the deleted node.
+            void refreshNodes();
         } catch (err) {
             await wbAlert(err.message, 'danger');
         }
@@ -1482,6 +1489,7 @@
                     row = buildNodeRow(node);
                     tbody.appendChild(row);
                     initTooltips(row);
+                    initNodeActionDropdowns(row);
                     continue; // Skip update logic for newly created row
                 }
 
@@ -1532,7 +1540,7 @@
                 const restartBtn = row.querySelector('button[data-action="restart-node"]');
                 if (restartBtn) {
                     const isOnline = node.status === 'online';
-                    restartBtn.disabled = !isOnline;
+                    restartBtn.disabled = !isOnline || restartingNodes.has(nodeId);
                     restartBtn.dataset.nodeStatus = node.status || ''; // Keep in sync
                     const title = isOnline ? 'Restart Node' : 'Node is offline';
                     updateTooltipTitle(restartBtn, title);
@@ -1550,7 +1558,7 @@
 
             resetPollFailures();
         } catch (err) {
-            if (err instanceof DOMException && err.name === 'AbortError') return;
+            if (err?.name === 'AbortError' || err?.code === 'ABORTED') return;
             // Restart with backoff interval at the threshold only; subsequent failures
             // keep the existing backoff timer without disrupting it.
             const wasUnderThreshold = pollFailureCount < MAX_POLL_FAILURES;
@@ -1676,7 +1684,7 @@
         const nodePortInput = document.getElementById('nodePort');
         if (nodePortInput) nodePortInput.value = nodePortInput.dataset.default || '51820';
         setButtonLoading(addNodeSubmitBtn, false);
-        if (addNodeSubmitBtn) addNodeSubmitBtn.style.display = '';
+        addNodeSubmitBtn?.classList.remove('d-none');
 
         // Refresh datatable instead of full reload if a node was created
         if (nodeCreatedFlag) {

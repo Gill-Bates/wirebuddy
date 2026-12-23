@@ -2,6 +2,7 @@
 #
 # tests/test_peer_policy_invariants.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Peer policy invariants must hold against the effective persisted state.
@@ -16,6 +17,7 @@ what is already stored — that violates:
 
 - allow_all_nodes and node_id are mutually exclusive
 - allowed_ips_mode='full' requires 0.0.0.0/0 and ::/0 in allowed_ips
+- client_isolation cannot combine with node_id or allow_all_nodes (remote nodes do not enforce it)
 """
 
 from __future__ import annotations
@@ -28,8 +30,10 @@ from app.db.sqlite_interfaces import create_interface
 from app.db.sqlite_nodes import create_node
 from app.db.sqlite_peers import get_peer_by_id
 from app.db.sqlite_peers_mutations import create_peer, update_peer
+from app.models.peers import PeerCreate, PeerUpdate
 
 _PUBKEY_A = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI="
+_PUBKEY_B = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBI="
 _FULL_TUNNEL = "0.0.0.0/0, ::/0"
 _SPLIT_TUNNEL = "10.0.0.0/8"
 
@@ -192,3 +196,36 @@ def test_update_name_only_does_not_trigger_policy_check(conn: sqlite3.Connection
 	row = get_peer_by_id(conn, peer_id)
 	assert row["name"] == "renamed"
 	assert row["node_id"] == node_id
+
+
+# ---------------------------------------------------------------------------
+# client_isolation is enforced on the master only
+# ---------------------------------------------------------------------------
+
+
+def test_create_peer_rejects_isolation_with_node_or_roaming(conn: sqlite3.Connection, iface: str, node_id: str):
+	for kwargs in ({"node_id": node_id}, {"allow_all_nodes": True}):
+		with pytest.raises(ValueError, match="client_isolation"):
+			_make_peer(conn, iface, client_isolation=True, **kwargs)
+	assert conn.execute("SELECT COUNT(*) FROM peers").fetchone()[0] == 0
+
+
+def test_update_rejects_isolation_on_roaming_peer_and_roaming_on_isolated_peer(conn: sqlite3.Connection, iface: str):
+	roaming_id = _make_peer(conn, iface, allow_all_nodes=True)
+	with pytest.raises(ValueError, match="client_isolation"):
+		update_peer(conn, roaming_id, client_isolation=True)
+	assert not conn.execute("SELECT client_isolation FROM peers WHERE id = ?", (roaming_id,)).fetchone()[0]
+
+	isolated_id = _make_peer(conn, iface, public_key=_PUBKEY_B, client_isolation=True)
+	with pytest.raises(ValueError, match="client_isolation"):
+		update_peer(conn, isolated_id, allow_all_nodes=True)
+	assert not conn.execute("SELECT allow_all_nodes FROM peers WHERE id = ?", (isolated_id,)).fetchone()[0]
+
+
+def test_isolated_master_peer_stays_valid_and_models_reject_the_combination(conn: sqlite3.Connection, iface: str):
+	peer_id = _make_peer(conn, iface, client_isolation=True)
+	assert update_peer(conn, peer_id, name="renamed") is True
+	with pytest.raises(ValueError, match="client_isolation"):
+		PeerCreate(name="p", allowed_ips=_SPLIT_TUNNEL, allowed_ips_mode="split", client_isolation=True, allow_all_nodes=True)
+	with pytest.raises(ValueError, match="client_isolation"):
+		PeerUpdate(client_isolation=True, node_id="a" * 32)

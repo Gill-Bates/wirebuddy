@@ -2,6 +2,7 @@
 #
 # tests/test_config_derivation.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Regression tests for environment-variable consolidation in app/utils/config.py.
@@ -18,6 +19,9 @@ from pathlib import Path
 
 import pytest
 
+from app.db.sqlite_runtime import close_connection, connect
+from app.db.sqlite_schema import init_schema
+from app.db.sqlite_settings import set_setting
 from app.main import _bind_is_loopback, _resolve_allowed_hosts
 from app.utils.config import load_config
 
@@ -97,8 +101,50 @@ def test_allowed_hosts_explicit_value_wins_over_derivation():
 
 def test_allowed_hosts_derived_from_public_origin_when_unset():
 	hosts, derived = _resolve_allowed_hosts("", "vpn.example.com")
-	assert hosts == ["vpn.example.com"]
+	assert hosts == ["vpn.example.com", "localhost", "127.0.0.1", "[::1]"]
 	assert derived is True
+
+
+def _store(tmp_path: Path, **values: str) -> None:
+	(tmp_path / "data").mkdir(exist_ok=True)
+	conn = connect(tmp_path / "data" / "wirebuddy.db")
+	try:
+		init_schema(conn)
+		for key, value in values.items():
+			set_setting(conn, key, value)
+	finally:
+		close_connection(conn)
+
+
+def test_stored_access_settings_apply_and_environment_wins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+	_base_env(monkeypatch, tmp_path)
+	monkeypatch.delenv("WIREBUDDY_REQUIRE_HTTPS_AUTH", raising=False)
+	_store(tmp_path, public_origin="https://VPN.example.com:443/", require_https_auth="1")
+	cfg = load_config()
+	assert (cfg.public_origin, cfg.require_https_auth, cfg.force_https) == ("https://vpn.example.com", True, True)
+
+	monkeypatch.setenv("WIREBUDDY_PUBLIC_ORIGIN", "https://env.example.com")
+	monkeypatch.setenv("WIREBUDDY_REQUIRE_HTTPS_AUTH", "false")
+	cfg = load_config()
+	assert (cfg.public_origin, cfg.require_https_auth) == ("https://env.example.com", False)
+
+
+@pytest.mark.parametrize(
+	"stored",
+	[
+		{"public_origin": "vpn.example.com"},
+		{"public_origin": "https://*.example.com"},
+		{"public_origin": "https://user@vpn.example.com"},
+		{"public_origin": "https://vpn.example.com/ui"},
+		{"public_origin": "https://vpn.example.com:99999"},
+		{"public_origin": "https://[broken"},
+		{"public_origin": "http://vpn.example.com", "gui_https_enabled": "1"},
+	],
+)
+def test_unusable_stored_public_url_is_ignored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stored: dict[str, str]):
+	_base_env(monkeypatch, tmp_path)
+	_store(tmp_path, **stored)
+	assert load_config().public_origin == ""
 
 
 def test_allowed_hosts_empty_when_neither_configured():
@@ -138,13 +184,13 @@ def test_symlinked_data_dir_is_rejected_and_target_permissions_untouched(tmp_pat
 	assert target.stat().st_mode & 0o777 == 0o755
 
 
-def test_symlinked_tsdb_dir_is_rejected_and_target_permissions_untouched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_symlinked_metrics_dir_is_rejected_and_target_permissions_untouched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 	_base_env(monkeypatch, tmp_path)
 	target = tmp_path / "foreign"
 	target.mkdir()
 	target.chmod(0o755)
 	(tmp_path / "data").mkdir()
-	(tmp_path / "data" / "tsdb").symlink_to(target)
+	(tmp_path / "data" / "metrics").symlink_to(target)
 	with pytest.raises(SystemExit):
 		load_config()
 	assert target.stat().st_mode & 0o777 == 0o755

@@ -2,6 +2,7 @@
 #
 # tests/test_passkey_login_session.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Passkey login must issue its session exactly like the password login.
@@ -13,6 +14,7 @@ the sign-count update onwards runs against a real schema.
 from __future__ import annotations
 
 import sqlite3
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -21,6 +23,7 @@ from starlette.requests import Request
 
 from app.api import auth, passkeys
 from app.api.passkeys import PasskeyLoginFinishRequest
+from app.db.sqlite_auth import create_auth_token, delete_user_tokens
 from app.db.sqlite_users import create_user
 from app.utils.time import utcnow
 
@@ -38,11 +41,10 @@ def passkey_user(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> i
 	conn.commit()
 
 	monkeypatch.setattr(passkeys, "_get_client_ip", lambda request: "198.51.100.7")
-	monkeypatch.setattr(passkeys, "_get_rp_id", lambda request: "vpn.example.com")
-	monkeypatch.setattr(passkeys, "_get_origin", lambda request: "https://vpn.example.com")
-	monkeypatch.setattr(passkeys, "_parse_client_data", lambda credential: {"challenge": "c"})
+	monkeypatch.setattr(passkeys, "_get_relying_party", lambda request: None)
+	monkeypatch.setattr(passkeys, "client_data_challenge", lambda credential: "c")
 	monkeypatch.setattr(passkeys, "consume_authentication_challenge", lambda conn, challenge: SimpleNamespace(user_id=None))
-	monkeypatch.setattr(passkeys, "verify_authentication", lambda **kwargs: SimpleNamespace(new_sign_count=5))
+	monkeypatch.setattr(passkeys, "verify_authentication", lambda *args, **kwargs: SimpleNamespace(new_sign_count=5))
 	return user_id
 
 
@@ -84,3 +86,74 @@ def test_https_passkey_login_sets_the_same_cookie_as_password_login(conn, monkey
 	assert "Secure" in cookie
 	assert "SameSite=lax" in cookie
 	assert _state(conn) == (1, 5)
+
+
+@pytest.mark.usefixtures("passkey_user")
+def test_sign_count_regression_is_a_401_without_session(conn, monkeypatch):
+	monkeypatch.setattr(auth, "_is_https", lambda request: True)
+	conn.execute("UPDATE passkeys SET sign_count = 9 WHERE credential_id = ?", (_CREDENTIAL_ID,))
+	conn.commit()
+	with pytest.raises(HTTPException) as excinfo:
+		_login(conn)
+	assert excinfo.value.status_code == 401
+	assert _state(conn) == (0, 9)
+
+
+@pytest.fixture()
+def register_env(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> sqlite3.Row:
+	user_id = create_user(conn, "bob", "Correct-Horse-Battery-9", is_admin=False)
+	user = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+	monkeypatch.setattr(passkeys, "_get_relying_party", lambda request: None)
+	monkeypatch.setattr(passkeys, "client_data_challenge", lambda credential: "c")
+	monkeypatch.setattr(passkeys, "consume_registration_challenge", lambda conn, challenge: (user_id, "bob"))
+	result = SimpleNamespace(credential_id="new-cred", public_key=b"pk", sign_count=0, transports=[])
+	monkeypatch.setattr(passkeys, "verify_registration", lambda *args, **kwargs: result)
+	return user
+
+
+def _session(conn: sqlite3.Connection, user_id: int) -> str:
+	token = f"session-{user_id}-{'x' * 32}"
+	now = utcnow()
+	create_auth_token(conn, user_id, token, now + timedelta(hours=1), now + timedelta(hours=8))
+	return token
+
+
+def _register(conn: sqlite3.Connection, user: sqlite3.Row, token: str | None = None) -> None:
+	request = Request({"type": "http", "method": "POST", "path": "/api/passkeys/register/finish", "headers": []})
+	payload = passkeys.PasskeyRegisterFinishRequest(credential={"id": "new-cred"})
+	passkeys.passkey_register_finish(request, payload, user, conn, token or _session(conn, user["id"]))
+
+
+def test_register_finish_rejects_duplicate_credential_with_409(conn, register_env):
+	token = _session(conn, register_env["id"])
+	_register(conn, register_env, token)
+	with pytest.raises(HTTPException) as excinfo:
+		_register(conn, register_env, token)
+	assert excinfo.value.status_code == 409
+	assert conn.execute("SELECT COUNT(*) FROM passkeys").fetchone()[0] == 1
+
+
+def test_register_finish_rejects_an_account_reset_since_authentication(conn, register_env):
+	conn.execute("UPDATE users SET password_hash = 'reset' WHERE id = ?", (register_env["id"],))
+	conn.commit()
+	with pytest.raises(HTTPException) as excinfo:
+		_register(conn, register_env)
+	assert excinfo.value.status_code == 401
+	assert conn.execute("SELECT COUNT(*) FROM passkeys").fetchone()[0] == 0
+
+
+def test_register_finish_rejects_a_revoked_session(conn, register_env):
+	token = _session(conn, register_env["id"])
+	delete_user_tokens(conn, register_env["id"])
+	with pytest.raises(HTTPException) as excinfo:
+		_register(conn, register_env, token)
+	assert excinfo.value.status_code == 401
+	assert conn.execute("SELECT COUNT(*) FROM passkeys").fetchone()[0] == 0
+
+
+def test_register_finish_enforces_the_passkey_limit(conn, register_env, monkeypatch):
+	monkeypatch.setattr(passkeys, "MAX_PASSKEYS_PER_USER", 0)
+	with pytest.raises(HTTPException) as excinfo:
+		_register(conn, register_env)
+	assert excinfo.value.status_code == 400
+	assert conn.execute("SELECT COUNT(*) FROM passkeys").fetchone()[0] == 0

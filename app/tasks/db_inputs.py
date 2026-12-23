@@ -2,6 +2,7 @@
 #
 # app/tasks/db_inputs.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Startup and scheduled-task input readers, shared by app/main.py and app/tasks."""
@@ -27,14 +28,12 @@ from ..db.sqlite_settings import (
 	get_dns_upstream_servers,
 	get_dnssec_enabled,
 	get_enabled_blocklists,
-	get_speedtest_retention_days,
-	get_tsdb_retention_days,
 )
+from ..db.tsdb import RetentionPlan, retention_plan_from_settings
 from ..dns import unbound
 
 _log = logging.getLogger(__name__)
 
-NETWORK_STATS_RETENTION_DAYS = 7
 
 __all__ = [
 	"check_adblocker_timer_sync",
@@ -79,7 +78,6 @@ def parse_wg_dump_counters(stdout: str) -> dict[str, tuple[int, int, int, str | 
 
 		# `wg show all dump` always emits 9-column peer lines:
 		# iface, pubkey, psk, endpoint, allowed-ips, hs, rx, tx, keepalive
-		# (issue #5: the old 8-column branch read wrong columns for rx/tx).
 		if len(parts) >= 9:
 			iface = parts[0] if parts[0] else last_iface
 			if iface:
@@ -135,24 +133,13 @@ def read_dns_retention_days_sync(db_path: Path) -> int:
 	return db_call(db_path, get_dns_log_retention_days)
 
 
-def read_tsdb_retention_plan_sync(db_path: Path) -> tuple[int, dict[str, int]]:
-	"""Read the TSDB retention plan: default days and per-series-group overrides.
+def read_tsdb_retention_plan_sync(db_path: Path) -> RetentionPlan:
+	"""Read the TSDB retention plan, one value per store.
 
-	Single source for every job that prunes the TSDB, so no path applies one
-	value to all series (speedtest history keeps its own, longer retention).
-	Read errors propagate: callers must not delete anything on failure.
+	Single source for every job that prunes the TSDB. Read errors propagate:
+	callers must not delete anything on failure.
 	"""
-
-	def _read(conn) -> tuple[int, dict[str, int]]:
-		tsdb_ret = get_tsdb_retention_days(conn)
-		return tsdb_ret, {
-			"speedtest": get_speedtest_retention_days(conn),
-			"geo_traffic": tsdb_ret,
-			"asn_traffic": tsdb_ret,
-			"network": NETWORK_STATS_RETENTION_DAYS,
-		}
-
-	return db_call(db_path, _read)
+	return db_call(db_path, retention_plan_from_settings)
 
 
 def should_unbound_run_sync(db_path: Path) -> bool:

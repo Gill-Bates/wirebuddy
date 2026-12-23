@@ -2,6 +2,7 @@
 #
 # app/utils/banner.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Startup banner for WireBuddy."""
@@ -14,7 +15,7 @@ import os
 import stat
 from pathlib import Path
 
-from gillbates_logging import print_banner as print_banner_drawing
+from gillbates_logging import print_app_banner
 
 from .version import BUILD_INFO, GITHUB_REPO, VERSION
 
@@ -69,8 +70,6 @@ def _banner_startup_key() -> str:
 
 def print_banner() -> None:
 	"""Print the WireBuddy startup banner."""
-	build_short = BUILD_INFO[:7] if BUILD_INFO else "dev"
-
 	ascii_art = r"""
           _          _               _     _
 __      _(_)_ __ ___| |__  _   _  __| | __| |_   _
@@ -80,19 +79,21 @@ __      _(_)_ __ ___| |__  _   _  __| | __| |_   _
                                              |___/
 """.strip("\n")
 
-	text_lines = [
-		f"Use WireGuard with ease! v{VERSION} ({build_short})",
-		f"(C) 2026 by Gill-Bates (https://github.com/{GITHUB_REPO})",
-	]
-
-	print_banner_drawing(ascii_art, text_lines[0], text_lines[1:])
+	print_app_banner(
+		ascii_art,
+		"Use WireGuard with ease!",
+		version=VERSION,
+		git_sha=BUILD_INFO or "dev",
+		notes=[f"(C) 2026 by Gill-Bates (https://github.com/{GITHUB_REPO})"],
+		release_repo=None if VERSION == "dev" else GITHUB_REPO,
+	)
 
 
 def print_banner_once() -> None:
 	"""Print startup banner at most once per process tree.
 
-	Uses a file lock so that only one worker prints the banner,
-	even when running with multiple uvicorn workers.
+	A file lock keyed by parent PID and start time keeps a reload child or a
+	re-created app under the same parent from printing the banner again.
 	"""
 	startup_key = _banner_startup_key()
 

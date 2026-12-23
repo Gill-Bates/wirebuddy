@@ -2,13 +2,18 @@
 #
 # tests/conftest.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Shared fixtures for the backend test suite."""
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import sqlite3
+import time
 
 import pytest
 
@@ -46,3 +51,18 @@ def threadsafe_conn():
 		yield connection
 	finally:
 		connection.close()
+
+
+def _rfc6238_code(secret: str, at: float | None = None) -> str:
+	"""Independent RFC 6238 reference (SHA-1, 30 s, 6 digits) used as the oracle for TOTP tests."""
+	key = base64.b32decode(secret.upper() + "=" * (-len(secret) % 8))
+	counter = int(time.time() if at is None else at) // 30
+	digest = hmac.digest(key, counter.to_bytes(8, "big"), hashlib.sha1)
+	offset = digest[-1] & 0x0F
+	return str((int.from_bytes(digest[offset : offset + 4], "big") & 0x7FFFFFFF) % 10**6).zfill(6)
+
+
+@pytest.fixture()
+def totp_code():
+	"""Callable ``(secret, at=None) -> current 6-digit code`` from the reference implementation."""
+	return _rfc6238_code
