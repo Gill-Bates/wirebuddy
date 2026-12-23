@@ -1,3 +1,9 @@
+## [2.1.1] - 2027-xx-xx
+
+
+<details markdown="1">
+<summary>Previous versions...</summary>
+
 ## [2.1.0] - 2026-12-23 🎅
 
 - ``New`` **Breaking:** `FORCE_HTTPS_COOKIES` is removed. If your TLS proxy sends no `X-Forwarded-Proto`, set `WIREBUDDY_PUBLIC_ORIGIN` to keep secure cookies.
@@ -19,9 +25,6 @@
 - ``Security`` IPv6 addresses can no longer inject lines into WireGuard or Unbound configurations.
 - ``Security`` Disabling or deleting a roaming peer revokes it on remote nodes even if the local update fails, and resetting an account also stops sign-ins in progress.
 - ``Security`` A failed Let's Encrypt renewal keeps the previous certificate and key.
-
-<details markdown="1">
-<summary>Previous versions...</summary>
 
 ## [2.0.1] - 2026-12-13
 
