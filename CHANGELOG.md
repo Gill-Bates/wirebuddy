@@ -1,4 +1,4 @@
-## [2.1.0] - 2027-12-23 🎅
+## [2.1.0] - 2026-12-23 🎅
 
 - ``New`` **Breaking:** `FORCE_HTTPS_COOKIES` is removed. If your TLS proxy sends no `X-Forwarded-Proto`, set `WIREBUDDY_PUBLIC_ORIGIN` to keep secure cookies.
 - ``New`` **Breaking:** Legacy v1 enrollment tokens and `WIREBUDDY_ALLOW_LEGACY_NODE_SECRET` are removed. Upgrade the master and pre-2.0 nodes; nodes enrolled with that override need a new token and a deleted `node_state.json`.
