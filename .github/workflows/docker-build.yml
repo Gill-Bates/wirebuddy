@@ -633,7 +633,10 @@ jobs:
               printf "python=%s\n" "$(python -c "import platform; print(platform.python_version())")"
               printf "wireguard_tools=%s\n" "$(wg --version | awk "{print \$2}")"
               printf "unbound=%s\n" "$(unbound -V 2>&1 | awk "/^Version/ {print \$2}")"
-              printf "librespeed_cli=%s\n" "$(librespeed-cli --version | awk "{print \$2}")"
+              librespeed_banner=$(librespeed-cli --version)
+              librespeed_version=$(printf "%s\n" "$librespeed_banner" | awk "NR == 1 && \$1 == \"librespeed-cli\" {print \$2}")
+              [[ "$librespeed_version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]
+              printf "librespeed_cli=%s\n" "$librespeed_version"
               printf "sqlite3=%s\n" "$(sqlite3 --version | awk "{print \$1}")"
               printf "iptables=%s\n" "$(iptables --version | awk "{print \$2}")"
               printf "openssl=%s\n" "$(openssl version | awk "{print \$2}")"

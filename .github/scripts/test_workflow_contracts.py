@@ -11,10 +11,13 @@ Text and regex parsing only, so the module runs on the stdlib like its siblings.
 
 import json
 import re
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
 import release_tags
+import toolchain_parity
 
 WORKFLOWS = Path(__file__).resolve().parent.parent / "workflows"
 NAMES = ("ci", "docker-build", "docs-build")
@@ -85,6 +88,54 @@ class PlatformContractTest(unittest.TestCase):
 		self.assertIsNotNone(match, "BUILD_MATRIX not found in docker-build.yml")
 		matrix = {entry["platform"] for entry in json.loads(match.group(1))["include"]}
 		self.assertEqual(matrix, {f"linux/{arch}" for arch in release_tags.ARCHES})
+
+
+class ToolchainRecordingContractTest(unittest.TestCase):
+	def record_librespeed(self, banner: str, exit_code: int = 0) -> subprocess.CompletedProcess[str]:
+		block = job_block("docker-build", "build")
+		step = block.split("- name: Record toolchain versions", 1)[1].split("- name: Upload toolchain versions", 1)[0]
+		command = step.split('--entrypoint bash "${IMAGE_ID}" -c ', 1)[1].rsplit(" > ", 1)[0].strip()
+		self.assertTrue(command.startswith("'") and command.endswith("'"))
+		body = command[1:-1]
+		lines = body.splitlines()
+		start = next(index for index, line in enumerate(lines) if "librespeed-cli --version" in line)
+		end = next(index for index in range(start + 1, len(lines)) if 'printf "sqlite3=' in lines[index])
+		excerpt = "\n".join(lines[start:end])
+		bash = shutil.which("bash")
+		self.assertIsNotNone(bash, "bash is required to exercise the recorded workflow command")
+		return subprocess.run(  # noqa: S603 - repository-owned shell excerpt; synthetic function output only
+			[bash, "-c", 'set -euo pipefail; librespeed-cli() { printf "%s" "$BANNER"; return "$CLI_EXIT"; }; ' + excerpt],
+			env={"BANNER": banner, "CLI_EXIT": str(exit_code)},
+			capture_output=True,
+			text=True,
+			timeout=10,
+			check=False,
+		)
+
+	def test_librespeed_license_banner_records_only_the_version(self):
+		banner = (
+			"librespeed-cli v1.0.15 (built on 2026-12-23)\n"
+			"https://github.com/librespeed/speedtest-cli\n"
+			"Licensed under GNU Lesser General Public License v3.0\n"
+			"LibreSpeed\tCopyright (C) 2016-2020 Federico Dossena\n"
+			"librespeed-cli\tCopyright (C) 2020 Maddie Zhan\n"
+		)
+		result = self.record_librespeed(banner)
+		self.assertEqual(result.returncode, 0, result.stderr)
+		self.assertEqual(toolchain_parity.parse_record(result.stdout), {"librespeed_cli": "v1.0.15"})
+
+	def test_librespeed_failed_command_does_not_record_a_successful_version(self):
+		result = self.record_librespeed("librespeed-cli v1.0.15\n", exit_code=1)
+		self.assertNotEqual(result.returncode, 0, "A failed version command must stop the recording step")
+
+	def test_librespeed_empty_version_stops_recording(self):
+		result = self.record_librespeed("")
+		self.assertNotEqual(result.returncode, 0, "An empty version must stop the recording step")
+
+	def test_librespeed_unknown_banner_is_not_a_toolchain_version(self):
+		for banner in ("Licensed under GNU Lesser General Public License v3.0\n", "other-tool v1.0.15\n", "librespeed-cli Copyright\n"):
+			with self.subTest(banner=banner):
+				self.assertNotEqual(self.record_librespeed(banner).returncode, 0)
 
 
 class VersionRegexContractTest(unittest.TestCase):
